@@ -22,14 +22,25 @@ the app pre-blocked against future install. Logos are the site's favicon.
 
 ## Two screens
 
-- **Apps** — the services list. `+` blocks a URL (filed under the matching service) or creates
-  a service.
+- **Lists** — rule lists (playlists) and imported blocklists. Inside a list, rules are grouped
+  by product (app + its site + its feeds) under one header; tap to expand the detail. `+` adds
+  an app, site, feed or URL, filed under the list. Each list carries its own schedule: an
+  **allowed-hours** window, a shared **minutes quota**, and a **home zone** (see below).
 - **General** — Device Owner status + the reflection delay.
 
-A service page has an **Application** block and a **Web** block (whole-site block, feed/navbar
-hide rules, and user-added URL rules). Each rule has a block switch, an optional daily
-**allowed-hours** window (enforced), and a daily **minutes quota** (stored and shown, not yet
-enforced). Built-in rules are fixed; user rules are editable and deletable.
+Each rule has a block switch, an optional daily **allowed-hours** window (enforced), and a
+daily **minutes quota**. A list-level schedule applies the same three conditions to every
+member at once. Built-in rules are fixed; user rules are editable and deletable.
+
+## Home zone (geofence)
+
+A list can carry a **home zone** (centre + radius + mode), keyed like its window/quota
+(`list:<id>`) and folded through `listBlocksFacet` — a third spatial condition. `BLOCK_INSIDE`
+blocks the list at home and opens it once you leave; `ALLOW_INSIDE` is the reverse. The OS
+proximity alert (AOSP `addProximityAlert`, no Google Play Services) drives enter/exit; the fold
+is **fail-closed** (an unresolved or mock-provider fix counts as blocking). Deleting a zone
+loosens, so it defers through the reflection delay. Set it on a full-screen OpenStreetMap
+picker (`ZoneMapEditor`, osmdroid).
 
 ## Three enforcement surfaces, one brain
 

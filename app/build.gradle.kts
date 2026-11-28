@@ -100,5 +100,10 @@ dependencies {
     // compileSdk 34. C'est la seule base Android qui laisse l'app filtrer la navigation.
     implementation("org.mozilla.geckoview:geckoview:135.0.20250216192613")
 
+    // Carte des zones géo : OpenStreetMap (osmdroid), lib pure Java sans Google Play Services,
+    // donc utilisable sur un téléphone Device Owner reset/sans compte Google. Tuiles via
+    // INTERNET, cache en stockage privé de l'app.
+    implementation("org.osmdroid:osmdroid-android:6.1.20")
+
     testImplementation("junit:junit:4.13.2")
 }

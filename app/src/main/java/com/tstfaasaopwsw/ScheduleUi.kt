@@ -78,7 +78,7 @@ internal fun RuleRow(
     }
 
     ListItem(
-        headlineContent = { Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+        headlineContent = { Text(title, maxLines = 2, overflow = TextOverflow.Ellipsis) },
         supportingContent = {
             Text(
                 if (pendingAt != null) "$pendingVerb ${countdownLive(pendingAt)}" else summary(window, quota, remainingSec),

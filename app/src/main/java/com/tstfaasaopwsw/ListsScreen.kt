@@ -22,6 +22,7 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.DateRange
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.PlaylistPlay
@@ -177,6 +178,9 @@ internal fun ListDetailScreen(
     val store = remember { Store.get(context) }
     if (list.imported) { ImportedListDetail(list, onBack); return }
     val facets = remember(snap, list.id) { store.membersOf(list.id) }
+    val services by produceState<List<ServiceInfo>?>(null, snap, list.id) { value = loadServices(context) }
+    val groups = remember(facets, services) { groupFacets(facets, services) }
+    val expanded = remember { androidx.compose.runtime.mutableStateMapOf<String, Boolean>() }
     val lWindow = remember(snap, list.id) { store.windowFor(listKey(list.id)) }
     val lQuota = remember(snap, list.id) { store.quotaFor(listKey(list.id)) }
     val lLeft = remember(snap, list.id) { store.listQuotaRemainingSeconds(list.id) }
@@ -217,7 +221,13 @@ internal fun ListDetailScreen(
             }
         } else {
             LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = insets.calculateBottomPadding())) {
-                items(facets, key = { it }) { facet -> MemberRow(facet, snap, refresh) }
+                groups.forEach { g ->
+                    val open = expanded[g.key] ?: (groups.size == 1) // single group starts open
+                    item(key = "h:${g.key}") {
+                        GroupHeader(g, snap, open) { expanded[g.key] = !open }
+                    }
+                    if (open) items(g.facets, key = { it }) { facet -> MemberRow(facet, snap, refresh) }
+                }
             }
         }
     }
@@ -231,6 +241,8 @@ internal fun ListDetailScreen(
                 store.setWindow(listKey(list.id), w); store.setQuota(listKey(list.id), q)
                 PolicyManager.reconcile(context); scheduleOpen = false; refresh()
             }
+            Spacer(Modifier.height(Space.lg))
+            ZoneControl(listKey(list.id), refresh)
         }
     }
     if (renameOpen) {
@@ -336,7 +348,7 @@ private fun MemberRow(facet: String, snap: Snapshot, refresh: () -> Unit) {
             val id = facet.removePrefix("elem:")
             val at = snap.pendingElement[id]
             RuleRow(
-                key = facet, title = "${id.substringBefore("|")} — ${id.substringAfter("|")}",
+                key = facet, title = id.substringAfter("|"), // group header already names the site
                 checked = id in snap.enabledElements && at == null,
                 pendingAt = at, pendingVerb = "Show again",
                 onChange = { on -> if (on) store.enableElement(id) else store.disableElement(id); ElementHider.sync(store); PolicyManager.reconcile(context); refresh() },
@@ -449,4 +461,137 @@ private fun listScheduleSummary(window: Window?, quota: Int?, remainingSec: Int?
         "$it min/day shared$left"
     } ?: "no shared limit"
     return "List limit: $hours · $q"
+}
+
+/**
+ * The home-zone control for a schedulable [key] (a list's `list:<id>`): a one-line summary of
+ * the current zone and its live in/out state, plus a button that opens the full-screen map
+ * picker ([ZoneMapEditor]) to place, resize or clear it. [refresh] runs
+ * [PolicyManager.reconcile], which arms the OS proximity alert and the anti-tamper restriction.
+ */
+@Composable
+internal fun ZoneControl(key: String, refresh: () -> Unit) {
+    val context = LocalContext.current
+    val store = remember { Store.get(context) }
+    var zone by remember { mutableStateOf(store.zoneFor(key)) }
+    var pendingAt by remember { mutableStateOf(store.pendingZoneRemovalAt(key)) }
+    var mapOpen by remember { mutableStateOf(false) }
+
+    Column(verticalArrangement = Arrangement.spacedBy(Space.sm)) {
+        Text("Home zone", style = MaterialTheme.typography.titleSmall)
+        zone.let { z ->
+            if (z == null) {
+                Text(
+                    "No zone. Block this list at home (get out of bed), or only allow it at home.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            } else {
+                val where = when (store.insideZone(key)) {
+                    true -> "inside now"; false -> "outside now"; null -> "not located yet"
+                }
+                val mode = if (z.mode == ZoneMode.BLOCK_INSIDE) "blocked inside" else "allowed only inside"
+                Text(
+                    "${z.radiusM.toInt()} m · $mode · $where",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+            }
+        }
+        // Deleting a zone loosens, so it defers through the reflection delay (a countdown);
+        // the zone keeps enforcing meanwhile. Cancelling the deletion is immediate.
+        pendingAt?.let { at ->
+            Text("Deletes ${countdownLive(at)} — still active until then",
+                style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+        }
+        androidx.compose.foundation.layout.Row(horizontalArrangement = Arrangement.spacedBy(Space.sm)) {
+            TextButton(onClick = { mapOpen = true }) {
+                Text(if (zone == null) "Set zone on map" else "Edit zone on map")
+            }
+            if (zone != null && pendingAt == null) {
+                TextButton(onClick = {
+                    store.requestRemoveZone(key); zone = store.zoneFor(key); pendingAt = store.pendingZoneRemovalAt(key)
+                    PolicyManager.reconcile(context); refresh()
+                }) { Text("Delete", color = Color(0xFFFF3B30)) }
+            }
+            if (pendingAt != null) {
+                TextButton(onClick = {
+                    store.cancelZoneRemoval(key); pendingAt = null
+                    PolicyManager.reconcile(context); refresh()
+                }) { Text("Keep zone") }
+            }
+        }
+    }
+
+    if (mapOpen) {
+        ZoneMapEditor(
+            key = key,
+            initial = zone,
+            onClose = { mapOpen = false },
+            refresh = { zone = store.zoneFor(key); refresh() },
+        )
+    }
+}
+
+/** A list's members grouped under one product (app + its site + its feeds). */
+private data class FacetGroup(val key: String, val service: ServiceInfo?, val facets: List<String>)
+
+private fun facetHost(facet: String): String =
+    UrlRules.host(facet.substringAfter(":").substringBefore("|"))
+
+/** Resolve a facet to its [ServiceInfo] (app package, or site/feed by host), if any. */
+private fun serviceOfFacet(facet: String, services: List<ServiceInfo>): ServiceInfo? = when {
+    facet.startsWith("app:") -> facet.removePrefix("app:").let { p -> services.firstOrNull { p in it.packages } }
+    else -> facetHost(facet).let { h -> services.firstOrNull { it.domain == h } }
+}
+
+/**
+ * Group a list's flat members by product, so every rule of one app (its app block, its site,
+ * its feeds) sits under a single header. Order of first appearance is kept. Until [services]
+ * has loaded, each facet is its own group (flat), so nothing is hidden while resolving.
+ */
+private fun groupFacets(facets: List<String>, services: List<ServiceInfo>?): List<FacetGroup> {
+    if (services == null) return facets.map { FacetGroup(it, null, listOf(it)) }
+    val groups = LinkedHashMap<String, Pair<ServiceInfo?, MutableList<String>>>()
+    for (f in facets) {
+        val svc = serviceOfFacet(f, services)
+        val key = svc?.key ?: if (f.startsWith("app:")) f else "host:${facetHost(f)}"
+        groups.getOrPut(key) { svc to mutableListOf() }.second.add(f)
+    }
+    return groups.map { (k, v) -> FacetGroup(k, v.first, v.second) }
+}
+
+private fun isFacetActive(facet: String, snap: Snapshot): Boolean = when {
+    facet.startsWith("app:") -> facet.removePrefix("app:") in snap.blocked
+    facet.startsWith("web:") -> facet.removePrefix("web:") in snap.blockedWeb
+    facet.startsWith("elem:") -> facet.removePrefix("elem:") in snap.enabledElements
+    else -> false
+}
+
+/** Collapsible product header: logo, name, "N rules · M on", a chevron. Tap toggles detail. */
+@Composable
+private fun GroupHeader(group: FacetGroup, snap: Snapshot, open: Boolean, onToggle: () -> Unit) {
+    val context = LocalContext.current
+    val label = group.service?.label ?: group.facets.first().let { f ->
+        if (f.startsWith("app:")) appLabel(context, f.removePrefix("app:")) else facetHost(f)
+    }
+    val total = group.facets.size
+    val on = group.facets.count { isFacetActive(it, snap) }
+    androidx.compose.foundation.layout.Row(
+        Modifier.fillMaxWidth().clickable(onClick = onToggle).padding(Space.xl, Space.sm, Space.lg, Space.sm),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(Space.md),
+    ) {
+        if (group.service != null) ServiceIcon(group.service, 32.dp)
+        else Box(Modifier.size(32.dp), Alignment.Center) {
+            Text(label.take(1).uppercase(), style = MaterialTheme.typography.titleMedium)
+        }
+        Column(Modifier.weight(1f)) {
+            Text(label, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text("$total rule${if (total > 1) "s" else ""} · $on on",
+                style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        Icon(if (open) Icons.Filled.KeyboardArrowDown else Icons.Filled.KeyboardArrowRight,
+            if (open) "Collapse" else "Expand", tint = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
 }

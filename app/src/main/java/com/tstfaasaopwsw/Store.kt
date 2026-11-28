@@ -7,6 +7,7 @@ import com.tstfaasaopwsw.PendingQueue.Companion.ED
 import com.tstfaasaopwsw.PendingQueue.Companion.LR
 import com.tstfaasaopwsw.PendingQueue.Companion.UB
 import com.tstfaasaopwsw.PendingQueue.Companion.WR
+import com.tstfaasaopwsw.PendingQueue.Companion.ZR
 
 /**
  * Persistent state + self-commitment rules, Pluckeye-style:
@@ -107,6 +108,8 @@ class Store private constructor(internal val sp: SharedPreferences) {
         due.filter { it.first == WR && it.second in rules }.forEach { purgeUserRuleObject(it.second) }
         // A matured imported-list removal finally drops the list and its domains.
         due.filter { it.first == LR }.forEach { finalizeImportedListRemoval(it.second) }
+        // A matured zone removal finally clears the home zone.
+        due.filter { it.first == ZR }.forEach { setZone(it.second, null) }
     }
 
     companion object {

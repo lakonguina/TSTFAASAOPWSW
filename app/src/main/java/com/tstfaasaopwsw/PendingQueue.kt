@@ -54,5 +54,6 @@ class PendingQueue(private val sp: SharedPreferences) {
         const val WR = "WR" // remove a web rule       (payload = pattern)
         const val ED = "ED" // disable a hide rule     (payload = element id)
         const val LR = "LR" // remove an imported list (payload = list id)
+        const val ZR = "ZR" // remove a home zone      (payload = zone key)
     }
 }

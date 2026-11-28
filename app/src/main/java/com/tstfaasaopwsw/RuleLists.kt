@@ -136,11 +136,14 @@ private fun Store.listQuotaSpent(listId: String): Boolean {
     return listUsedSeconds(listId) >= q * 60
 }
 
-/** A facet's list closes it right now via the list window (any member) or its shared quota. */
+/**
+ * A facet's list closes it right now via the list window (any member), its shared quota, or
+ * its home zone (fail-closed: unresolved location counts as blocking).
+ */
 fun Store.listBlocksFacet(facet: String, nowMin: Int, quotaCounts: Boolean): Boolean {
     val id = listIdOf(facet)
     val windowBlocks = windowFor(listKey(id))?.allows(nowMin) == false
-    return windowBlocks || (quotaCounts && listQuotaSpent(id))
+    return windowBlocks || zoneBlocksNow(listKey(id)) || (quotaCounts && listQuotaSpent(id))
 }
 
 /** App packages that are members of a list carrying a shared quota (for usage metering). */

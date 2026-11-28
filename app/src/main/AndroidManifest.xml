@@ -13,6 +13,14 @@
     <!-- Device Owner qui doit pouvoir lister et bloquer n'importe quelle app :
          sans ça, Android 11+ ne laisse voir qu'une poignée de packages. -->
     <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" />
+    <!-- Zone géo « maison » : l'alerte de proximité AOSP (addProximityAlert) surveille un
+         rayon et réveille GeofenceReceiver à chaque passage. FINE requis par l'alerte ;
+         BACKGROUND pour qu'elle fire hors premier plan. Device Owner les auto-accorde. -->
+    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
+    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
+    <uses-permission android:name="android.permission.ACCESS_BACKGROUND_LOCATION" />
+    <!-- osmdroid vérifie la connectivité avant de charger les tuiles OpenStreetMap. -->
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
 
     <application
         android:allowBackup="false"
@@ -85,6 +93,16 @@
         <receiver
             android:name=".UpdateReceiver"
             android:exported="false" />
+
+        <!-- Passage de frontière de la zone « maison » (addProximityAlert). Déclenché par le
+             système de localisation via le PendingIntent posé par GeofenceManager. -->
+        <receiver
+            android:name=".GeofenceReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="com.tstfaasaopwsw.PROXIMITY" />
+            </intent-filter>
+        </receiver>
 
         <!-- Pare-feu réseau (VPN local, filtrage DNS). Le Device Owner le pose en
              always-on ; BIND_VPN_SERVICE restreint qui peut le lier. -->
