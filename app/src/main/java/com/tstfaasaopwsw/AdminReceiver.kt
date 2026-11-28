@@ -16,6 +16,11 @@ class AdminReceiver : DeviceAdminReceiver() {
         Log.i(TAG, PolicyManager.reconcile(context).text)
     }
 
+    /** QR / NFC Device Owner enrollment finished: push policy immediately. */
+    override fun onProfileProvisioningComplete(context: Context, intent: Intent) {
+        Log.i(TAG, PolicyManager.reconcile(context).text)
+    }
+
     companion object {
         private const val TAG = "ForceList"
         fun componentName(context: Context): ComponentName =

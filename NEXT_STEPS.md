@@ -80,6 +80,14 @@ Short notes on what's not done yet and the logical next moves.
   back alongside Lists (Web · Apps · Lists · General). Rules are grouped by service with logos;
   tapping one opens all its rules (app block, whole-site, every hideable surface, URL rules).
 
+## Provisioning (frictionless Device Owner)
+- **QR enrollment path added** — `provisioning/provisioning.json` + `provisioning/README.md`
+  let a factory-reset phone become Device Owner by tapping the welcome screen 6× and scanning a
+  QR, with no `adb` and no Google account. The wizard downloads the signed release APK, verifies
+  its signing-cert checksum, installs it, and `AdminReceiver.onProfileProvisioningComplete` runs
+  `reconcile`. Not validated end-to-end (needs a real reset device); the APK URL points at
+  `releases/latest/download/app-release.apk`, so a signed release must exist first.
+
 ## Logical next steps
 1. Tune the new cosmetic selectors on-device, per toggle (one `hide.*` file each).
 2. Surface "last updated" + a manual **Refresh** button in the imported-list detail screen.
