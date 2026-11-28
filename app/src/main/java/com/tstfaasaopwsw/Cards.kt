@@ -7,8 +7,9 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -16,6 +17,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 
@@ -29,20 +31,26 @@ internal fun SectionHeader(text: String) = Text(
 
 @Composable
 internal fun StatusCard(snap: Snapshot) {
-    val ok = snap.isDeviceOwner
-    val accent = if (ok) MaterialTheme.colorScheme.primary else Color(0xFFFF3B30)
-    GlassCard(Modifier.fillMaxWidth().padding(Space.lg)) {
+    if (!snap.isDeviceOwner) { OwnerWarning(snap.statusText); return }
+    val good = Color(0xFF34C759)
+    Box(
+        Modifier.fillMaxWidth().padding(Space.lg)
+            .background(
+                Brush.linearGradient(listOf(good.copy(alpha = 0.20f), good.copy(alpha = 0.06f))),
+                RoundedCornerShape(20.dp),
+            )
+            .padding(Space.lg),
+    ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            StatusBadge(if (ok) Icons.Filled.Lock else Icons.Filled.Settings, accent)
+            Box(
+                Modifier.size(40.dp).background(good, androidx.compose.foundation.shape.CircleShape),
+                contentAlignment = Alignment.Center,
+            ) { Icon(Icons.Filled.Check, null, tint = Color.White, modifier = Modifier.size(24.dp)) }
             Column(Modifier.padding(start = Space.md)) {
+                Text("Device Owner active", style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.onSurface)
                 Text(
-                    if (ok) "Device under control" else "Control inactive",
-                    style = MaterialTheme.typography.titleSmall,
-                    color = MaterialTheme.colorScheme.onSurface,
-                )
-                Text(
-                    if (ok) "${snap.blocked.size} blocked app(s) · ${snap.blockedWeb.size} web rule(s)"
-                    else snap.statusText,
+                    "Full control · ${snap.blocked.size} apps, ${snap.blockedWeb.size} sites blocked",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )

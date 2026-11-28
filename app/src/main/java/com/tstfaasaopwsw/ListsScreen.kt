@@ -5,6 +5,7 @@ import android.content.pm.PackageManager
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Box
@@ -18,6 +19,8 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -54,6 +57,7 @@ import kotlinx.coroutines.withContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -69,24 +73,34 @@ internal fun ListsScreen(snap: Snapshot, refresh: () -> Unit, onOpen: (RuleList)
     var createOpen by remember { mutableStateOf(false) }
 
     val insets = GlassContentInsets
+    val (userLists, importedLists) = lists.partition { !it.imported }
     Column(Modifier.fillMaxSize()) {
         GlassLargeTitle("Lists", Modifier.padding(top = insets.calculateTopPadding())) {
             FilledTonalIconButton(onClick = { createOpen = true }) { Icon(Icons.Filled.Add, "New list") }
         }
-        LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = insets.calculateBottomPadding())) {
-            items(lists, key = { it.id }) { list ->
-                val label = remember(snap, list.id) {
-                    if (list.imported) "${store.importCount(list.id)} domain(s) · imported"
-                    else "${store.membersOf(list.id).size} rule(s)"
+        Column(
+            Modifier.fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .padding(bottom = insets.calculateBottomPadding()),
+        ) {
+            if (userLists.isNotEmpty()) {
+                GroupCard {
+                    userLists.forEachIndexed { i, list ->
+                        if (i > 0) CellDivider()
+                        ListHomeRow(list, snap, onOpen)
+                    }
                 }
-                ListItem(
-                    modifier = Modifier.clickable { onOpen(list) },
-                    leadingContent = { Icon(Icons.Filled.PlaylistPlay, null, tint = MaterialTheme.colorScheme.primary) },
-                    headlineContent = { Text(list.name) },
-                    supportingContent = { Text(label) },
-                    trailingContent = { Icon(Icons.Filled.KeyboardArrowRight, null) },
-                )
             }
+            if (importedLists.isNotEmpty()) {
+                SectionHeader("Imported blocklists")
+                GroupCard {
+                    importedLists.forEachIndexed { i, list ->
+                        if (i > 0) CellDivider()
+                        ListHomeRow(list, snap, onOpen)
+                    }
+                }
+            }
+            Spacer(Modifier.height(Space.lg))
         }
     }
 
@@ -641,5 +655,85 @@ private fun ScheduleChips(
             val verb = if (z.mode == ZoneMode.BLOCK_INSIDE) "Blocked within" else "Allowed within"
             Chip("$verb ${z.radiusM.toInt()} m · $where", ChipGood, onClick = onZone)
         }
+    }
+}
+
+private val avatarBrushes = listOf(
+    listOf(Color(0xFFFF2D55), Color(0xFFFF375F)),
+    listOf(Color(0xFF30D158), Color(0xFF34C759)),
+    listOf(Color(0xFF0A84FF), Color(0xFF64D2FF)),
+    listOf(Color(0xFFBF5AF2), Color(0xFF0A84FF)),
+    listOf(Color(0xFFFF9F0A), Color(0xFFFF375F)),
+    listOf(Color(0xFF64D2FF), Color(0xFF30D158)),
+)
+
+/** An inset grouped card (iOS style) wrapping a column of cells. */
+@Composable
+private fun GroupCard(content: @Composable ColumnScope.() -> Unit) {
+    GlassCard(
+        Modifier.fillMaxWidth().padding(horizontal = Space.lg),
+        padding = PaddingValues(0.dp),
+    ) { Column(content = content) }
+}
+
+/** Hairline separator between cells, inset past the leading avatar. */
+@Composable
+private fun CellDivider() {
+    Box(
+        Modifier.fillMaxWidth().padding(start = 61.dp)
+            .height(1.dp).background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f)),
+    )
+}
+
+/** A colored rounded tile with the name's initial, iOS settings-app style. */
+@Composable
+private fun Avatar(name: String) {
+    val idx = (name.hashCode() and 0x7fffffff) % avatarBrushes.size
+    Box(
+        Modifier.size(32.dp).background(Brush.linearGradient(avatarBrushes[idx]), RoundedCornerShape(9.dp)),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(name.take(1).uppercase(), color = Color.White,
+            fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleSmall)
+    }
+}
+
+/** One list on the Lists screen: avatar, name, and its state as chips. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ListHomeRow(list: RuleList, snap: Snapshot, onOpen: (RuleList) -> Unit) {
+    val context = LocalContext.current
+    val store = remember { Store.get(context) }
+    val imported = list.imported
+    val count = remember(snap, list.id) { if (imported) store.importCount(list.id) else store.membersOf(list.id).size }
+    val q = remember(snap, list.id) { store.quotaFor(listKey(list.id)) }
+    val zone = remember(snap, list.id) { store.zoneFor(listKey(list.id)) }
+    val inside = remember(snap, list.id) { store.insideZone(listKey(list.id)) }
+    androidx.compose.foundation.layout.Row(
+        Modifier.fillMaxWidth().clickable { onOpen(list) }.padding(Space.lg, 13.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(13.dp),
+    ) {
+        Avatar(list.name)
+        Column(Modifier.weight(1f)) {
+            Text(list.name, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium,
+                maxLines = 1, overflow = TextOverflow.Ellipsis)
+            FlowRow(
+                Modifier.padding(top = 5.dp),
+                horizontalArrangement = Arrangement.spacedBy(Space.xs),
+                verticalArrangement = Arrangement.spacedBy(Space.xs),
+            ) {
+                val muted = MaterialTheme.colorScheme.onSurfaceVariant
+                if (imported) Chip("$count domains", muted)
+                else Chip("$count ${if (count == 1) "rule" else "rules"}", muted)
+                zone?.let { z ->
+                    val where = when (inside) { true -> "inside"; false -> "outside"; null -> "locating" }
+                    val verb = if (z.mode == ZoneMode.BLOCK_INSIDE) "Blocked at home" else "Allowed at home"
+                    Chip("$verb · $where", ChipGood)
+                }
+                q?.let { Chip("$it min/day", ChipWarn) }
+            }
+        }
+        Icon(Icons.Filled.KeyboardArrowRight, null, tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.3f))
     }
 }
