@@ -77,27 +77,28 @@ internal fun RuleRow(
         }
     }
 
-    ListItem(
-        headlineContent = { Text(title, maxLines = 2, overflow = TextOverflow.Ellipsis) },
-        supportingContent = {
+    Row(
+        Modifier.fillMaxWidth().padding(start = 52.dp, end = Space.sm, top = 9.dp, bottom = 9.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(title, style = MaterialTheme.typography.bodyLarge, maxLines = 2, overflow = TextOverflow.Ellipsis)
             Text(
                 if (pendingAt != null) "$pendingVerb ${countdownLive(pendingAt)}" else summary(window, quota, remainingSec),
-                style = MaterialTheme.typography.labelSmall,
+                style = MaterialTheme.typography.labelMedium,
                 color = if (pendingAt != null) MaterialTheme.colorScheme.primary
                 else MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1, overflow = TextOverflow.Ellipsis,
             )
-        },
-        trailingContent = {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                if (onDelete != null) IconButton(onClick = onDelete) {
-                    Icon(Icons.Filled.Delete, "Delete rule", tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-                IconButton(onClick = { sheetOpen = true }) { Icon(Icons.Filled.DateRange, "Limit access") }
-                Switch(checked = checked, onCheckedChange = onChange)
-            }
-        },
-    )
+        }
+        if (onDelete != null) IconButton(onClick = onDelete) {
+            Icon(Icons.Filled.Delete, "Delete rule", tint = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        IconButton(onClick = { sheetOpen = true }) {
+            Icon(Icons.Filled.DateRange, "Limit access", tint = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        AppSwitch(checked = checked, onCheckedChange = onChange)
+    }
 
     if (sheetOpen) {
         GlassBottomSheet(onDismiss = { sheetOpen = false }, title = "Limit access — $title") {

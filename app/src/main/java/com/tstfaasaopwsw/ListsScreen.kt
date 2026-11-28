@@ -236,14 +236,22 @@ internal fun ListDetailScreen(
                     style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         } else {
-            LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = insets.calculateBottomPadding())) {
-                groups.forEach { g ->
-                    val open = expanded[g.key] ?: (groups.size == 1) // single group starts open
-                    item(key = "h:${g.key}") {
+            Column(
+                Modifier.fillMaxSize().verticalScroll(rememberScrollState())
+                    .padding(bottom = insets.calculateBottomPadding()),
+            ) {
+                GroupCard {
+                    groups.forEachIndexed { gi, g ->
+                        if (gi > 0) CellDivider(inset = 0.dp)
+                        val open = expanded[g.key] ?: (groups.size == 1) // single group starts open
                         GroupHeader(g, snap, open) { expanded[g.key] = !open }
+                        if (open) g.facets.forEach { facet ->
+                            CellDivider()
+                            MemberRow(facet, snap, refresh)
+                        }
                     }
-                    if (open) items(g.facets, key = { it }) { facet -> MemberRow(facet, snap, refresh) }
                 }
+                Spacer(Modifier.height(Space.lg))
             }
         }
     }
@@ -612,24 +620,6 @@ private fun GroupHeader(group: FacetGroup, snap: Snapshot, open: Boolean, onTogg
     }
 }
 
-private val ChipWarn = Color(0xFFFF9F0A)
-private val ChipGood = Color(0xFF34C759)
-
-/** A small tinted pill, iOS-style, for a list's schedule state. */
-@Composable
-private fun Chip(text: String, tint: Color, onClick: (() -> Unit)? = null) {
-    val base = Modifier
-        .background(tint.copy(alpha = 0.15f), RoundedCornerShape(50))
-    val clickable = if (onClick != null) base.clickable(onClick = onClick) else base
-    Text(
-        text,
-        style = MaterialTheme.typography.labelMedium,
-        fontWeight = FontWeight.SemiBold,
-        color = tint,
-        modifier = clickable.padding(horizontal = 10.dp, vertical = 5.dp),
-    )
-}
-
 /** The list's schedule as tinted chips (hours, quota, home zone) instead of a plain sentence. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -655,46 +645,6 @@ private fun ScheduleChips(
             val verb = if (z.mode == ZoneMode.BLOCK_INSIDE) "Blocked within" else "Allowed within"
             Chip("$verb ${z.radiusM.toInt()} m · $where", ChipGood, onClick = onZone)
         }
-    }
-}
-
-private val avatarBrushes = listOf(
-    listOf(Color(0xFFFF2D55), Color(0xFFFF375F)),
-    listOf(Color(0xFF30D158), Color(0xFF34C759)),
-    listOf(Color(0xFF0A84FF), Color(0xFF64D2FF)),
-    listOf(Color(0xFFBF5AF2), Color(0xFF0A84FF)),
-    listOf(Color(0xFFFF9F0A), Color(0xFFFF375F)),
-    listOf(Color(0xFF64D2FF), Color(0xFF30D158)),
-)
-
-/** An inset grouped card (iOS style) wrapping a column of cells. */
-@Composable
-private fun GroupCard(content: @Composable ColumnScope.() -> Unit) {
-    GlassCard(
-        Modifier.fillMaxWidth().padding(horizontal = Space.lg),
-        padding = PaddingValues(0.dp),
-    ) { Column(content = content) }
-}
-
-/** Hairline separator between cells, inset past the leading avatar. */
-@Composable
-private fun CellDivider() {
-    Box(
-        Modifier.fillMaxWidth().padding(start = 61.dp)
-            .height(1.dp).background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f)),
-    )
-}
-
-/** A colored rounded tile with the name's initial, iOS settings-app style. */
-@Composable
-private fun Avatar(name: String) {
-    val idx = (name.hashCode() and 0x7fffffff) % avatarBrushes.size
-    Box(
-        Modifier.size(32.dp).background(Brush.linearGradient(avatarBrushes[idx]), RoundedCornerShape(9.dp)),
-        contentAlignment = Alignment.Center,
-    ) {
-        Text(name.take(1).uppercase(), color = Color.White,
-            fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleSmall)
     }
 }
 
