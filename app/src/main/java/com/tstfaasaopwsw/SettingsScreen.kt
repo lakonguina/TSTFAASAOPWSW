@@ -97,6 +97,31 @@ internal fun SettingsScreen(snap: Snapshot, refresh: () -> Unit) {
                 }
             }
         }
+        item { SectionHeader("Cosmetic rules") }
+        item {
+            var remote by remember { mutableStateOf(store.remoteCosmeticsEnabled) }
+            GlassCard(Modifier.fillMaxWidth().padding(horizontal = Space.lg)) {
+                Column(verticalArrangement = Arrangement.spacedBy(Space.sm)) {
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text("Community rules", style = MaterialTheme.typography.bodyLarge)
+                        Switch(
+                            checked = remote,
+                            onCheckedChange = { remote = it; store.setRemoteCosmeticsEnabled(it); ElementHider.sync(store); refresh() },
+                        )
+                    }
+                    Text(
+                        "Hide feeds and clutter using a curated rule list fetched from the project, so new " +
+                            "site rules arrive without an app update. Takes effect on the next page load.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        }
         item { SectionHeader("Firewall") }
         item {
             var lockdown by remember { mutableStateOf(store.firewallLockdown) }

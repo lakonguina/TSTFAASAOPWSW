@@ -68,10 +68,12 @@ Short notes on what's not done yet and the logical next moves.
   elements, `data-testid`, `role`, real `<article>` tags) but were written without a device.
   Instagram/TikTok especially are heavily obfuscated; verify each toggle on the phone and adjust
   the selector in its `hide.*` file. The X/YouTube ones lean on documented, long-stable hooks.
-- **Cosmetic rules are bundled, not remote** — adding a *new* site rule still needs an app
-  release. A generic `<all_urls>` extension that fetches a `cosmetics.json` from GitHub at page
-  load (intra-extension messaging, no app↔extension bridge) would let new rules ship without a
-  rebuild. Deferred on purpose; the static catalog is simpler and covers the common sites.
+- ~~Cosmetic rules are bundled, not remote~~ — **done**: the `remotecosmetics` extension
+  (`assets/rules/remotecosmetics`, all-urls, document_start) fetches `cosmetics.json` from the
+  repo and hides the matching elements itself (no app↔extension bridge). New site rules ship by
+  editing `cosmetics.json` on `main`, no app release. Toggled whole from Settings → Cosmetic
+  rules (`Store.remoteCosmeticsEnabled`, `ElementHider.applyRemote`). Bundled per-rule toggles
+  stay for the curated, device-tuned set.
 - **Manual list delete is still immediate** — only *imported* list removal defers. A hand-built
   list's delete should defer too (it's a loosening).
 - ~~Dead code `ServicesScreen` / `ServiceDetailScreen`~~ — **revived**: the **Apps** tab is

@@ -1,0 +1,10 @@
+{
+  "manifest_version": 2,
+  "name": "remotecosmetics",
+  "version": "1",
+  "browser_specific_settings": { "gecko": { "id": "remotecosmetics@tstfaasaopwsw" } },
+  "permissions": ["*://raw.githubusercontent.com/*"],
+  "content_scripts": [
+    { "matches": ["<all_urls>"], "js": ["hide.js"], "run_at": "document_start", "all_frames": false }
+  ]
+}

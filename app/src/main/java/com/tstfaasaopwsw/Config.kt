@@ -42,6 +42,14 @@ object Config {
     }
 
     /**
+     * The remote-cosmetics extension: one all-urls content script that fetches cosmetics.json
+     * from GitHub and hides the matching elements, so new site rules ship without an app
+     * release. Always-on when enabled (a pure tightening), toggled whole from Settings.
+     */
+    const val remoteCosmeticsId = "remotecosmetics@tstfaasaopwsw"
+    const val remoteCosmeticsUri = "resource://android/assets/rules/remotecosmetics/"
+
+    /**
      * Built-in catalog of hideable elements. Each is a tiny bundled web extension
      * (assets/rules/<extId>) that hides part of a site: sitewide rules ship a `hide.css`,
      * path-scoped ones a `hide.js` (watches SPA navigation, hides only on the named paths).

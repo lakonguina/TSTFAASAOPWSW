@@ -50,6 +50,10 @@ class Store private constructor(internal val sp: SharedPreferences) {
     val firewallLockdown: Boolean get() = sp.getBoolean(K_FW_LOCKDOWN, false)
     fun setFirewallLockdown(on: Boolean) = sp.edit().putBoolean(K_FW_LOCKDOWN, on).apply()
 
+    /** Remote cosmetic rules (fetched from GitHub, applied by the remotecosmetics extension). */
+    val remoteCosmeticsEnabled: Boolean get() = sp.getBoolean(K_REMOTE_COSMETICS, true)
+    fun setRemoteCosmeticsEnabled(on: Boolean) = sp.edit().putBoolean(K_REMOTE_COSMETICS, on).apply()
+
     /** False until the post-reinstall orphan thaw has run. */
     val repaired: Boolean get() = sp.getBoolean(K_REPAIRED, false)
     fun markRepaired() = sp.edit().putBoolean(K_REPAIRED, true).apply()
@@ -127,6 +131,7 @@ class Store private constructor(internal val sp: SharedPreferences) {
         internal const val K_ELEM = "elements"
         private const val K_FW = "firewall"
         private const val K_FW_LOCKDOWN = "firewallLockdown"
+        private const val K_REMOTE_COSMETICS = "remoteCosmetics"
         private const val K_REPAIRED = "repaired"
     }
 }

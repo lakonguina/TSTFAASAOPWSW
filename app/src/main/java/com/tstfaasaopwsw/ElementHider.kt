@@ -16,10 +16,12 @@ object ElementHider {
     private var controller: WebExtensionController? = null
     private val exts = mutableMapOf<String, WebExtension>()
 
+    private var remoteExt: WebExtension? = null
+
     fun install(runtime: GeckoRuntime, store: Store) {
         val c = runtime.webExtensionController
         controller = c
-        val wanted = Config.elementCatalog.map { it.geckoId }.toSet()
+        val wanted = Config.elementCatalog.map { it.geckoId }.toSet() + Config.remoteCosmeticsId
         // Drop our own stale extensions left in GeckoView's profile by earlier versions.
         c.list().accept { installed ->
             installed?.forEach { ext ->
@@ -30,12 +32,24 @@ object ElementHider {
                     if (ext != null) { exts[r.id] = ext; applyOne(r.id, store) }
                 }
             }
+            c.ensureBuiltIn(Config.remoteCosmeticsUri, Config.remoteCosmeticsId).accept { ext ->
+                if (ext != null) { remoteExt = ext; applyRemote(store) }
+            }
         }
     }
 
     /** Align each extension's enabled state with the store (call on toggle change). */
     fun sync(store: Store) {
         for (r in Config.elementCatalog) applyOne(r.id, store)
+        applyRemote(store)
+    }
+
+    private fun applyRemote(store: Store) {
+        val c = controller ?: return
+        val ext = remoteExt ?: return
+        val result = if (store.remoteCosmeticsEnabled) c.enable(ext, WebExtensionController.EnableSource.USER)
+        else c.disable(ext, WebExtensionController.EnableSource.USER)
+        result.accept { updated -> if (updated != null) remoteExt = updated }
     }
 
     private fun applyOne(id: String, store: Store) {
