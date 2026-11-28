@@ -4,23 +4,30 @@ import android.content.Context
 import android.graphics.Color as AndroidColor
 import android.location.Location
 import android.location.LocationManager
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.MyLocation
+import androidx.compose.material.icons.filled.Place
 import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -33,6 +40,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
@@ -102,8 +110,11 @@ internal fun ZoneMapEditor(key: String, initial: Zone?, onClose: () -> Unit, ref
                     it.invalidate()
                 },
             )
-            // Fixed crosshair = the zone centre (the map moves under it).
-            Icon(Icons.Filled.Add, "Zone centre", Modifier.align(Alignment.Center).size(40.dp), tint = Color(0xFF007AFF))
+            // Fixed centre marker = the zone centre and the circle centre (the map moves under
+            // it). A precise dot, not a pin, so the marked point is unambiguous.
+            Box(Modifier.align(Alignment.Center).size(18.dp)
+                .background(Color.White, RoundedCornerShape(50))
+                .padding(3.dp).background(Color(0xFF0A84FF), RoundedCornerShape(50)))
 
             GlassIconButton(onClose, Icons.AutoMirrored.Filled.ArrowBack, "Back",
                 modifier = Modifier.align(Alignment.TopStart).padding(Space.lg))
@@ -119,44 +130,92 @@ internal fun ZoneMapEditor(key: String, initial: Zone?, onClose: () -> Unit, ref
                 modifier = Modifier.align(Alignment.TopEnd).padding(Space.lg),
             )
 
-            GlassCard(Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(Space.lg)) {
-                Column(verticalArrangement = Arrangement.spacedBy(Space.sm)) {
-                    Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
-                        Text("Block inside the zone", style = MaterialTheme.typography.bodyLarge)
-                        Switch(checked = blockInside, onCheckedChange = { blockInside = it })
-                    }
+            Column(
+                Modifier.align(Alignment.BottomCenter).fillMaxWidth()
+                    .background(MaterialTheme.colorScheme.surface, RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
+                    .windowInsetsPadding(WindowInsets.navigationBars)
+                    .padding(start = Space.xl, end = Space.xl, top = Space.md, bottom = Space.xl),
+                verticalArrangement = Arrangement.spacedBy(Space.sm),
+            ) {
+                Box(
+                    Modifier.align(Alignment.CenterHorizontally).padding(bottom = Space.sm)
+                        .width(38.dp).height(5.dp)
+                        .background(MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f), RoundedCornerShape(50)),
+                )
+                Text("Home zone", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                Text(
+                    if (blockInside) "Blocked at home; opens once you leave. Gets you out of bed."
+                    else "Opens only at home; blocked everywhere else.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                ModeSegmented(blockInside) { blockInside = it }
+                Row(Modifier.fillMaxWidth().padding(top = Space.xs), Arrangement.SpaceBetween, Alignment.CenterVertically) {
+                    Text("Radius", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.SemiBold)
+                    Text("${radius.toInt()} m", style = MaterialTheme.typography.bodyLarge,
+                        fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
+                }
+                Slider(value = radius, onValueChange = { radius = it }, valueRange = 30f..2000f)
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Space.sm)) {
+                    Box(Modifier.size(9.dp).background(MaterialTheme.colorScheme.primary, RoundedCornerShape(50)))
                     Text(
-                        if (blockInside) "Blocked at home; opens once you leave."
-                        else "Opens only at home; blocked elsewhere.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    Text(
-                        accuracy?.let { "Your location: accurate to ~${it.toInt()} m" }
-                            ?: "Your location: no fix yet (tap the locate button)",
+                        accuracy?.let { "Your location · accurate to ~${it.toInt()} m" }
+                            ?: "Your location · no fix yet (tap the locate button)",
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                    Text("Radius: ${radius.toInt()} m", style = MaterialTheme.typography.labelLarge)
-                    Slider(value = radius, onValueChange = { radius = it }, valueRange = 30f..2000f)
-                    Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(Space.sm)) {
-                        Button(
-                            onClick = {
-                                val mode = if (blockInside) ZoneMode.BLOCK_INSIDE else ZoneMode.ALLOW_INSIDE
-                                store.setZone(key, Zone(centerLat, centerLon, radius, mode))
-                                PolicyManager.reconcile(context); refresh(); onClose()
-                            },
-                            modifier = Modifier.weight(1f), shape = GlassShape.pill,
-                        ) { Text("Save zone") }
-                        if (initial != null) {
-                            TextButton(onClick = {
-                                store.requestRemoveZone(key); PolicyManager.reconcile(context); refresh(); onClose()
-                            }) { Text("Clear") }
-                        }
+                }
+                Row(Modifier.fillMaxWidth().padding(top = Space.xs), horizontalArrangement = Arrangement.spacedBy(Space.sm)) {
+                    Button(
+                        onClick = {
+                            val mode = if (blockInside) ZoneMode.BLOCK_INSIDE else ZoneMode.ALLOW_INSIDE
+                            store.setZone(key, Zone(centerLat, centerLon, radius, mode))
+                            PolicyManager.reconcile(context); refresh(); onClose()
+                        },
+                        modifier = Modifier.weight(1f).height(52.dp), shape = GlassShape.field,
+                    ) { Text("Save zone", style = MaterialTheme.typography.titleMedium) }
+                    if (initial != null) {
+                        TextButton(
+                            onClick = { store.requestRemoveZone(key); PolicyManager.reconcile(context); refresh(); onClose() },
+                            modifier = Modifier.height(52.dp),
+                        ) { Text("Delete", color = Color(0xFFFF453A)) }
                     }
                 }
             }
         }
+    }
+}
+
+/** iOS-style two-option segmented control for the zone mode. */
+@Composable
+private fun ModeSegmented(blockInside: Boolean, onChange: (Boolean) -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().background(
+            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f), RoundedCornerShape(12.dp),
+        ).padding(3.dp),
+        horizontalArrangement = Arrangement.spacedBy(3.dp),
+    ) {
+        SegItem("Block inside", blockInside, Modifier.weight(1f)) { onChange(true) }
+        SegItem("Allow inside", !blockInside, Modifier.weight(1f)) { onChange(false) }
+    }
+}
+
+@Composable
+private fun SegItem(label: String, selected: Boolean, modifier: Modifier, onClick: () -> Unit) {
+    Box(
+        modifier
+            .background(
+                if (selected) MaterialTheme.colorScheme.primary else Color.Transparent,
+                RoundedCornerShape(9.dp),
+            )
+            .clickable(onClick = onClick)
+            .padding(vertical = 9.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            label, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold,
+            color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+        )
     }
 }
 

@@ -2,8 +2,11 @@ package com.tstfaasaopwsw
 
 import android.content.Context
 import android.content.pm.PackageManager
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -50,8 +53,10 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 
@@ -184,6 +189,8 @@ internal fun ListDetailScreen(
     val lWindow = remember(snap, list.id) { store.windowFor(listKey(list.id)) }
     val lQuota = remember(snap, list.id) { store.quotaFor(listKey(list.id)) }
     val lLeft = remember(snap, list.id) { store.listQuotaRemainingSeconds(list.id) }
+    val lZone = remember(snap, list.id) { store.zoneFor(listKey(list.id)) }
+    val lInside = remember(snap, list.id) { store.insideZone(listKey(list.id)) }
     var addOpen by remember { mutableStateOf(false) }
     var renameOpen by remember { mutableStateOf(false) }
     var scheduleOpen by remember { mutableStateOf(false) }
@@ -208,12 +215,7 @@ internal fun ListDetailScreen(
             )
             FilledTonalIconButton(onClick = { addOpen = true }) { Icon(Icons.Filled.Add, "Add rule") }
         }
-        Text(
-            listScheduleSummary(lWindow, lQuota, lLeft),
-            style = MaterialTheme.typography.labelMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(Space.xl, 0.dp, Space.xl, Space.sm),
-        )
+        ScheduleChips(lWindow, lQuota, lLeft, lZone, lInside, onZone = { scheduleOpen = true })
         if (facets.isEmpty()) {
             Box(Modifier.fillMaxSize().padding(Space.xxl), Alignment.TopCenter) {
                 Text("No rules yet. Tap + to add an app or a site.",
@@ -593,5 +595,51 @@ private fun GroupHeader(group: FacetGroup, snap: Snapshot, open: Boolean, onTogg
         }
         Icon(if (open) Icons.Filled.KeyboardArrowDown else Icons.Filled.KeyboardArrowRight,
             if (open) "Collapse" else "Expand", tint = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}
+
+private val ChipWarn = Color(0xFFFF9F0A)
+private val ChipGood = Color(0xFF34C759)
+
+/** A small tinted pill, iOS-style, for a list's schedule state. */
+@Composable
+private fun Chip(text: String, tint: Color, onClick: (() -> Unit)? = null) {
+    val base = Modifier
+        .background(tint.copy(alpha = 0.15f), RoundedCornerShape(50))
+    val clickable = if (onClick != null) base.clickable(onClick = onClick) else base
+    Text(
+        text,
+        style = MaterialTheme.typography.labelMedium,
+        fontWeight = FontWeight.SemiBold,
+        color = tint,
+        modifier = clickable.padding(horizontal = 10.dp, vertical = 5.dp),
+    )
+}
+
+/** The list's schedule as tinted chips (hours, quota, home zone) instead of a plain sentence. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ScheduleChips(
+    window: Window?, quota: Int?, leftSec: Int?, zone: Zone?, inside: Boolean?, onZone: () -> Unit,
+) {
+    fun hm(min: Int) = "%02d:%02d".format(min / 60, min % 60)
+    FlowRow(
+        Modifier.padding(Space.xl, 0.dp, Space.xl, Space.md),
+        horizontalArrangement = Arrangement.spacedBy(Space.xs),
+        verticalArrangement = Arrangement.spacedBy(Space.xs),
+    ) {
+        if (window == null && quota == null && zone == null) {
+            Chip("No limits yet", Color(0xFF8E8E93)); return@FlowRow
+        }
+        window?.let { Chip("${hm(it.startMin)}–${hm(it.endMin)}", MaterialTheme.colorScheme.primary) }
+        quota?.let { q ->
+            val left = leftSec?.let { " · ${(it + 59) / 60}m left" } ?: ""
+            Chip("$q min/day$left", ChipWarn)
+        }
+        zone?.let { z ->
+            val where = when (inside) { true -> "inside"; false -> "outside"; null -> "locating" }
+            val verb = if (z.mode == ZoneMode.BLOCK_INSIDE) "Blocked within" else "Allowed within"
+            Chip("$verb ${z.radiusM.toInt()} m · $where", ChipGood, onClick = onZone)
+        }
     }
 }
