@@ -1,10 +1,12 @@
 name: desktop-release-tag
 
-# On every release tag vN, builds and attaches the Linux .deb and .AppImage
-# to the GitHub Release alongside the Android APK.
+# On every release tag vN or desktop-v*, builds and attaches the Linux .deb
+# and .AppImage to a GitHub Release with direct public download links.
 on:
   push:
-    tags: ['v*']
+    tags:
+      - 'v*'
+      - 'desktop-v*'
 
 permissions:
   contents: write

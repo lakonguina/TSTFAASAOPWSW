@@ -80,10 +80,11 @@ jobs:
             desktop/app/src-tauri/target/release/bundle/deb/*.deb
             desktop/app/src-tauri/target/release/bundle/appimage/*.AppImage
 
-      - name: Attach packages to GitHub Release (on tag v*)
-        if: startsWith(github.ref, 'refs/tags/v')
+      - name: Attach packages to GitHub Release (on tag v* or desktop-v*)
+        if: startsWith(github.ref, 'refs/tags/v') || startsWith(github.ref, 'refs/tags/desktop-v')
         uses: softprops/action-gh-release@v2
         with:
+          prerelease: ${{ startsWith(github.ref, 'refs/tags/desktop-v') }}
           files: |
             desktop/app/src-tauri/target/release/bundle/deb/*.deb
             desktop/app/src-tauri/target/release/bundle/appimage/*.AppImage
