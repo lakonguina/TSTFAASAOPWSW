@@ -1,0 +1,41 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "TSTFAASAOPWSW",
+  "version": "0.1.0",
+  "identifier": "com.tstfaasaopwsw.desktop",
+  "build": {
+    "beforeDevCommand": "pnpm dev",
+    "devUrl": "http://localhost:1420",
+    "beforeBuildCommand": "cargo build --release --manifest-path ../../Cargo.toml -p tst_daemon && pnpm build",
+    "frontendDist": "../dist"
+  },
+  "app": {
+    "withGlobalTauri": false,
+    "windows": [],
+    "security": {
+      "csp": null
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": ["deb", "appimage"],
+    "icon": [
+      "icons/icon.png"
+    ],
+    "resources": {
+      "../../../app/src/main/assets/rules": "rules"
+    },
+    "linux": {
+      "deb": {
+        "section": "utils",
+        "priority": "optional",
+        "files": {
+          "/lib/systemd/system/tstfaasaopwsw-daemon.service": "../../packaging/tstfaasaopwsw-daemon.service",
+          "/usr/bin/tst_daemon": "../../../target/release/tst_daemon"
+        },
+        "postInstallScript": "../../packaging/postinst.sh",
+        "preRemoveScript": "../../packaging/prerm.sh"
+      }
+    }
+  }
+}

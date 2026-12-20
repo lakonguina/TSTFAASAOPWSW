@@ -1,0 +1,25 @@
+//! Platform-agnostic core for TSTFAASAOPWSW.
+//!
+//! Holds all intent state, one-way reflection delay commitment logic, schedules, quotas,
+//! rule lists, imported blocklist parsing/matching, and declarative reconcile planning.
+
+pub mod catalog;
+pub mod imported;
+pub mod model;
+pub mod pending;
+pub mod store;
+pub mod time;
+pub mod url_rules;
+
+pub use catalog::{
+    blocklist_presets, default_services, element_catalog, elements_for, format_delay,
+    BlocklistPreset, ElementRule, ServiceDef, DELAY_CHOICES_MINUTES, GITHUB_REPO,
+    REMOTE_COSMETICS_ID, REMOTE_COSMETICS_URL,
+};
+pub use imported::{parse_blocklist, suffix_match};
+pub use model::{
+    Bookmark, PendingAction, PendingKind, ReconcilePlan, RuleList, ScheduleKeys, Snapshot,
+    StoreState, Window, DEFAULT_LIST_ID, SCHEMA_VERSION,
+};
+pub use pending::PendingQueue;
+pub use store::{schedule_key_of, schedule_payload, schedule_target_of, Store};

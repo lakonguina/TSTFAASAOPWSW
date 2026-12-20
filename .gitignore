@@ -9,6 +9,12 @@
 .externalNativeBuild/
 .cxx/
 
+# Rust / Desktop (Tauri)
+/target/
+/desktop/app/node_modules/
+/desktop/app/dist/
+/desktop/app/src-tauri/target/
+
 # Secrets de signature — NE JAMAIS committer (les perdre = reset obligatoire)
 /keystore.properties
 /release.keystore
