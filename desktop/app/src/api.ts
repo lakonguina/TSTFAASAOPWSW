@@ -41,6 +41,12 @@ export interface ElementRule {
   readonly ext_id: string;
 }
 
+/** Built-in hosts blocklist preset. */
+export interface BlocklistPreset {
+  readonly label: string;
+  readonly url: string;
+}
+
 /** Immutable snapshot of core state returned by the Rust backend. */
 export interface Snapshot {
   readonly delay_minutes: number;
@@ -81,6 +87,13 @@ export interface BrowserRect {
 
 /** Payload emitted when a browser navigation is refused by core rules. */
 export interface BlockedNavEvent {
+  readonly tab_id: string;
+  readonly url: string;
+}
+
+/** Payload emitted when a tab navigates to a new URL. */
+export interface TabUrlEvent {
+  readonly tab_id: string;
   readonly url: string;
 }
 
@@ -100,6 +113,10 @@ export const api = {
 
   getDelayChoices(): Promise<number[]> {
     return invoke<number[]>('get_delay_choices');
+  },
+
+  getBlocklistPresets(): Promise<BlocklistPreset[]> {
+    return invoke<BlocklistPreset[]>('get_blocklist_presets');
   },
 
   requestDelay(minutes: number): Promise<Snapshot> {
@@ -150,6 +167,10 @@ export const api = {
     return invoke<Snapshot>('delete_list', {listId});
   },
 
+  assignToList(facet: string, listId: string): Promise<Snapshot> {
+    return invoke<Snapshot>('assign_to_list', {facet, listId});
+  },
+
   requestListDelay(
       listId: string,
       minutes: number | null,
@@ -184,8 +205,20 @@ export const api = {
     return invoke<Snapshot>('remove_imported_list', {listId});
   },
 
-  browserOpen(url: string, rect: BrowserRect): Promise<boolean> {
-    return invoke<boolean>('browser_open', {url, rect});
+  browserTabOpen(
+      tabId: string,
+      url: string,
+      rect: BrowserRect,
+  ): Promise<boolean> {
+    return invoke<boolean>('browser_tab_open', {tabId, url, rect});
+  },
+
+  browserTabShow(tabId: string, rect: BrowserRect): Promise<boolean> {
+    return invoke<boolean>('browser_tab_show', {tabId, rect});
+  },
+
+  browserTabClose(tabId: string): Promise<void> {
+    return invoke<void>('browser_tab_close', {tabId});
   },
 
   browserResize(rect: BrowserRect): Promise<void> {
@@ -196,8 +229,8 @@ export const api = {
     return invoke<void>('browser_hide');
   },
 
-  browserNavAction(action: BrowserNavAction): Promise<void> {
-    return invoke<void>('browser_nav_action', {action});
+  browserNavAction(tabId: string, action: BrowserNavAction): Promise<void> {
+    return invoke<void>('browser_nav_action', {tabId, action});
   },
 
   onBlockedNav(cb: (ev: BlockedNavEvent) => void): Promise<UnlistenFn> {
@@ -206,8 +239,8 @@ export const api = {
     });
   },
 
-  onUrlChanged(cb: (url: string) => void): Promise<UnlistenFn> {
-    return listen<string>('browser:url', (e) => {
+  onUrlChanged(cb: (ev: TabUrlEvent) => void): Promise<UnlistenFn> {
+    return listen<TabUrlEvent>('browser:url', (e) => {
       cb(e.payload);
     });
   },

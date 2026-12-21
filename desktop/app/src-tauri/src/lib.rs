@@ -10,17 +10,17 @@ use tauri::{
     WebviewUrl, WindowEvent,
 };
 use tst_core::{
-    element_catalog, ElementRule, Snapshot, Window as ScheduleWindow, DELAY_CHOICES_MINUTES,
+    blocklist_presets, element_catalog, BlocklistPreset, ElementRule, Snapshot,
+    Window as ScheduleWindow, DELAY_CHOICES_MINUTES,
 };
 use tst_daemon::protocol::Request;
 
 use crate::backend::CoreBackend;
-use crate::browser::{
-    hide_browser, nav_action, open_or_navigate, resize_browser, BrowserRect, MAIN_WINDOW_LABEL,
-};
+use crate::browser::{BrowserRect, TabRegistry, MAIN_WINDOW_LABEL};
 
 pub struct AppState {
     pub backend: Arc<CoreBackend>,
+    pub tabs: TabRegistry,
 }
 
 fn default_state_path() -> PathBuf {
@@ -55,6 +55,11 @@ fn get_element_catalog() -> Vec<ElementRule> {
 #[tauri::command]
 fn get_delay_choices() -> Vec<i64> {
     DELAY_CHOICES_MINUTES.to_vec()
+}
+
+#[tauri::command]
+fn get_blocklist_presets() -> Vec<BlocklistPreset> {
+    blocklist_presets()
 }
 
 #[tauri::command]
@@ -129,6 +134,17 @@ fn delete_list(state: State<'_, AppState>, list_id: String) -> Result<Snapshot, 
 }
 
 #[tauri::command]
+fn assign_to_list(
+    state: State<'_, AppState>,
+    facet: String,
+    list_id: String,
+) -> Result<Snapshot, String> {
+    state
+        .backend
+        .snapshot_from(Request::AssignToList { facet, list_id })
+}
+
+#[tauri::command]
 fn request_list_delay(
     state: State<'_, AppState>,
     list_id: String,
@@ -183,28 +199,59 @@ fn remove_imported_list(state: State<'_, AppState>, list_id: String) -> Result<S
 }
 
 #[tauri::command]
-fn browser_open(
+fn browser_tab_open(
     app: AppHandle,
     state: State<'_, AppState>,
+    tab_id: String,
     url: String,
     rect: BrowserRect,
 ) -> Result<bool, String> {
-    open_or_navigate(&app, Arc::clone(&state.backend), &url, rect)
+    state
+        .tabs
+        .open_or_navigate(&app, Arc::clone(&state.backend), &tab_id, &url, rect)
 }
 
 #[tauri::command]
-fn browser_resize(app: AppHandle, rect: BrowserRect) -> Result<(), String> {
-    resize_browser(&app, rect)
+fn browser_tab_show(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    tab_id: String,
+    rect: BrowserRect,
+) -> Result<bool, String> {
+    state.tabs.show_tab(&app, &tab_id, rect)
 }
 
 #[tauri::command]
-fn browser_hide(app: AppHandle) -> Result<(), String> {
-    hide_browser(&app)
+fn browser_tab_close(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    tab_id: String,
+) -> Result<(), String> {
+    state.tabs.close_tab(&app, &tab_id)
 }
 
 #[tauri::command]
-fn browser_nav_action(app: AppHandle, action: String) -> Result<(), String> {
-    nav_action(&app, &action)
+fn browser_resize(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    rect: BrowserRect,
+) -> Result<(), String> {
+    state.tabs.resize_active(&app, rect)
+}
+
+#[tauri::command]
+fn browser_hide(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+    state.tabs.hide_all(&app)
+}
+
+#[tauri::command]
+fn browser_nav_action(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    tab_id: String,
+    action: String,
+) -> Result<(), String> {
+    state.tabs.nav_action(&app, &tab_id, &action)
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -212,10 +259,13 @@ pub fn run() {
     let backend = Arc::new(CoreBackend::new(default_state_path()));
 
     tauri::Builder::default()
-        .manage(AppState { backend })
+        .manage(AppState {
+            backend,
+            tabs: TabRegistry::new(),
+        })
         .setup(|app| {
-            let init_w = 1280.0;
-            let init_h = 820.0;
+            let init_w = 1320.0;
+            let init_h = 860.0;
             let window = WindowBuilder::new(app, MAIN_WINDOW_LABEL)
                 .title("TSTFAASAOPWSW")
                 .inner_size(init_w, init_h)
@@ -245,6 +295,7 @@ pub fn run() {
             get_snapshot,
             get_element_catalog,
             get_delay_choices,
+            get_blocklist_presets,
             request_delay,
             block_web,
             unblock_web,
@@ -257,12 +308,15 @@ pub fn run() {
             set_remote_cosmetics,
             create_list,
             delete_list,
+            assign_to_list,
             request_list_delay,
             request_window,
             request_quota,
             import_blocklist_text,
             remove_imported_list,
-            browser_open,
+            browser_tab_open,
+            browser_tab_show,
+            browser_tab_close,
             browser_resize,
             browser_hide,
             browser_nav_action,

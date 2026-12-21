@@ -1,10 +1,13 @@
-//! Embedded browser controller built on Tauri v2 child webviews (`Window::add_child`).
+//! Multi-tab embedded browser controller built on Tauri v2 child webviews.
 //!
-//! - Intercepts top-level navigations with `on_navigation` against `CoreBackend`.
-//! - Injects active cosmetic CSS/JS rules at `document_start` via `initialization_script`.
+//! Each open browser tab owns a dedicated child webview (`tab-<id>`) so switching tabs
+//! is instantaneous without reloading pages. Every top-level navigation is checked via
+//! `CoreBackend::check_url`, and active cosmetic CSS/JS rules are injected at
+//! `document_start` via `initialization_script`.
 
 use serde::{Deserialize, Serialize};
-use std::sync::Arc;
+use std::collections::HashSet;
+use std::sync::{Arc, Mutex};
 use tauri::{
     AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, WebviewBuilder, WebviewUrl,
 };
@@ -13,7 +16,6 @@ use tst_daemon::protocol::Request;
 use crate::backend::CoreBackend;
 use crate::cosmetics::build_injection_script;
 
-pub const BROWSER_LABEL: &str = "browser-view";
 pub const MAIN_WINDOW_LABEL: &str = "main";
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
@@ -26,80 +28,158 @@ pub struct BrowserRect {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct BlockedNavPayload {
+    pub tab_id: String,
     pub url: String,
 }
 
-pub fn open_or_navigate(
-    app: &AppHandle,
-    backend: Arc<CoreBackend>,
-    url_str: &str,
-    rect: BrowserRect,
-) -> Result<bool, String> {
-    let parsed = url::Url::parse(url_str).map_err(|e| format!("invalid URL: {e}"))?;
-    let blocked = backend.check_url(parsed.as_str())?;
-
-    if blocked {
-        hide_browser(app)?;
-        let _ = app.emit(
-            "browser:blocked",
-            BlockedNavPayload {
-                url: parsed.to_string(),
-            },
-        );
-        return Ok(false);
-    }
-
-    let snap = backend.snapshot_from(Request::GetSnapshot)?;
-    let init_script = build_injection_script(
-        app,
-        &snap.effective_enabled_elements,
-        snap.remote_cosmetics_enabled,
-    );
-
-    // Recreate child webview so fresh initialization_script rules apply cleanly on navigation.
-    if let Some(existing) = app.get_webview(BROWSER_LABEL) {
-        let _ = existing.close();
-    }
-
-    let window = app
-        .get_window(MAIN_WINDOW_LABEL)
-        .ok_or_else(|| "main window not found".to_string())?;
-
-    let nav_backend = Arc::clone(&backend);
-    let nav_app = app.clone();
-
-    let builder = WebviewBuilder::new(BROWSER_LABEL, WebviewUrl::External(parsed))
-        .initialization_script(&init_script)
-        .on_navigation(move |target_url| {
-            let url_s = target_url.as_str().to_string();
-            let is_blocked = nav_backend.check_url(&url_s).unwrap_or(false);
-
-            if is_blocked {
-                let _ = nav_app.emit("browser:blocked", BlockedNavPayload { url: url_s });
-                if let Some(wv) = nav_app.get_webview(BROWSER_LABEL) {
-                    let _ = wv.hide();
-                }
-                false
-            } else {
-                let _ = nav_app.emit("browser:url", url_s);
-                true
-            }
-        });
-
-    let _webview = window
-        .add_child(
-            builder,
-            LogicalPosition::new(rect.x, rect.y),
-            LogicalSize::new(rect.width.max(100.0), rect.height.max(100.0)),
-        )
-        .map_err(|e| format!("failed to add child browser webview: {e}"))?;
-
-    Ok(true)
+#[derive(Debug, Clone, Serialize)]
+pub struct TabUrlPayload {
+    pub tab_id: String,
+    pub url: String,
 }
 
-pub fn resize_browser(app: &AppHandle, rect: BrowserRect) -> Result<(), String> {
-    if let Some(wv) = app.get_webview(BROWSER_LABEL) {
-        let _ = wv.show();
+/// Tracks open browser tab webview labels and which tab is currently visible.
+#[derive(Default)]
+pub struct TabRegistry {
+    open_labels: Mutex<HashSet<String>>,
+    active_label: Mutex<Option<String>>,
+}
+
+impl TabRegistry {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    fn label_for(tab_id: &str) -> String {
+        format!("tab-{tab_id}")
+    }
+
+    fn hide_all_except(&self, app: &AppHandle, keep_label: Option<&str>) {
+        let labels: Vec<String> = self
+            .open_labels
+            .lock()
+            .map(|s| s.iter().cloned().collect())
+            .unwrap_or_default();
+        for label in labels {
+            if keep_label == Some(label.as_str()) {
+                continue;
+            }
+            if let Some(wv) = app.get_webview(&label) {
+                let _ = wv.hide();
+            }
+        }
+    }
+
+    pub fn open_or_navigate(
+        &self,
+        app: &AppHandle,
+        backend: Arc<CoreBackend>,
+        tab_id: &str,
+        url_str: &str,
+        rect: BrowserRect,
+    ) -> Result<bool, String> {
+        let parsed = url::Url::parse(url_str).map_err(|e| format!("invalid URL: {e}"))?;
+        let label = Self::label_for(tab_id);
+
+        let blocked = backend.check_url(parsed.as_str())?;
+        if blocked {
+            self.hide_all(app)?;
+            let _ = app.emit(
+                "browser:blocked",
+                BlockedNavPayload {
+                    tab_id: tab_id.to_string(),
+                    url: parsed.to_string(),
+                },
+            );
+            return Ok(false);
+        }
+
+        let snap = backend.snapshot_from(Request::GetSnapshot)?;
+        let init_script = build_injection_script(
+            app,
+            &snap.effective_enabled_elements,
+            snap.remote_cosmetics_enabled,
+        );
+
+        // Recreate this tab's webview so updated cosmetic rules apply cleanly.
+        if let Some(existing) = app.get_webview(&label) {
+            let _ = existing.close();
+        }
+        self.hide_all_except(app, Some(&label));
+
+        let window = app
+            .get_window(MAIN_WINDOW_LABEL)
+            .ok_or_else(|| "main window not found".to_string())?;
+
+        let nav_backend = Arc::clone(&backend);
+        let nav_app = app.clone();
+        let nav_tab_id = tab_id.to_string();
+        let nav_label = label.clone();
+
+        let builder = WebviewBuilder::new(&label, WebviewUrl::External(parsed))
+            .initialization_script(&init_script)
+            .on_navigation(move |target_url| {
+                let url_s = target_url.as_str().to_string();
+                let is_blocked = nav_backend.check_url(&url_s).unwrap_or(false);
+
+                if is_blocked {
+                    let _ = nav_app.emit(
+                        "browser:blocked",
+                        BlockedNavPayload {
+                            tab_id: nav_tab_id.clone(),
+                            url: url_s,
+                        },
+                    );
+                    if let Some(wv) = nav_app.get_webview(&nav_label) {
+                        let _ = wv.hide();
+                    }
+                    false
+                } else {
+                    let _ = nav_app.emit(
+                        "browser:url",
+                        TabUrlPayload {
+                            tab_id: nav_tab_id.clone(),
+                            url: url_s,
+                        },
+                    );
+                    true
+                }
+            });
+
+        let _webview = window
+            .add_child(
+                builder,
+                LogicalPosition::new(rect.x, rect.y),
+                LogicalSize::new(rect.width.max(100.0), rect.height.max(100.0)),
+            )
+            .map_err(|e| format!("failed to add child browser webview: {e}"))?;
+
+        if let Ok(mut set) = self.open_labels.lock() {
+            set.insert(label.clone());
+        }
+        if let Ok(mut active) = self.active_label.lock() {
+            *active = Some(label);
+        }
+
+        Ok(true)
+    }
+
+    pub fn show_tab(
+        &self,
+        app: &AppHandle,
+        tab_id: &str,
+        rect: BrowserRect,
+    ) -> Result<bool, String> {
+        let label = Self::label_for(tab_id);
+        self.hide_all_except(app, Some(&label));
+
+        let Some(wv) = app.get_webview(&label) else {
+            if let Ok(mut active) = self.active_label.lock() {
+                *active = None;
+            }
+            return Ok(false);
+        };
+
         wv.set_position(LogicalPosition::new(rect.x, rect.y))
             .map_err(|e| e.to_string())?;
         wv.set_size(LogicalSize::new(
@@ -107,26 +187,63 @@ pub fn resize_browser(app: &AppHandle, rect: BrowserRect) -> Result<(), String> 
             rect.height.max(100.0),
         ))
         .map_err(|e| e.to_string())?;
-    }
-    Ok(())
-}
+        wv.show().map_err(|e| e.to_string())?;
 
-pub fn hide_browser(app: &AppHandle) -> Result<(), String> {
-    if let Some(wv) = app.get_webview(BROWSER_LABEL) {
-        wv.hide().map_err(|e| e.to_string())?;
+        if let Ok(mut active) = self.active_label.lock() {
+            *active = Some(label);
+        }
+        Ok(true)
     }
-    Ok(())
-}
 
-pub fn nav_action(app: &AppHandle, action: &str) -> Result<(), String> {
-    let Some(wv) = app.get_webview(BROWSER_LABEL) else {
-        return Ok(());
-    };
-    let js = match action {
-        "back" => "history.back()",
-        "forward" => "history.forward()",
-        "reload" => "location.reload()",
-        _ => return Ok(()),
-    };
-    wv.eval(js).map_err(|e| e.to_string())
+    pub fn close_tab(&self, app: &AppHandle, tab_id: &str) -> Result<(), String> {
+        let label = Self::label_for(tab_id);
+        if let Some(wv) = app.get_webview(&label) {
+            let _ = wv.close();
+        }
+        if let Ok(mut set) = self.open_labels.lock() {
+            set.remove(&label);
+        }
+        if let Ok(mut active) = self.active_label.lock() {
+            if active.as_deref() == Some(label.as_str()) {
+                *active = None;
+            }
+        }
+        Ok(())
+    }
+
+    pub fn resize_active(&self, app: &AppHandle, rect: BrowserRect) -> Result<(), String> {
+        let current = self.active_label.lock().ok().and_then(|g| g.clone());
+        if let Some(label) = current {
+            if let Some(wv) = app.get_webview(&label) {
+                let _ = wv.show();
+                wv.set_position(LogicalPosition::new(rect.x, rect.y))
+                    .map_err(|e| e.to_string())?;
+                wv.set_size(LogicalSize::new(
+                    rect.width.max(100.0),
+                    rect.height.max(100.0),
+                ))
+                .map_err(|e| e.to_string())?;
+            }
+        }
+        Ok(())
+    }
+
+    pub fn hide_all(&self, app: &AppHandle) -> Result<(), String> {
+        self.hide_all_except(app, None);
+        Ok(())
+    }
+
+    pub fn nav_action(&self, app: &AppHandle, tab_id: &str, action: &str) -> Result<(), String> {
+        let label = Self::label_for(tab_id);
+        let Some(wv) = app.get_webview(&label) else {
+            return Ok(());
+        };
+        let js = match action {
+            "back" => "history.back()",
+            "forward" => "history.forward()",
+            "reload" => "location.reload()",
+            _ => return Ok(()),
+        };
+        wv.eval(js).map_err(|e| e.to_string())
+    }
 }
