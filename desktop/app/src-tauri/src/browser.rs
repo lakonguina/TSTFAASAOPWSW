@@ -125,7 +125,7 @@ impl TabRegistry {
         let title_app = app.clone();
         let title_tab_id = tab_id.to_string();
 
-        let builder = WebviewBuilder::new(&label, WebviewUrl::External(parsed))
+        let mut builder = WebviewBuilder::new(&label, WebviewUrl::External(parsed))
             .initialization_script(&init_script)
             .on_document_title_changed(move |_wv, title| {
                 let trimmed = title.trim();
@@ -171,6 +171,16 @@ impl TabRegistry {
                     true
                 }
             });
+
+        // Route the tab through the daemon's root-exempt proxy explicitly (WebKitGTK custom
+        // proxy mode). Relying on the process `http_proxy` env alone fails on Linux when no
+        // glib-networking GProxyResolver is active: the webview then resolves DNS directly and
+        // hits the daemon's sinkhole (NXDOMAIN) even for feed-only controlled sites it should open.
+        if let Some(proxy) = backend.daemon_proxy_url() {
+            if let Ok(proxy_url) = url::Url::parse(&proxy) {
+                builder = builder.proxy_url(proxy_url);
+            }
+        }
 
         let _webview = window
             .add_child(
