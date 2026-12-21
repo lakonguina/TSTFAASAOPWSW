@@ -1418,6 +1418,10 @@ impl Store {
             remote_cosmetics_enabled: self.state.remote_cosmetics_enabled,
             firewall_enabled: self.state.firewall_enabled,
             firewall_lockdown: self.state.firewall_lockdown,
+            bookmarks: self.state.bookmarks.clone(),
+            history: self.state.history.clone(),
+            saved_tabs: self.state.saved_tabs.clone(),
+            saved_tab_index: self.state.saved_tab_index,
         }
     }
 }

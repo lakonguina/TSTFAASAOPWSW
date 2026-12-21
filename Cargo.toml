@@ -2,6 +2,7 @@
 resolver = "2"
 members = [
     "core",
+    "core-ffi",
     "desktop/daemon",
 ]
 exclude = [
@@ -11,4 +12,3 @@ exclude = [
 [workspace.package]
 edition = "2021"
 version = "0.1.0"
-license = "MIT"

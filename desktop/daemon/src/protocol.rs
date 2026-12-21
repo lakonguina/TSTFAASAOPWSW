@@ -50,12 +50,19 @@ pub enum Request {
         name: String,
         source_url: Option<String>,
     },
+    RenameList {
+        list_id: String,
+        name: String,
+    },
     DeleteList {
         list_id: String,
     },
     AssignToList {
         facet: String,
         list_id: String,
+    },
+    Unassign {
+        facet: String,
     },
     RequestListDelay {
         list_id: String,
@@ -76,6 +83,21 @@ pub enum Request {
     },
     RemoveImportedList {
         list_id: String,
+    },
+    AddHistory {
+        url: String,
+    },
+    ClearHistory,
+    AddBookmark {
+        url: String,
+        title: String,
+    },
+    RemoveBookmark {
+        url: String,
+    },
+    SaveTabs {
+        urls: Vec<String>,
+        current: usize,
     },
 }
 

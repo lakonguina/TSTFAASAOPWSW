@@ -47,6 +47,18 @@ export interface BlocklistPreset {
   readonly url: string;
 }
 
+/** Saved browser bookmark entry. */
+export interface Bookmark {
+  readonly url: string;
+  readonly title: string;
+}
+
+/** Result of a 1-second quota usage tick. */
+export interface TickOutcome {
+  readonly newly_hidden_elements: readonly string[];
+  readonly url_now_blocked: boolean;
+}
+
 /** Immutable snapshot of core state returned by the Rust backend. */
 export interface Snapshot {
   readonly delay_minutes: number;
@@ -75,6 +87,10 @@ export interface Snapshot {
   readonly remote_cosmetics_enabled: boolean;
   readonly firewall_enabled: boolean;
   readonly firewall_lockdown: boolean;
+  readonly bookmarks: readonly Bookmark[];
+  readonly history: readonly string[];
+  readonly saved_tabs: readonly string[];
+  readonly saved_tab_index: number;
 }
 
 /** Logical pixel rectangle for positioning the embedded browser child view. */
@@ -97,8 +113,32 @@ export interface TabUrlEvent {
   readonly url: string;
 }
 
+/** Payload emitted when a tab's document title changes. */
+export interface TabTitleEvent {
+  readonly tab_id: string;
+  readonly title: string;
+}
+
 /** Typed facade over Tauri invoke commands and backend events. */
 export const api = {
+  // --- Frameless window controls ---
+  windowStartDragging(): Promise<void> {
+    return invoke<void>('window_start_dragging');
+  },
+
+  windowMinimize(): Promise<void> {
+    return invoke<void>('window_minimize');
+  },
+
+  windowToggleMaximize(): Promise<boolean> {
+    return invoke<boolean>('window_toggle_maximize');
+  },
+
+  windowClose(): Promise<void> {
+    return invoke<void>('window_close');
+  },
+
+  // --- Core state & rules ---
   getBackendMode(): Promise<BackendMode> {
     return invoke<BackendMode>('get_backend_mode');
   },
@@ -163,12 +203,20 @@ export const api = {
     return invoke<Snapshot>('create_list', {name});
   },
 
+  renameList(listId: string, name: string): Promise<Snapshot> {
+    return invoke<Snapshot>('rename_list', {listId, name});
+  },
+
   deleteList(listId: string): Promise<Snapshot> {
     return invoke<Snapshot>('delete_list', {listId});
   },
 
   assignToList(facet: string, listId: string): Promise<Snapshot> {
     return invoke<Snapshot>('assign_to_list', {facet, listId});
+  },
+
+  unassignFacet(facet: string): Promise<Snapshot> {
+    return invoke<Snapshot>('unassign_facet', {facet});
   },
 
   requestListDelay(
@@ -189,6 +237,10 @@ export const api = {
     return invoke<Snapshot>('request_quota', {key, minutes});
   },
 
+  tickUsage(url: string, seconds = 1): Promise<TickOutcome> {
+    return invoke<TickOutcome>('tick_usage', {url, seconds});
+  },
+
   importBlocklistText(
       name: string,
       sourceUrl: string,
@@ -201,10 +253,32 @@ export const api = {
     });
   },
 
+  importBlocklistUrl(name: string, url: string): Promise<Snapshot> {
+    return invoke<Snapshot>('import_blocklist_url', {name, url});
+  },
+
   removeImportedList(listId: string): Promise<Snapshot> {
     return invoke<Snapshot>('remove_imported_list', {listId});
   },
 
+  // --- Browser data ---
+  clearHistory(): Promise<Snapshot> {
+    return invoke<Snapshot>('clear_history');
+  },
+
+  addBookmark(url: string, title: string): Promise<Snapshot> {
+    return invoke<Snapshot>('add_bookmark', {url, title});
+  },
+
+  removeBookmark(url: string): Promise<Snapshot> {
+    return invoke<Snapshot>('remove_bookmark', {url});
+  },
+
+  saveTabs(urls: readonly string[], current: number): Promise<Snapshot> {
+    return invoke<Snapshot>('save_tabs', {urls, current});
+  },
+
+  // --- Embedded browser webviews ---
   browserTabOpen(
       tabId: string,
       url: string,
@@ -233,6 +307,18 @@ export const api = {
     return invoke<void>('browser_nav_action', {tabId, action});
   },
 
+  browserSetZoom(tabId: string, factor: number): Promise<void> {
+    return invoke<void>('browser_set_zoom', {tabId, factor});
+  },
+
+  browserFind(
+      tabId: string,
+      query: string,
+      backwards: boolean,
+  ): Promise<void> {
+    return invoke<void>('browser_find', {tabId, query, backwards});
+  },
+
   onBlockedNav(cb: (ev: BlockedNavEvent) => void): Promise<UnlistenFn> {
     return listen<BlockedNavEvent>('browser:blocked', (e) => {
       cb(e.payload);
@@ -241,6 +327,12 @@ export const api = {
 
   onUrlChanged(cb: (ev: TabUrlEvent) => void): Promise<UnlistenFn> {
     return listen<TabUrlEvent>('browser:url', (e) => {
+      cb(e.payload);
+    });
+  },
+
+  onTitleChanged(cb: (ev: TabTitleEvent) => void): Promise<UnlistenFn> {
+    return listen<TabTitleEvent>('browser:title', (e) => {
       cb(e.payload);
     });
   },

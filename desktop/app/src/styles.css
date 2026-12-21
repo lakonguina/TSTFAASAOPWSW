@@ -10,21 +10,22 @@
   /* Google Material You Light + Apple Liquid Glass */
   --bg-top: #f4f7fc;
   --bg-bottom: #e8eef8;
-  --chrome-bg: rgba(244, 247, 252, 0.84);
-  --glass-bg: rgba(255, 255, 255, 0.68);
-  --glass-bg-strong: rgba(255, 255, 255, 0.86);
-  --glass-hover: rgba(255, 255, 255, 0.92);
+  --chrome-bg: rgba(238, 243, 251, 0.92);
+  --chrome-nav-bg: rgba(249, 251, 255, 0.94);
+  --glass-bg: rgba(255, 255, 255, 0.72);
+  --glass-bg-strong: rgba(255, 255, 255, 0.88);
+  --glass-hover: rgba(255, 255, 255, 0.96);
   --glass-edge: rgba(15, 23, 42, 0.09);
-  --glass-specular: rgba(255, 255, 255, 0.85);
+  --glass-specular: rgba(255, 255, 255, 0.88);
   --glass-shadow: 0 8px 30px rgba(15, 23, 42, 0.08),
     0 1px 2px rgba(15, 23, 42, 0.05);
   --bar-shadow: 0 12px 36px rgba(15, 23, 42, 0.14),
     0 2px 6px rgba(15, 23, 42, 0.06);
 
-  --field-bg: rgba(255, 255, 255, 0.78);
+  --field-bg: rgba(15, 23, 42, 0.05);
   --field-focus: #ffffff;
   --divider: rgba(15, 23, 42, 0.08);
-  --hover-tint: rgba(15, 23, 42, 0.05);
+  --hover-tint: rgba(15, 23, 42, 0.06);
 
   --text: #1b1f27;
   --text-muted: #5f6776;
@@ -36,7 +37,7 @@
   --switch-off: rgba(120, 120, 128, 0.24);
 
   --radius-pill: 999px;
-  --radius-bar: 30px;
+  --radius-bar: 28px;
   --radius-card: 24px;
   --radius-field: 18px;
   --radius-avatar: 9px;
@@ -49,21 +50,22 @@
   :root {
     --bg-top: #11141a;
     --bg-bottom: #181d28;
-    --chrome-bg: rgba(20, 24, 33, 0.84);
-    --glass-bg: rgba(34, 39, 52, 0.68);
-    --glass-bg-strong: rgba(38, 44, 58, 0.84);
-    --glass-hover: rgba(50, 58, 76, 0.88);
+    --chrome-bg: rgba(19, 23, 31, 0.95);
+    --chrome-nav-bg: rgba(27, 32, 43, 0.96);
+    --glass-bg: rgba(34, 39, 52, 0.72);
+    --glass-bg-strong: rgba(38, 44, 58, 0.86);
+    --glass-hover: rgba(50, 58, 76, 0.92);
     --glass-edge: rgba(255, 255, 255, 0.12);
-    --glass-specular: rgba(255, 255, 255, 0.18);
+    --glass-specular: rgba(255, 255, 255, 0.16);
     --glass-shadow: 0 10px 32px rgba(0, 0, 0, 0.35),
       0 1px 2px rgba(0, 0, 0, 0.25);
     --bar-shadow: 0 14px 40px rgba(0, 0, 0, 0.45),
       0 2px 8px rgba(0, 0, 0, 0.3);
 
     --field-bg: rgba(255, 255, 255, 0.08);
-    --field-focus: rgba(255, 255, 255, 0.13);
+    --field-focus: rgba(255, 255, 255, 0.14);
     --divider: rgba(255, 255, 255, 0.08);
-    --hover-tint: rgba(255, 255, 255, 0.07);
+    --hover-tint: rgba(255, 255, 255, 0.08);
 
     --text: #eef1f7;
     --text-muted: #9aa3b5;
@@ -97,7 +99,7 @@ input {
 }
 
 /* ============================================================================
- * 1. Conventional Desktop Browser Shell (Chrome/Safari + Liquid Glass)
+ * 1. Frameless Chrome-style Desktop Browser Shell (Liquid Glass)
  * ========================================================================== */
 
 .browser-shell {
@@ -109,26 +111,45 @@ input {
 
 .browser-chrome {
   background: var(--chrome-bg);
-  backdrop-filter: blur(22px) saturate(180%);
-  -webkit-backdrop-filter: blur(22px) saturate(180%);
   border-bottom: 1px solid var(--glass-edge);
   user-select: none;
   flex-shrink: 0;
+  position: relative;
+  z-index: 30;
 }
 
-/* Top Tab Strip */
+/* Integrated Titlebar + Tab Strip */
 .tab-strip {
   display: flex;
   align-items: center;
-  gap: 6px;
-  height: 42px;
-  padding: 6px 10px 2px;
-  overflow-x: auto;
-  scrollbar-width: none;
+  height: 40px;
+  padding: 4px 6px 0 8px;
+  gap: 4px;
 }
 
-.tab-strip::-webkit-scrollbar {
+.tabs-scroll {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  overflow-x: auto;
+  scrollbar-width: none;
+  min-width: 0;
+  flex: 0 1 auto;
+}
+
+.tabs-scroll::-webkit-scrollbar {
   display: none;
+}
+
+.tab-drag-spacer {
+  flex: 1 1 36px;
+  min-width: 24px;
+  height: 100%;
+  cursor: grab;
+}
+
+.tab-drag-spacer:active {
+  cursor: grabbing;
 }
 
 .tab-pill {
@@ -136,19 +157,20 @@ input {
   align-items: center;
   gap: 8px;
   height: 32px;
-  min-width: 110px;
-  max-width: 220px;
-  padding: 0 8px 0 12px;
-  border-radius: 12px;
+  min-width: 112px;
+  max-width: 224px;
+  width: 180px;
+  padding: 0 6px 0 11px;
+  border-radius: 10px 10px 0 0;
   border: 1px solid transparent;
+  border-bottom: none;
   background: transparent;
   color: var(--text-muted);
   font-size: 12.5px;
   font-weight: 500;
   cursor: pointer;
-  transition: background 140ms ease, border-color 140ms ease,
-    box-shadow 140ms ease, color 140ms ease;
-  flex: 1 1 160px;
+  transition: background 120ms ease, color 120ms ease;
+  flex-shrink: 0;
 }
 
 .tab-pill:hover {
@@ -157,10 +179,11 @@ input {
 }
 
 .tab-pill.active {
-  background: var(--glass-bg-strong);
+  height: 36px;
+  margin-top: 2px;
+  background: var(--chrome-nav-bg);
   border-color: var(--glass-edge);
-  box-shadow: inset 0 1px 0 var(--glass-specular),
-    0 2px 8px rgba(15, 23, 42, 0.07);
+  box-shadow: inset 0 1px 0 var(--glass-specular);
   color: var(--text);
 }
 
@@ -193,7 +216,12 @@ input {
   cursor: pointer;
   padding: 0;
   flex-shrink: 0;
-  opacity: 0.7;
+  opacity: 0.65;
+}
+
+.tab-close svg {
+  width: 13px;
+  height: 13px;
 }
 
 .tab-close:hover {
@@ -206,15 +234,19 @@ input {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 30px;
-  height: 30px;
+  width: 28px;
+  height: 28px;
   border: none;
   border-radius: 50%;
   background: transparent;
   color: var(--text-muted);
   cursor: pointer;
   flex-shrink: 0;
-  transition: background 120ms ease, color 120ms ease;
+}
+
+.new-tab-btn svg {
+  width: 16px;
+  height: 16px;
 }
 
 .new-tab-btn:hover {
@@ -222,13 +254,56 @@ input {
   color: var(--text);
 }
 
-/* Navigation + Liquid-Glass Omnibox Bar */
+.win-controls {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding-bottom: 4px;
+  flex-shrink: 0;
+}
+
+.win-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 28px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  transition: background 120ms ease, color 120ms ease;
+}
+
+.win-btn svg {
+  width: 15px;
+  height: 15px;
+}
+
+.win-btn:hover {
+  background: var(--hover-tint);
+  color: var(--text);
+}
+
+.win-btn.active {
+  background: var(--primary-soft);
+  color: var(--primary);
+}
+
+.win-btn.close:hover {
+  background: var(--danger);
+  color: #ffffff;
+}
+
+/* Primary Navigation + Omnibox Toolbar */
 .nav-bar {
   display: flex;
   align-items: center;
-  gap: 8px;
-  height: 48px;
-  padding: 4px 12px 8px;
+  gap: 6px;
+  height: 46px;
+  padding: 4px 10px 6px;
+  background: var(--chrome-nav-bg);
 }
 
 .nav-actions {
@@ -241,14 +316,15 @@ input {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 34px;
-  height: 34px;
+  width: 32px;
+  height: 32px;
   border: none;
   border-radius: 50%;
   background: transparent;
   color: var(--text);
   cursor: pointer;
-  transition: background 120ms ease, transform 120ms ease;
+  transition: background 120ms ease, transform 120ms ease, color 120ms ease;
+  flex-shrink: 0;
 }
 
 .icon-btn:hover {
@@ -259,22 +335,32 @@ input {
   transform: scale(0.92);
 }
 
+.icon-btn.active {
+  background: var(--primary-soft);
+  color: var(--primary);
+}
+
 .icon-btn svg {
-  width: 18px;
-  height: 18px;
+  width: 17px;
+  height: 17px;
+}
+
+/* Omnibox + Inline Actions + Autocomplete */
+.omnibox-wrap {
+  flex: 1;
+  position: relative;
+  min-width: 180px;
 }
 
 .omnibox-form {
-  flex: 1;
   display: flex;
   align-items: center;
-  gap: 8px;
-  height: 36px;
-  padding: 0 12px;
+  gap: 6px;
+  height: 34px;
+  padding: 0 6px 0 12px;
   border-radius: var(--radius-pill);
   background: var(--field-bg);
   border: 1px solid var(--glass-edge);
-  box-shadow: inset 0 1px 0 var(--glass-specular);
   transition: background 140ms ease, border-color 140ms ease,
     box-shadow 140ms ease;
 }
@@ -293,8 +379,8 @@ input {
 }
 
 .omnibox-icon svg {
-  width: 16px;
-  height: 16px;
+  width: 15px;
+  height: 15px;
 }
 
 .omnibox-input {
@@ -311,17 +397,166 @@ input {
   color: var(--text-muted);
 }
 
+.omnibox-inline-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  border: none;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.omnibox-inline-btn:hover {
+  background: var(--hover-tint);
+  color: var(--text);
+}
+
+.omnibox-inline-btn.bookmarked {
+  color: var(--primary);
+}
+
+.omnibox-inline-btn svg {
+  width: 15px;
+  height: 15px;
+}
+
+.suggestions-panel {
+  position: absolute;
+  top: 40px;
+  left: 0;
+  right: 0;
+  z-index: 55;
+  border-radius: 18px;
+  background: var(--glass-bg-strong);
+  backdrop-filter: blur(26px) saturate(200%);
+  -webkit-backdrop-filter: blur(26px) saturate(200%);
+  border: 1px solid var(--glass-edge);
+  box-shadow: var(--bar-shadow);
+  padding: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.suggestion-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 8px 12px;
+  border: none;
+  border-radius: 12px;
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+  font-size: 13px;
+}
+
+.suggestion-row:hover {
+  background: var(--hover-tint);
+}
+
+.suggestion-sub {
+  font-size: 11.5px;
+  color: var(--text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Bookmarks Bar (Chrome-style, toggleable) */
+.bookmarks-bar {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  height: 32px;
+  padding: 0 10px 4px;
+  background: var(--chrome-nav-bg);
+  border-top: 1px solid var(--divider);
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.bookmarks-bar::-webkit-scrollbar {
+  display: none;
+}
+
+.bookmark-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 24px;
+  max-width: 170px;
+  padding: 0 9px;
+  border: none;
+  border-radius: var(--radius-pill);
+  background: transparent;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text);
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.bookmark-chip:hover {
+  background: var(--hover-tint);
+}
+
+.bookmark-chip img {
+  width: 14px;
+  height: 14px;
+  border-radius: 3px;
+}
+
+.bookmark-chip span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Find-in-page bar (Ctrl+F) */
+.find-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 40px;
+  padding: 4px 12px;
+  background: var(--chrome-nav-bg);
+  border-top: 1px solid var(--divider);
+}
+
+.find-input {
+  width: 260px;
+  height: 28px;
+  padding: 0 12px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--glass-edge);
+  background: var(--field-bg);
+  font-size: 13px;
+  outline: none;
+}
+
+.find-input:focus {
+  border-color: var(--primary);
+  background: var(--field-focus);
+}
+
 .shield-pill {
   display: inline-flex;
   align-items: center;
-  gap: 7px;
-  height: 34px;
-  padding: 0 12px;
+  gap: 6px;
+  height: 32px;
+  padding: 0 11px;
   border-radius: var(--radius-pill);
   border: 1px solid var(--glass-edge);
   background: var(--glass-bg);
   box-shadow: inset 0 1px 0 var(--glass-specular);
-  font-size: 12.5px;
+  font-size: 12px;
   font-weight: 600;
   color: var(--text);
   cursor: pointer;
@@ -333,19 +568,25 @@ input {
   background: var(--glass-hover);
 }
 
-.shield-pill:active {
-  transform: scale(0.95);
-}
-
 .shield-dot {
-  width: 8px;
-  height: 8px;
+  width: 7px;
+  height: 7px;
   border-radius: 50%;
   background: var(--good);
 }
 
 .shield-dot.local {
   background: var(--warn);
+}
+
+.zoom-badge {
+  font-size: 11.5px;
+  font-weight: 600;
+  padding: 3px 8px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--glass-edge);
+  background: var(--field-bg);
+  cursor: pointer;
 }
 
 /* Full-width Web Viewport */
@@ -380,12 +621,12 @@ input {
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  padding: 40px 24px 80px;
-  gap: 28px;
+  padding: 36px 24px 72px;
+  gap: 26px;
 }
 
 .ntp-wordmark {
-  font-size: 42px;
+  font-size: 46px;
   font-weight: 700;
   letter-spacing: -0.04em;
   margin: 0;
@@ -422,12 +663,12 @@ input {
   border: none;
   outline: none;
   background: transparent;
-  font-size: 16px;
+  font-size: 15.5px;
 }
 
 .ntp-shortcuts {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(92px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(88px, 1fr));
   gap: 12px;
   width: 100%;
   max-width: 580px;
@@ -454,10 +695,6 @@ input {
   transform: translateY(-2px);
 }
 
-.ntp-tile:active {
-  transform: scale(0.95);
-}
-
 .ntp-tile img {
   width: 28px;
   height: 28px;
@@ -467,7 +704,6 @@ input {
 .ntp-tile span {
   font-size: 12.5px;
   font-weight: 500;
-  color: var(--text);
 }
 
 .ntp-status-pill {
@@ -540,26 +776,26 @@ input {
 }
 
 /* ============================================================================
- * 3. Android-Faithful Blocking Screens (GlassKit + UiKit)
+ * 3. Android-Faithful Blocking & Browser Overlays (GlassKit + UiKit)
  * ========================================================================== */
 
 .glass-scene {
   width: 100%;
   height: 100%;
   overflow-y: auto;
-  padding: 28px 20px 116px;
+  padding: 22px 20px 116px;
 }
 
 .scene-column {
-  max-width: 680px;
+  max-width: 700px;
   margin: 0 auto;
 }
 
 .large-title-row {
   display: flex;
   align-items: center;
-  gap: 10px;
-  padding: 6px 8px 16px;
+  gap: 8px;
+  padding: 4px 8px 16px;
 }
 
 .large-title {
@@ -575,14 +811,19 @@ input {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 40px;
-  height: 40px;
+  width: 38px;
+  height: 38px;
   border: none;
   border-radius: 50%;
   background: var(--primary-soft);
   color: var(--primary);
   cursor: pointer;
   transition: transform 120ms ease, filter 120ms ease;
+}
+
+.tonal-circle-btn svg {
+  width: 20px;
+  height: 20px;
 }
 
 .tonal-circle-btn:hover {
@@ -594,7 +835,7 @@ input {
 }
 
 .section-header {
-  margin: 22px 16px 8px;
+  margin: 20px 16px 8px;
   font-size: 12px;
   font-weight: 600;
   letter-spacing: 0.05em;
@@ -609,7 +850,6 @@ input {
   color: var(--text-muted);
 }
 
-/* GroupCard + Cell + CellDivider (exact UiKit.kt) */
 .group-card {
   border-radius: var(--radius-card);
   background: var(--glass-bg-strong);
@@ -624,12 +864,16 @@ input {
 .cell {
   display: flex;
   align-items: center;
-  gap: 13px;
-  padding: 13px 16px;
+  gap: 12px;
+  padding: 12px 16px;
   width: 100%;
   background: transparent;
   border: none;
   text-align: left;
+}
+
+.cell.indented {
+  padding-left: 56px;
 }
 
 .cell.clickable {
@@ -660,6 +904,7 @@ input {
   color: var(--text-muted);
   overflow: hidden;
   text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .cell-divider {
@@ -672,7 +917,6 @@ input {
   margin-left: 0;
 }
 
-/* Avatar (exact 6 gradient brushes from UiKit.kt) */
 .avatar {
   width: 32px;
   height: 32px;
@@ -697,12 +941,11 @@ input {
   border: 1px solid var(--glass-edge);
 }
 
-/* Chip (exact UiKit.kt) */
 .chip-row {
   display: flex;
   flex-wrap: wrap;
   gap: 6px;
-  margin-top: 6px;
+  margin-top: 5px;
 }
 
 .chip-pill {
@@ -808,11 +1051,15 @@ input {
   flex-shrink: 0;
 }
 
+.status-circle svg {
+  width: 22px;
+  height: 22px;
+}
+
 .status-hero.local .status-circle {
   background: var(--warn);
 }
 
-/* Delay Picker Pills */
 .delay-grid {
   display: flex;
   flex-wrap: wrap;
@@ -828,7 +1075,7 @@ input {
   font-size: 13px;
   font-weight: 500;
   cursor: pointer;
-  transition: background 140ms ease, color 140ms ease, transform 120ms ease;
+  transition: background 140ms ease, color 140ms ease;
 }
 
 .delay-chip:hover {
@@ -848,7 +1095,7 @@ input {
   }
 }
 
-/* Floating Liquid-Glass Segmented Bar (exact GlassSegmentedBar from GlassKit.kt) */
+/* Floating Liquid-Glass Segmented Bar (exact GlassSegmentedBar) */
 .floating-nav-wrap {
   position: fixed;
   bottom: 20px;
@@ -901,7 +1148,28 @@ input {
   height: 20px;
 }
 
-/* Buttons & Frosted Modal Sheet */
+/* Schedule Hour Steppers (exact ScheduleUi.kt) */
+.stepper-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 4px 2px;
+}
+
+.stepper-controls {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.stepper-val {
+  min-width: 56px;
+  text-align: center;
+  font-size: 15px;
+  font-weight: 600;
+}
+
+/* Buttons, Inputs, Modal Sheet, Toast */
 .pill-btn {
   display: inline-flex;
   align-items: center;
@@ -961,7 +1229,7 @@ input {
 
 .glass-field {
   width: 100%;
-  height: 44px;
+  height: 42px;
   padding: 0 14px;
   border-radius: var(--radius-field);
   border: 1px solid var(--glass-edge);
@@ -972,6 +1240,7 @@ input {
 
 .glass-field:focus {
   border-color: var(--primary);
+  background: var(--field-focus);
   box-shadow: 0 0 0 3px var(--primary-soft);
 }
 
@@ -990,7 +1259,7 @@ input {
 .sheet-card {
   width: 100%;
   max-width: 460px;
-  max-height: 82vh;
+  max-height: 84vh;
   overflow-y: auto;
   border-radius: var(--radius-bar);
   background: var(--glass-bg-strong);
@@ -998,7 +1267,7 @@ input {
   -webkit-backdrop-filter: blur(28px) saturate(200%);
   border: 1px solid var(--glass-edge);
   box-shadow: inset 0 1px 0 var(--glass-specular), var(--bar-shadow);
-  padding: 22px 22px 24px;
+  padding: 20px 22px 22px;
   display: flex;
   flex-direction: column;
   gap: 12px;
@@ -1017,6 +1286,13 @@ input {
   letter-spacing: -0.02em;
 }
 
+.menu-zoom-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 10px 14px;
+}
+
 .chevron {
   color: var(--text-muted);
   opacity: 0.55;
@@ -1026,4 +1302,20 @@ input {
 .chevron svg {
   width: 18px;
   height: 18px;
+}
+
+.toast {
+  position: fixed;
+  bottom: 24px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 80;
+  padding: 10px 18px;
+  border-radius: var(--radius-pill);
+  background: var(--glass-bg-strong);
+  backdrop-filter: blur(22px);
+  border: 1px solid var(--glass-edge);
+  box-shadow: var(--bar-shadow);
+  font-size: 13px;
+  font-weight: 600;
 }

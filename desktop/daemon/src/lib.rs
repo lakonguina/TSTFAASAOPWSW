@@ -135,6 +135,13 @@ impl DaemonState {
                     snapshot: self.store.snapshot(),
                 }
             }
+            Request::RenameList { list_id, name } => {
+                self.store.rename_list(&list_id, &name);
+                mutated = true;
+                Response::Snapshot {
+                    snapshot: self.store.snapshot(),
+                }
+            }
             Request::DeleteList { list_id } => {
                 self.store.delete_list(&list_id);
                 mutated = true;
@@ -144,6 +151,13 @@ impl DaemonState {
             }
             Request::AssignToList { facet, list_id } => {
                 self.store.assign_to_list(&facet, &list_id);
+                mutated = true;
+                Response::Snapshot {
+                    snapshot: self.store.snapshot(),
+                }
+            }
+            Request::Unassign { facet } => {
+                self.store.unassign(&facet);
                 mutated = true;
                 Response::Snapshot {
                     snapshot: self.store.snapshot(),
@@ -186,6 +200,41 @@ impl DaemonState {
             }
             Request::RemoveImportedList { list_id } => {
                 self.store.remove_imported_list(&list_id);
+                mutated = true;
+                Response::Snapshot {
+                    snapshot: self.store.snapshot(),
+                }
+            }
+            Request::AddHistory { url } => {
+                self.store.add_history(url);
+                mutated = true;
+                Response::Snapshot {
+                    snapshot: self.store.snapshot(),
+                }
+            }
+            Request::ClearHistory => {
+                self.store.clear_history();
+                mutated = true;
+                Response::Snapshot {
+                    snapshot: self.store.snapshot(),
+                }
+            }
+            Request::AddBookmark { url, title } => {
+                self.store.add_bookmark(url, title);
+                mutated = true;
+                Response::Snapshot {
+                    snapshot: self.store.snapshot(),
+                }
+            }
+            Request::RemoveBookmark { url } => {
+                self.store.remove_bookmark(&url);
+                mutated = true;
+                Response::Snapshot {
+                    snapshot: self.store.snapshot(),
+                }
+            }
+            Request::SaveTabs { urls, current } => {
+                self.store.save_tabs(urls, current);
                 mutated = true;
                 Response::Snapshot {
                     snapshot: self.store.snapshot(),

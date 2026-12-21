@@ -1,0 +1,18 @@
+[package]
+name = "tst_core_ffi"
+version.workspace = true
+edition.workspace = true
+
+[lib]
+crate-type = ["cdylib", "staticlib", "rlib"]
+name = "tst_core_ffi"
+
+[[bin]]
+name = "uniffi-bindgen"
+path = "src/bin/uniffi_bindgen.rs"
+
+[dependencies]
+serde_json = "1"
+thiserror = "2"
+tst_core = { path = "../core" }
+uniffi = { version = "0.28", features = ["cli"] }

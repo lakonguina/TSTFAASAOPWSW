@@ -3,7 +3,7 @@
   "identifier": "default",
   "description": "Capabilities for the main UI webview",
   "windows": ["main"],
-  "webviews": ["ui"],
+  "webviews": ["main"],
   "permissions": [
     "core:default"
   ]

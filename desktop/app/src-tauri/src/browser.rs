@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
 use tauri::{
-    AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, WebviewBuilder, WebviewUrl,
+    AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, Rect, WebviewBuilder, WebviewUrl,
 };
 use tst_daemon::protocol::Request;
 
@@ -36,6 +36,12 @@ pub struct BlockedNavPayload {
 pub struct TabUrlPayload {
     pub tab_id: String,
     pub url: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct TabTitlePayload {
+    pub tab_id: String,
+    pub title: String,
 }
 
 /// Tracks open browser tab webview labels and which tab is currently visible.
@@ -116,9 +122,28 @@ impl TabRegistry {
         let nav_tab_id = tab_id.to_string();
         let nav_label = label.clone();
 
+        let title_app = app.clone();
+        let title_tab_id = tab_id.to_string();
+
         let builder = WebviewBuilder::new(&label, WebviewUrl::External(parsed))
             .initialization_script(&init_script)
+            .on_document_title_changed(move |_wv, title| {
+                let trimmed = title.trim();
+                if !trimmed.is_empty() && trimmed != "about:blank" {
+                    let _ = title_app.emit(
+                        "browser:title",
+                        TabTitlePayload {
+                            tab_id: title_tab_id.clone(),
+                            title: trimmed.to_string(),
+                        },
+                    );
+                }
+            })
             .on_navigation(move |target_url| {
+                let scheme = target_url.scheme();
+                if scheme != "http" && scheme != "https" {
+                    return true;
+                }
                 let url_s = target_url.as_str().to_string();
                 let is_blocked = nav_backend.check_url(&url_s).unwrap_or(false);
 
@@ -135,6 +160,7 @@ impl TabRegistry {
                     }
                     false
                 } else {
+                    let _ = nav_backend.dispatch(Request::AddHistory { url: url_s.clone() });
                     let _ = nav_app.emit(
                         "browser:url",
                         TabUrlPayload {
@@ -180,12 +206,10 @@ impl TabRegistry {
             return Ok(false);
         };
 
-        wv.set_position(LogicalPosition::new(rect.x, rect.y))
-            .map_err(|e| e.to_string())?;
-        wv.set_size(LogicalSize::new(
-            rect.width.max(100.0),
-            rect.height.max(100.0),
-        ))
+        wv.set_bounds(Rect {
+            position: LogicalPosition::new(rect.x, rect.y).into(),
+            size: LogicalSize::new(rect.width.max(100.0), rect.height.max(100.0)).into(),
+        })
         .map_err(|e| e.to_string())?;
         wv.show().map_err(|e| e.to_string())?;
 
@@ -215,14 +239,12 @@ impl TabRegistry {
         let current = self.active_label.lock().ok().and_then(|g| g.clone());
         if let Some(label) = current {
             if let Some(wv) = app.get_webview(&label) {
-                let _ = wv.show();
-                wv.set_position(LogicalPosition::new(rect.x, rect.y))
-                    .map_err(|e| e.to_string())?;
-                wv.set_size(LogicalSize::new(
-                    rect.width.max(100.0),
-                    rect.height.max(100.0),
-                ))
+                wv.set_bounds(Rect {
+                    position: LogicalPosition::new(rect.x, rect.y).into(),
+                    size: LogicalSize::new(rect.width.max(100.0), rect.height.max(100.0)).into(),
+                })
                 .map_err(|e| e.to_string())?;
+                let _ = wv.show();
             }
         }
         Ok(())
@@ -245,5 +267,31 @@ impl TabRegistry {
             _ => return Ok(()),
         };
         wv.eval(js).map_err(|e| e.to_string())
+    }
+
+    pub fn set_zoom(&self, app: &AppHandle, tab_id: &str, factor: f64) -> Result<(), String> {
+        let label = Self::label_for(tab_id);
+        let Some(wv) = app.get_webview(&label) else {
+            return Ok(());
+        };
+        wv.set_zoom(factor.clamp(0.5, 2.5))
+            .map_err(|e| e.to_string())
+    }
+
+    pub fn find_in_page(
+        &self,
+        app: &AppHandle,
+        tab_id: &str,
+        query: &str,
+        backwards: bool,
+    ) -> Result<(), String> {
+        let label = Self::label_for(tab_id);
+        let Some(wv) = app.get_webview(&label) else {
+            return Ok(());
+        };
+        let q = serde_json::to_string(query).map_err(|e| e.to_string())?;
+        let dir = if backwards { "true" } else { "false" };
+        let js = format!("window.find({q}, false, {dir}, true, false, false, false);");
+        wv.eval(&js).map_err(|e| e.to_string())
     }
 }

@@ -206,6 +206,13 @@ impl CoreBackend {
                     snapshot: s.snapshot(),
                 }
             }
+            Request::RenameList { list_id, name } => {
+                s.rename_list(&list_id, &name);
+                mutated = true;
+                Response::Snapshot {
+                    snapshot: s.snapshot(),
+                }
+            }
             Request::DeleteList { list_id } => {
                 s.delete_list(&list_id);
                 mutated = true;
@@ -215,6 +222,13 @@ impl CoreBackend {
             }
             Request::AssignToList { facet, list_id } => {
                 s.assign_to_list(&facet, &list_id);
+                mutated = true;
+                Response::Snapshot {
+                    snapshot: s.snapshot(),
+                }
+            }
+            Request::Unassign { facet } => {
+                s.unassign(&facet);
                 mutated = true;
                 Response::Snapshot {
                     snapshot: s.snapshot(),
@@ -257,6 +271,41 @@ impl CoreBackend {
             }
             Request::RemoveImportedList { list_id } => {
                 s.remove_imported_list(&list_id);
+                mutated = true;
+                Response::Snapshot {
+                    snapshot: s.snapshot(),
+                }
+            }
+            Request::AddHistory { url } => {
+                s.add_history(url);
+                mutated = true;
+                Response::Snapshot {
+                    snapshot: s.snapshot(),
+                }
+            }
+            Request::ClearHistory => {
+                s.clear_history();
+                mutated = true;
+                Response::Snapshot {
+                    snapshot: s.snapshot(),
+                }
+            }
+            Request::AddBookmark { url, title } => {
+                s.add_bookmark(url, title);
+                mutated = true;
+                Response::Snapshot {
+                    snapshot: s.snapshot(),
+                }
+            }
+            Request::RemoveBookmark { url } => {
+                s.remove_bookmark(&url);
+                mutated = true;
+                Response::Snapshot {
+                    snapshot: s.snapshot(),
+                }
+            }
+            Request::SaveTabs { urls, current } => {
+                s.save_tabs(urls, current);
                 mutated = true;
                 Response::Snapshot {
                     snapshot: s.snapshot(),

@@ -2,18 +2,17 @@ mod backend;
 mod browser;
 mod cosmetics;
 
+use serde::Serialize;
 use std::env;
 use std::path::PathBuf;
+use std::process::Command;
 use std::sync::Arc;
-use tauri::{
-    window::WindowBuilder, AppHandle, LogicalPosition, LogicalSize, State, WebviewBuilder,
-    WebviewUrl, WindowEvent,
-};
+use tauri::{AppHandle, Manager, State, WebviewUrl, WebviewWindowBuilder};
 use tst_core::{
-    blocklist_presets, element_catalog, BlocklistPreset, ElementRule, Snapshot,
+    blocklist_presets, element_catalog, parse_blocklist, BlocklistPreset, ElementRule, Snapshot,
     Window as ScheduleWindow, DELAY_CHOICES_MINUTES,
 };
-use tst_daemon::protocol::Request;
+use tst_daemon::protocol::{Request, Response};
 
 use crate::backend::CoreBackend;
 use crate::browser::{BrowserRect, TabRegistry, MAIN_WINDOW_LABEL};
@@ -21,6 +20,12 @@ use crate::browser::{BrowserRect, TabRegistry, MAIN_WINDOW_LABEL};
 pub struct AppState {
     pub backend: Arc<CoreBackend>,
     pub tabs: TabRegistry,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct TickOutcome {
+    pub newly_hidden_elements: Vec<String>,
+    pub url_now_blocked: bool,
 }
 
 fn default_state_path() -> PathBuf {
@@ -32,6 +37,53 @@ fn default_state_path() -> PathBuf {
     }
     PathBuf::from("tst_state.json")
 }
+
+// -----------------------------------------------------------------------------
+// Frameless window controls (Chrome-style integrated tab strip)
+// -----------------------------------------------------------------------------
+
+#[tauri::command]
+fn window_start_dragging(app: AppHandle) -> Result<(), String> {
+    let win = app
+        .get_window(MAIN_WINDOW_LABEL)
+        .ok_or_else(|| "main window not found".to_string())?;
+    win.start_dragging().map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn window_minimize(app: AppHandle) -> Result<(), String> {
+    let win = app
+        .get_window(MAIN_WINDOW_LABEL)
+        .ok_or_else(|| "main window not found".to_string())?;
+    win.minimize().map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn window_toggle_maximize(app: AppHandle) -> Result<bool, String> {
+    let win = app
+        .get_window(MAIN_WINDOW_LABEL)
+        .ok_or_else(|| "main window not found".to_string())?;
+    let is_max = win.is_maximized().unwrap_or(false);
+    if is_max {
+        win.unmaximize().map_err(|e| e.to_string())?;
+        Ok(false)
+    } else {
+        win.maximize().map_err(|e| e.to_string())?;
+        Ok(true)
+    }
+}
+
+#[tauri::command]
+fn window_close(app: AppHandle) -> Result<(), String> {
+    let win = app
+        .get_window(MAIN_WINDOW_LABEL)
+        .ok_or_else(|| "main window not found".to_string())?;
+    win.close().map_err(|e| e.to_string())
+}
+
+// -----------------------------------------------------------------------------
+// Core state & rules commands
+// -----------------------------------------------------------------------------
 
 #[tauri::command]
 fn get_backend_mode(state: State<'_, AppState>) -> String {
@@ -129,6 +181,17 @@ fn create_list(state: State<'_, AppState>, name: String) -> Result<Snapshot, Str
 }
 
 #[tauri::command]
+fn rename_list(
+    state: State<'_, AppState>,
+    list_id: String,
+    name: String,
+) -> Result<Snapshot, String> {
+    state
+        .backend
+        .snapshot_from(Request::RenameList { list_id, name })
+}
+
+#[tauri::command]
 fn delete_list(state: State<'_, AppState>, list_id: String) -> Result<Snapshot, String> {
     state.backend.snapshot_from(Request::DeleteList { list_id })
 }
@@ -142,6 +205,11 @@ fn assign_to_list(
     state
         .backend
         .snapshot_from(Request::AssignToList { facet, list_id })
+}
+
+#[tauri::command]
+fn unassign_facet(state: State<'_, AppState>, facet: String) -> Result<Snapshot, String> {
+    state.backend.snapshot_from(Request::Unassign { facet })
 }
 
 #[tauri::command]
@@ -178,6 +246,27 @@ fn request_quota(
 }
 
 #[tauri::command]
+fn tick_usage(
+    state: State<'_, AppState>,
+    url: String,
+    seconds: i32,
+) -> Result<TickOutcome, String> {
+    match state
+        .backend
+        .dispatch(Request::TickUsage { url, seconds })?
+    {
+        Response::TickResult {
+            newly_hidden_elements,
+            url_now_blocked,
+        } => Ok(TickOutcome {
+            newly_hidden_elements,
+            url_now_blocked,
+        }),
+        other => Err(format!("unexpected response: {other:?}")),
+    }
+}
+
+#[tauri::command]
 fn import_blocklist_text(
     state: State<'_, AppState>,
     name: String,
@@ -192,10 +281,91 @@ fn import_blocklist_text(
 }
 
 #[tauri::command]
+async fn import_blocklist_url(
+    state: State<'_, AppState>,
+    name: String,
+    url: String,
+) -> Result<Snapshot, String> {
+    let trimmed = url.trim().to_string();
+    if !trimmed.starts_with("https://") && !trimmed.starts_with("http://") {
+        return Err("URL must start with http:// or https://".into());
+    }
+    let fetch_url = trimmed.clone();
+    let raw_text = tauri::async_runtime::spawn_blocking(move || {
+        let out = Command::new("curl")
+            .args(["-fsSL", "--max-time", "20", &fetch_url])
+            .output()
+            .map_err(|e| format!("failed to run curl: {e}"))?;
+        if !out.status.success() {
+            return Err("Couldn't download blocklist URL".into());
+        }
+        String::from_utf8(out.stdout).map_err(|e| format!("invalid UTF-8 blocklist: {e}"))
+    })
+    .await
+    .map_err(|e| format!("fetch task failed: {e}"))??;
+
+    if parse_blocklist(&raw_text).is_empty() {
+        return Err("No valid domains found in that blocklist".into());
+    }
+
+    let clean_name = if name.trim().is_empty() {
+        "Imported list".to_string()
+    } else {
+        name.trim().to_string()
+    };
+    state.backend.snapshot_from(Request::ImportBlocklistText {
+        name: clean_name,
+        source_url: trimmed,
+        raw_text,
+    })
+}
+
+#[tauri::command]
 fn remove_imported_list(state: State<'_, AppState>, list_id: String) -> Result<Snapshot, String> {
     state
         .backend
         .snapshot_from(Request::RemoveImportedList { list_id })
+}
+
+// -----------------------------------------------------------------------------
+// Browser history, bookmarks, tabs, and embedded webview commands
+// -----------------------------------------------------------------------------
+
+#[tauri::command]
+fn add_history(state: State<'_, AppState>, url: String) -> Result<Snapshot, String> {
+    state.backend.snapshot_from(Request::AddHistory { url })
+}
+
+#[tauri::command]
+fn clear_history(state: State<'_, AppState>) -> Result<Snapshot, String> {
+    state.backend.snapshot_from(Request::ClearHistory)
+}
+
+#[tauri::command]
+fn add_bookmark(
+    state: State<'_, AppState>,
+    url: String,
+    title: String,
+) -> Result<Snapshot, String> {
+    state
+        .backend
+        .snapshot_from(Request::AddBookmark { url, title })
+}
+
+#[tauri::command]
+fn remove_bookmark(state: State<'_, AppState>, url: String) -> Result<Snapshot, String> {
+    state.backend.snapshot_from(Request::RemoveBookmark { url })
+}
+
+#[tauri::command]
+fn save_tabs(
+    state: State<'_, AppState>,
+    urls: Vec<String>,
+    current: usize,
+) -> Result<Snapshot, String> {
+    state
+        .backend
+        .snapshot_from(Request::SaveTabs { urls, current })
 }
 
 #[tauri::command]
@@ -254,6 +424,27 @@ fn browser_nav_action(
     state.tabs.nav_action(&app, &tab_id, &action)
 }
 
+#[tauri::command]
+fn browser_set_zoom(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    tab_id: String,
+    factor: f64,
+) -> Result<(), String> {
+    state.tabs.set_zoom(&app, &tab_id, factor)
+}
+
+#[tauri::command]
+fn browser_find(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    tab_id: String,
+    query: String,
+    backwards: bool,
+) -> Result<(), String> {
+    state.tabs.find_in_page(&app, &tab_id, &query, backwards)
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let backend = Arc::new(CoreBackend::new(default_state_path()));
@@ -264,33 +455,27 @@ pub fn run() {
             tabs: TabRegistry::new(),
         })
         .setup(|app| {
-            let init_w = 1320.0;
-            let init_h = 860.0;
-            let window = WindowBuilder::new(app, MAIN_WINDOW_LABEL)
-                .title("TSTFAASAOPWSW")
-                .inner_size(init_w, init_h)
-                .build()?;
-
-            let ui_builder = WebviewBuilder::new("ui", WebviewUrl::App("index.html".into()));
-            let ui_webview = window.add_child(
-                ui_builder,
-                LogicalPosition::new(0.0, 0.0),
-                LogicalSize::new(init_w, init_h),
-            )?;
-
-            let ui_for_resize = ui_webview.clone();
-            window.on_window_event(move |event| {
-                if let WindowEvent::Resized(size) = event {
-                    let scale = ui_for_resize.window().scale_factor().unwrap_or(1.0);
-                    let lw = size.width as f64 / scale;
-                    let lh = size.height as f64 / scale;
-                    let _ = ui_for_resize.set_size(LogicalSize::new(lw, lh));
-                }
-            });
+            // Using WebviewWindowBuilder (instead of WindowBuilder + add_child) locks the
+            // primary UI webview to exact (0, 0, 1.0, 1.0) bounds in tauri-runtime-wry so
+            // Wayland fractional scaling never leaves a grey margin on bottom/right.
+            let _main = WebviewWindowBuilder::new(
+                app,
+                MAIN_WINDOW_LABEL,
+                WebviewUrl::App("index.html".into()),
+            )
+            .title("TSTFAASAOPWSW")
+            .decorations(false)
+            .inner_size(1220.0, 780.0)
+            .min_inner_size(640.0, 480.0)
+            .build()?;
 
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            window_start_dragging,
+            window_minimize,
+            window_toggle_maximize,
+            window_close,
             get_backend_mode,
             get_snapshot,
             get_element_catalog,
@@ -307,19 +492,30 @@ pub fn run() {
             disable_element,
             set_remote_cosmetics,
             create_list,
+            rename_list,
             delete_list,
             assign_to_list,
+            unassign_facet,
             request_list_delay,
             request_window,
             request_quota,
+            tick_usage,
             import_blocklist_text,
+            import_blocklist_url,
             remove_imported_list,
+            add_history,
+            clear_history,
+            add_bookmark,
+            remove_bookmark,
+            save_tabs,
             browser_tab_open,
             browser_tab_show,
             browser_tab_close,
             browser_resize,
             browser_hide,
             browser_nav_action,
+            browser_set_zoom,
+            browser_find,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

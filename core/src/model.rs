@@ -265,4 +265,8 @@ pub struct Snapshot {
     pub remote_cosmetics_enabled: bool,
     pub firewall_enabled: bool,
     pub firewall_lockdown: bool,
+    pub bookmarks: Vec<Bookmark>,
+    pub history: Vec<String>,
+    pub saved_tabs: Vec<String>,
+    pub saved_tab_index: usize,
 }
