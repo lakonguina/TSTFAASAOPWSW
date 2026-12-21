@@ -124,6 +124,7 @@ internal fun SettingsScreen(snap: Snapshot, refresh: () -> Unit) {
         item { SectionHeader("About") }
         item {
             val coreVer = remember { coreVersion() }
+            var updateStatus by remember { mutableStateOf("Enabled · checks GitHub Releases every 6 h") }
             GroupCard {
                 Cell("Version", trailing = {
                     Text(
@@ -140,6 +141,22 @@ internal fun SettingsScreen(snap: Snapshot, refresh: () -> Unit) {
                         color = MaterialTheme.colorScheme.primary,
                     )
                 })
+                CellDivider(inset = 0.dp)
+                Cell(
+                    "Automatic updates",
+                    subtitle = updateStatus,
+                    onClick = {
+                        updateStatus = "Checking GitHub Releases…"
+                        Updater.checkNow(context) { updateStatus = it }
+                    },
+                    trailing = {
+                        Text(
+                            "Check now",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                    },
+                )
             }
         }
         item { Spacer(Modifier.height(Space.lg)) }

@@ -149,6 +149,10 @@ export const api = {
     return invoke<AppInfo>('get_app_info');
   },
 
+  checkForUpdates(): Promise<string> {
+    return invoke<string>('check_for_updates');
+  },
+
   getBackendMode(): Promise<BackendMode> {
     return invoke<BackendMode>('get_backend_mode');
   },

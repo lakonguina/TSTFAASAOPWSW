@@ -1,0 +1,376 @@
+//! Automatic self-updater from GitHub Releases (`releases/latest`), mirroring Android's `Updater`.
+//!
+//! - **Debian package mode (`tst_daemon` as root)**: checks `releases/latest`, downloads a newer
+//!   `_amd64.deb`, validates it with `dpkg-deb --info`, and installs it silently in an independent
+//!   transient systemd unit (`systemd-run`) so restarting `tstfaasaopwsw-daemon` mid-upgrade never
+//!   interrupts `dpkg`.
+//! - **Portable `.AppImage` mode**: when `$APPIMAGE` is set, downloads a newer `.AppImage` next to
+//!   the running binary, marks it executable (`0755`), and atomically renames it into place.
+
+use std::env;
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use serde::{Deserialize, Serialize};
+use tst_core::GITHUB_REPO;
+
+/// Minimum interval between automatic background checks (6 hours, matching Android).
+pub const UPDATE_CHECK_INTERVAL_SECS: u64 = 6 * 3600;
+
+/// Result of an update check (automatic or user-triggered).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum UpdateOutcome {
+    UpToDate {
+        current_version: String,
+    },
+    Installing {
+        current_version: String,
+        target_version: String,
+    },
+    AppImageUpdated {
+        current_version: String,
+        target_version: String,
+    },
+    Available {
+        current_version: String,
+        target_version: String,
+        download_url: String,
+    },
+    Error {
+        message: String,
+    },
+}
+
+impl UpdateOutcome {
+    /// Human-readable one-line summary for UI display.
+    pub fn summary(&self) -> String {
+        match self {
+            Self::UpToDate { current_version } => {
+                format!("Up to date (v{current_version})")
+            }
+            Self::Installing { target_version, .. } => {
+                format!("Installing update v{target_version} in background…")
+            }
+            Self::AppImageUpdated { target_version, .. } => {
+                format!("Updated to v{target_version} — restart app to apply")
+            }
+            Self::Available { target_version, .. } => {
+                format!("Update v{target_version} available on GitHub Releases")
+            }
+            Self::Error { message } => format!("Update check failed: {message}"),
+        }
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct GithubRelease {
+    tag_name: String,
+    #[serde(default)]
+    assets: Vec<GithubAsset>,
+}
+
+#[derive(Debug, Deserialize)]
+struct GithubAsset {
+    name: String,
+    browser_download_url: String,
+}
+
+/// Parses `"major.minor.patch"` (ignoring an optional leading `v` or `desktop-v`).
+pub fn parse_semver(raw: &str) -> Option<(u32, u32, u32)> {
+    let cleaned = raw
+        .trim()
+        .strip_prefix("desktop-v")
+        .or_else(|| raw.trim().strip_prefix('v'))
+        .unwrap_or(raw.trim());
+    let core = cleaned.split(['-', '+']).next()?;
+    let mut parts = core.split('.');
+    let major = parts.next()?.parse::<u32>().ok()?;
+    let minor = parts.next().unwrap_or("0").parse::<u32>().ok()?;
+    let patch = parts.next().unwrap_or("0").parse::<u32>().ok()?;
+    Some((major, minor, patch))
+}
+
+/// Extracts semver from Tauri asset names like `TSTFAASAOPWSW_0.3.1_amd64.deb`.
+pub fn extract_asset_semver(asset_name: &str) -> Option<(u32, u32, u32)> {
+    for token in asset_name.split('_') {
+        if token.chars().next().is_some_and(|c| c.is_ascii_digit()) {
+            if let Some(ver) = parse_semver(token) {
+                return Some(ver);
+            }
+        }
+    }
+    None
+}
+
+fn format_semver(v: (u32, u32, u32)) -> String {
+    format!("{}.{}.{}", v.0, v.1, v.2)
+}
+
+fn fetch_latest_release() -> Result<GithubRelease, String> {
+    let url = format!("https://api.github.com/repos/{GITHUB_REPO}/releases/latest");
+    let out = Command::new("curl")
+        .args([
+            "-fsSL",
+            "--max-time",
+            "15",
+            "-H",
+            "Accept: application/vnd.github+json",
+            "-H",
+            "User-Agent: TSTFAASAOPWSW-Updater",
+            &url,
+        ])
+        .output()
+        .map_err(|e| format!("curl error: {e}"))?;
+    if !out.status.success() {
+        return Err("could not reach GitHub Releases".into());
+    }
+    serde_json::from_slice::<GithubRelease>(&out.stdout)
+        .map_err(|e| format!("invalid release JSON: {e}"))
+}
+
+fn download_file(url: &str, dest: &Path) -> Result<(), String> {
+    if let Some(parent) = dest.parent() {
+        if !parent.as_os_str().is_empty() {
+            fs::create_dir_all(parent).map_err(|e| format!("mkdir failed: {e}"))?;
+        }
+    }
+    let dest_str = dest
+        .to_str()
+        .ok_or_else(|| "invalid destination path".to_string())?;
+    let status = Command::new("curl")
+        .args([
+            "-fsSL",
+            "--max-time",
+            "180",
+            "-H",
+            "User-Agent: TSTFAASAOPWSW-Updater",
+            "-o",
+            dest_str,
+            url,
+        ])
+        .status()
+        .map_err(|e| format!("download failed: {e}"))?;
+    if !status.success() {
+        let _ = fs::remove_file(dest);
+        return Err("download interrupted".into());
+    }
+    Ok(())
+}
+
+/// Daemon-side check & silent `.deb` self-upgrade (runs as root via `systemd-run`).
+pub fn check_and_apply_deb_update(
+    current_version: &str,
+    work_dir: &Path,
+    dry_run: bool,
+) -> UpdateOutcome {
+    let Some(cur_ver) = parse_semver(current_version) else {
+        return UpdateOutcome::Error {
+            message: format!("invalid current version: {current_version}"),
+        };
+    };
+
+    let release = match fetch_latest_release() {
+        Ok(r) => r,
+        Err(message) => return UpdateOutcome::Error { message },
+    };
+
+    let Some(asset) = release
+        .assets
+        .iter()
+        .find(|a| a.name.ends_with("_amd64.deb") || a.name.ends_with(".deb"))
+    else {
+        return UpdateOutcome::UpToDate {
+            current_version: current_version.to_string(),
+        };
+    };
+
+    let Some(remote_ver) =
+        extract_asset_semver(&asset.name).or_else(|| parse_semver(&release.tag_name))
+    else {
+        return UpdateOutcome::UpToDate {
+            current_version: current_version.to_string(),
+        };
+    };
+
+    if remote_ver <= cur_ver {
+        return UpdateOutcome::UpToDate {
+            current_version: current_version.to_string(),
+        };
+    }
+
+    let target_version = format_semver(remote_ver);
+    let is_root = env::var("USER").as_deref() == Ok("root")
+        || env::var("HOME").as_deref() == Ok("/root")
+        || Path::new("/var/lib/tstfaasaopwsw").exists();
+
+    if dry_run || !is_root || !Path::new("/usr/bin/dpkg").exists() {
+        return UpdateOutcome::Available {
+            current_version: current_version.to_string(),
+            target_version,
+            download_url: asset.browser_download_url.clone(),
+        };
+    }
+
+    let part_path = work_dir.join("pending-update.deb.part");
+    let deb_path = work_dir.join("pending-update.deb");
+    if let Err(message) = download_file(&asset.browser_download_url, &part_path) {
+        return UpdateOutcome::Error { message };
+    }
+
+    // Verify archive integrity before invoking dpkg.
+    let valid = Command::new("dpkg-deb")
+        .arg("--info")
+        .arg(&part_path)
+        .output()
+        .map(|o| o.status.success())
+        .unwrap_or(false);
+    if !valid {
+        let _ = fs::remove_file(&part_path);
+        return UpdateOutcome::Error {
+            message: "downloaded .deb failed integrity check".into(),
+        };
+    }
+    if let Err(e) = fs::rename(&part_path, &deb_path) {
+        let _ = fs::remove_file(&part_path);
+        return UpdateOutcome::Error {
+            message: format!("rename failed: {e}"),
+        };
+    }
+
+    let deb_str = match deb_path.to_str() {
+        Some(s) => s.to_string(),
+        None => {
+            return UpdateOutcome::Error {
+                message: "invalid .deb path".into(),
+            }
+        }
+    };
+
+    // Spawn dpkg in its own transient systemd unit so postinst's `systemctl restart`
+    // of `tstfaasaopwsw-daemon` does not kill the installer mid-transaction.
+    let launched =
+        if Path::new("/usr/bin/systemd-run").exists() || Path::new("/bin/systemd-run").exists() {
+            Command::new("systemd-run")
+                .args([
+                    "--no-block",
+                    "--collect",
+                    "--unit=tstfaasaopwsw-self-update",
+                    "/usr/bin/dpkg",
+                    "-i",
+                    &deb_str,
+                ])
+                .env("DEBIAN_FRONTEND", "noninteractive")
+                .status()
+                .map(|s| s.success())
+                .unwrap_or(false)
+        } else {
+            Command::new("/usr/bin/dpkg")
+                .args(["-i", &deb_str])
+                .env("DEBIAN_FRONTEND", "noninteractive")
+                .spawn()
+                .is_ok()
+        };
+
+    if launched {
+        UpdateOutcome::Installing {
+            current_version: current_version.to_string(),
+            target_version,
+        }
+    } else {
+        UpdateOutcome::Error {
+            message: "failed to launch background dpkg installer".into(),
+        }
+    }
+}
+
+/// Standalone client-side check & atomic `.AppImage` self-replacement.
+pub fn check_and_apply_standalone_update(current_version: &str) -> UpdateOutcome {
+    let Some(cur_ver) = parse_semver(current_version) else {
+        return UpdateOutcome::Error {
+            message: format!("invalid current version: {current_version}"),
+        };
+    };
+
+    let release = match fetch_latest_release() {
+        Ok(r) => r,
+        Err(message) => return UpdateOutcome::Error { message },
+    };
+
+    let appimage_env = env::var("APPIMAGE").ok().map(PathBuf::from);
+    let asset = if appimage_env.is_some() {
+        release
+            .assets
+            .iter()
+            .find(|a| a.name.ends_with(".AppImage"))
+    } else {
+        release
+            .assets
+            .iter()
+            .find(|a| a.name.ends_with(".deb") || a.name.ends_with(".AppImage"))
+    };
+
+    let Some(asset) = asset else {
+        return UpdateOutcome::UpToDate {
+            current_version: current_version.to_string(),
+        };
+    };
+
+    let Some(remote_ver) =
+        extract_asset_semver(&asset.name).or_else(|| parse_semver(&release.tag_name))
+    else {
+        return UpdateOutcome::UpToDate {
+            current_version: current_version.to_string(),
+        };
+    };
+
+    if remote_ver <= cur_ver {
+        return UpdateOutcome::UpToDate {
+            current_version: current_version.to_string(),
+        };
+    }
+
+    let target_version = format_semver(remote_ver);
+    if let Some(appimage_path) = appimage_env {
+        let tmp_path = appimage_path.with_extension("AppImage.new");
+        if download_file(&asset.browser_download_url, &tmp_path).is_ok()
+            && fs::set_permissions(&tmp_path, fs::Permissions::from_mode(0o755)).is_ok()
+            && fs::rename(&tmp_path, &appimage_path).is_ok()
+        {
+            return UpdateOutcome::AppImageUpdated {
+                current_version: current_version.to_string(),
+                target_version,
+            };
+        }
+        let _ = fs::remove_file(&tmp_path);
+    }
+
+    UpdateOutcome::Available {
+        current_version: current_version.to_string(),
+        target_version,
+        download_url: asset.browser_download_url.clone(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_semver_and_asset_names() {
+        assert_eq!(parse_semver("0.3.0"), Some((0, 3, 0)));
+        assert_eq!(parse_semver("v1.2.3"), Some((1, 2, 3)));
+        assert_eq!(parse_semver("desktop-v0.4.1"), Some((0, 4, 1)));
+        assert_eq!(
+            extract_asset_semver("TSTFAASAOPWSW_0.3.1_amd64.deb"),
+            Some((0, 3, 1))
+        );
+        assert_eq!(
+            extract_asset_semver("TSTFAASAOPWSW_1.0.0_amd64.AppImage"),
+            Some((1, 0, 0))
+        );
+        assert!(parse_semver("0.3.1") > parse_semver("0.3.0"));
+    }
+}

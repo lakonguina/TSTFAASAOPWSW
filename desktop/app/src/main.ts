@@ -96,7 +96,8 @@ let omniboxDraft = '';
 let toastMessage: string | null = null;
 let toastTimer: number | null = null;
 
-let appInfo: AppInfo = {app_version: '0.3.0', core_version: '0.1.0'};
+let appInfo: AppInfo = {app_version: '0.3.1', core_version: '0.1.0'};
+let updateStatus = 'Enabled · checks GitHub Releases every 6 h';
 let backendMode: BackendMode = 'local';
 let snapshot: Snapshot | null = null;
 let elementCatalog: ElementRule[] = [];
@@ -777,6 +778,7 @@ function render(): void {
   const ctx: BlockingViewContext = {
     snap: snapshot,
     appInfo,
+    updateStatus,
     backendMode,
     elementCatalog,
     delayChoices,
@@ -1436,6 +1438,21 @@ function bindEvents(): void {
     };
   }
 
+  const checkUpdatesBtn = document.getElementById('check-updates-btn');
+  if (checkUpdatesBtn) {
+    checkUpdatesBtn.onclick = async () => {
+      updateStatus = 'Checking GitHub Releases…';
+      render();
+      try {
+        updateStatus = await api.checkForUpdates();
+      } catch (err) {
+        updateStatus = `Update check failed: ${String(err)}`;
+      }
+      showToast(updateStatus);
+      render();
+    };
+  }
+
   // --- Modal Sheets ---
   bindSheetEvents();
 }
@@ -1993,7 +2010,7 @@ async function init(): Promise<void> {
   ] = await Promise.all([
     api
         .getAppInfo()
-        .catch((): AppInfo => ({app_version: '0.3.0', core_version: '0.1.0'})),
+        .catch((): AppInfo => ({app_version: '0.3.1', core_version: '0.1.0'})),
     api.getBackendMode().catch((): BackendMode => 'local'),
     api.getSnapshot(),
     api.getElementCatalog(),

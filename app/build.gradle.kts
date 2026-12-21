@@ -23,9 +23,9 @@ android {
         applicationId = "com.tstfaasaopwsw"
         minSdk = 24
         targetSdk = 34
-        // En CI : ./gradlew assembleRelease -PversionCode=11 (dérivé du tag vN).
-        versionCode = (project.findProperty("versionCode") as String?)?.toIntOrNull() ?: 11
-        versionName = ((project.findProperty("versionCode") as String?)?.toIntOrNull() ?: 11).toString()
+        // En CI : ./gradlew assembleRelease -PversionCode=12 (dérivé du tag vN).
+        versionCode = (project.findProperty("versionCode") as String?)?.toIntOrNull() ?: 12
+        versionName = ((project.findProperty("versionCode") as String?)?.toIntOrNull() ?: 12).toString()
 
         // GeckoView embarque du natif par architecture. On ne garde que l'arm64 du
         // téléphone réel : l'APK release (téléchargé à chaque mise à jour) reste moitié

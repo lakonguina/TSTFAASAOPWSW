@@ -100,6 +100,11 @@ fn get_app_info() -> AppInfo {
 }
 
 #[tauri::command]
+fn check_for_updates(state: State<'_, AppState>) -> Result<String, String> {
+    state.backend.check_for_updates()
+}
+
+#[tauri::command]
 fn get_backend_mode(state: State<'_, AppState>) -> String {
     if state.backend.is_daemon_active() {
         "daemon".into()
@@ -473,6 +478,12 @@ pub fn run() {
         std::env::set_var("HTTPS_PROXY", &proxy_url);
         std::env::set_var("no_proxy", "localhost,127.0.0.1,::1");
         std::env::set_var("NO_PROXY", "localhost,127.0.0.1,::1");
+    } else if !backend.is_daemon_active() {
+        // Standalone / AppImage mode: check GitHub Releases silently in the background.
+        std::thread::spawn(|| {
+            let _ =
+                tst_daemon::updater::check_and_apply_standalone_update(env!("CARGO_PKG_VERSION"));
+        });
     }
 
     tauri::Builder::default()
@@ -503,6 +514,7 @@ pub fn run() {
             window_toggle_maximize,
             window_close,
             get_app_info,
+            check_for_updates,
             get_backend_mode,
             get_snapshot,
             get_element_catalog,

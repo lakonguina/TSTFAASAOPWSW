@@ -16,11 +16,13 @@ use tst_daemon::blocklists::refresh_due_blocklists;
 use tst_daemon::dns::start_dns_filter;
 use tst_daemon::enforcer::LinuxEnforcer;
 use tst_daemon::proxy::start_browser_proxy;
+use tst_daemon::updater::{check_and_apply_deb_update, UPDATE_CHECK_INTERVAL_SECS};
 use tst_daemon::usage::meter_running_apps;
 use tst_daemon::{bind_socket, handle_connection, DaemonState};
 
 const TICK_INTERVAL_SECS: u64 = 5;
 const REFRESH_CHECK_EVERY_TICKS: u64 = 60; // check 24h refresh due every ~5 min
+const UPDATE_CHECK_EVERY_TICKS: u64 = UPDATE_CHECK_INTERVAL_SECS / TICK_INTERVAL_SECS; // every 6h
 
 fn default_state_path() -> PathBuf {
     if let Ok(p) = env::var("TST_STATE_PATH") {
@@ -85,11 +87,9 @@ fn main() -> std::io::Result<()> {
         }
     }
 
-    let state = Arc::new(Mutex::new(DaemonState::new(
-        store,
-        state_path.clone(),
-        Box::new(enforcer),
-    )));
+    let state = Arc::new(Mutex::new(
+        DaemonState::new(store, state_path.clone(), Box::new(enforcer)).with_dry_run(dry_run),
+    ));
 
     // Start exempt authenticated HTTP/CONNECT proxy for the embedded browser when configured.
     let _proxy_guard = env::var("TST_PROXY_LISTEN")
@@ -119,14 +119,27 @@ fn main() -> std::io::Result<()> {
         let _ = guard.enforcer.apply(&plan);
     }
 
-    // Kick off initial 24h blocklist freshness check off the main thread.
+    // Kick off initial 24h blocklist freshness check + silent self-update check off main thread.
     {
         let refresh_state = Arc::clone(&state);
-        thread::spawn(move || refresh_due_blocklists(&refresh_state));
+        let update_dir = state_path
+            .parent()
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("/tmp"));
+        thread::spawn(move || {
+            refresh_due_blocklists(&refresh_state);
+            let outcome =
+                check_and_apply_deb_update(env!("CARGO_PKG_VERSION"), &update_dir, dry_run);
+            eprintln!("tst_daemon auto-update check: {}", outcome.summary());
+        });
     }
 
     // Background loop: meter Linux apps + mature pending actions + window edges every 5s.
     let bg_state = Arc::clone(&state);
+    let bg_update_dir = state_path
+        .parent()
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("/tmp"));
     thread::spawn(move || {
         let mut tick: u64 = 0;
         loop {
@@ -143,6 +156,14 @@ fn main() -> std::io::Result<()> {
             if tick.is_multiple_of(REFRESH_CHECK_EVERY_TICKS) {
                 let refresh_state = Arc::clone(&bg_state);
                 thread::spawn(move || refresh_due_blocklists(&refresh_state));
+            }
+            if tick.is_multiple_of(UPDATE_CHECK_EVERY_TICKS) {
+                let dir = bg_update_dir.clone();
+                thread::spawn(move || {
+                    let outcome =
+                        check_and_apply_deb_update(env!("CARGO_PKG_VERSION"), &dir, dry_run);
+                    eprintln!("tst_daemon auto-update check: {}", outcome.summary());
+                });
             }
         }
     });

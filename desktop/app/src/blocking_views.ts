@@ -67,6 +67,7 @@ export type SheetState =
 export interface BlockingViewContext {
   readonly snap: Snapshot;
   readonly appInfo: AppInfo;
+  readonly updateStatus: string;
   readonly backendMode: BackendMode;
   readonly elementCatalog: readonly ElementRule[];
   readonly delayChoices: readonly number[];
@@ -471,7 +472,7 @@ export function renderListDetailScreen(
 
 /** Renders the General settings screen (exact Android `SettingsScreen`). */
 export function renderGeneralScreen(ctx: BlockingViewContext): string {
-  const {snap, appInfo, backendMode, delayChoices} = ctx;
+  const {snap, appInfo, updateStatus, backendMode, delayChoices} = ctx;
   const isDaemon = backendMode === 'daemon';
   const heroTitle = isDaemon
     ? 'Daemon systemd active'
@@ -570,6 +571,16 @@ export function renderGeneralScreen(ctx: BlockingViewContext): string {
                 Rust ${escapeHtml(appInfo.core_version)}
               </span>
             </div>
+            <div class="cell-divider full"></div>
+            <button type="button" class="cell clickable" id="check-updates-btn">
+              <div class="cell-body">
+                <div class="cell-title">Automatic updates</div>
+                <div class="cell-subtitle">${escapeHtml(updateStatus)}</div>
+              </div>
+              <span style="color:var(--primary);font-weight:600;font-size:14px">
+                Check now
+              </span>
+            </button>
           </div>
         </div>
       </div>

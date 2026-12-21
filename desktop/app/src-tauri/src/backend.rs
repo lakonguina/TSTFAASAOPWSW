@@ -10,6 +10,7 @@ use std::time::Duration;
 
 use tst_core::{parse_blocklist, time, Snapshot, Store};
 use tst_daemon::protocol::{Request, Response};
+use tst_daemon::updater::check_and_apply_standalone_update;
 
 pub struct CoreBackend {
     local_store: Mutex<Store>,
@@ -107,6 +108,13 @@ impl CoreBackend {
         }
     }
 
+    pub fn check_for_updates(&self) -> Result<String, String> {
+        match self.dispatch(Request::CheckUpdate)? {
+            Response::UpdateStatus { outcome } => Ok(outcome.summary()),
+            other => Err(format!("unexpected response: {other:?}")),
+        }
+    }
+
     fn dispatch_local(&self, req: Request) -> Result<Response, String> {
         let mut s = self
             .local_store
@@ -116,6 +124,9 @@ impl CoreBackend {
         let resp = match req {
             Request::Ping => Response::Pong,
             Request::GetProxyInfo => Response::ProxyInfo { proxy_url: None },
+            Request::CheckUpdate => Response::UpdateStatus {
+                outcome: check_and_apply_standalone_update(env!("CARGO_PKG_VERSION")),
+            },
             Request::GetSnapshot => Response::Snapshot {
                 snapshot: s.snapshot(),
             },

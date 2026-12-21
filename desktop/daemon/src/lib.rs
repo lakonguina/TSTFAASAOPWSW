@@ -5,6 +5,7 @@ pub mod dns;
 pub mod enforcer;
 pub mod protocol;
 pub mod proxy;
+pub mod updater;
 pub mod usage;
 
 use std::fs;
@@ -18,12 +19,14 @@ use tst_core::{parse_blocklist, time, Store};
 
 use crate::enforcer::PlatformEnforcer;
 use crate::protocol::{Request, Response};
+use crate::updater::check_and_apply_deb_update;
 
 pub struct DaemonState {
     pub store: Store,
     pub state_path: PathBuf,
     pub enforcer: Box<dyn PlatformEnforcer>,
     pub proxy_url: Option<String>,
+    pub dry_run: bool,
 }
 
 impl DaemonState {
@@ -33,7 +36,13 @@ impl DaemonState {
             state_path,
             enforcer,
             proxy_url: None,
+            dry_run: true,
         }
+    }
+
+    pub fn with_dry_run(mut self, dry_run: bool) -> Self {
+        self.dry_run = dry_run;
+        self
     }
 
     pub fn set_proxy_url(&mut self, url: Option<String>) {
@@ -47,6 +56,15 @@ impl DaemonState {
             Request::GetProxyInfo => Response::ProxyInfo {
                 proxy_url: self.proxy_url.clone(),
             },
+            Request::CheckUpdate => {
+                let work_dir = self
+                    .state_path
+                    .parent()
+                    .unwrap_or_else(|| Path::new("/tmp"));
+                let outcome =
+                    check_and_apply_deb_update(env!("CARGO_PKG_VERSION"), work_dir, self.dry_run);
+                Response::UpdateStatus { outcome }
+            }
             Request::GetSnapshot => Response::Snapshot {
                 snapshot: self.store.snapshot(),
             },

@@ -1,26 +1,48 @@
 package com.tstfaasaopwsw
 
 import android.content.Context
+import android.os.Handler
+import android.os.Looper
 import org.json.JSONObject
 
 /**
  * Automatic update from GitHub Releases, no USB. As Device Owner, [ApkInstaller] installs
- * silently. We query `releases/latest`: if tag `vN` is newer than [BuildConfig.VERSION_CODE],
- * we download the attached APK and install it.
- *
- * Self-update: the remote APK MUST be signed with the same key as the installed app,
- * otherwise Android refuses it. Hence a first release install over USB, then GitHub.
+ * silently. Queries `releases/latest`: if tag `vN` is newer than [BuildConfig.VERSION_CODE],
+ * downloads the attached APK and installs it.
  */
 object Updater {
 
     private const val PREF = "updater"
     private const val K_LAST = "lastCheck"
-    private const val MIN_INTERVAL_MS = 6 * 3_600_000L // at most one check / 6 h
+    private const val MIN_INTERVAL_MS = 6 * 3_600_000L // at most one auto check / 6 h
 
-    /** Starts a background check; silent on network error. */
+    /** Starts a throttled background check (<= once per 6 h); silent on network error. */
     fun checkInBackground(context: Context) {
         val app = context.applicationContext
         Thread { runCatching { check(app) } }.apply { isDaemon = true }.start()
+    }
+
+    /** Immediate user-triggered update check (bypasses the 6 h throttle and reports status). */
+    fun checkNow(context: Context, onResult: (String) -> Unit) {
+        val app = context.applicationContext
+        val main = Handler(Looper.getMainLooper())
+        Thread {
+            val status = runCatching {
+                val sp = app.getSharedPreferences(PREF, Context.MODE_PRIVATE)
+                sp.edit().putLong(K_LAST, System.currentTimeMillis()).apply()
+                val (code, url) = latestRelease()
+                    ?: return@runCatching "Could not reach GitHub Releases"
+                if (code <= BuildConfig.VERSION_CODE) {
+                    "Up to date (v${BuildConfig.VERSION_NAME})"
+                } else {
+                    val apk = Downloads.toApk(app, url)
+                        ?: return@runCatching "Failed to download v$code APK"
+                    ApkInstaller.install(app, apk)
+                    "Installing update v$code…"
+                }
+            }.getOrElse { "Update check failed" }
+            main.post { onResult(status) }
+        }.apply { isDaemon = true }.start()
     }
 
     private fun check(context: Context) {
@@ -44,7 +66,9 @@ object Updater {
         val assets = obj.getJSONArray("assets")
         for (i in 0 until assets.length()) {
             val a = assets.getJSONObject(i)
-            if (a.getString("name").endsWith(".apk")) return code to a.getString("browser_download_url")
+            if (a.getString("name").endsWith(".apk")) {
+                return code to a.getString("browser_download_url")
+            }
         }
         return null
     }

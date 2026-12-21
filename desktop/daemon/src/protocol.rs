@@ -3,11 +3,14 @@
 use serde::{Deserialize, Serialize};
 use tst_core::{ReconcilePlan, Snapshot, Window};
 
+use crate::updater::UpdateOutcome;
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum Request {
     Ping,
     GetProxyInfo,
+    CheckUpdate,
     GetSnapshot,
     Reconcile,
     CheckUrl {
@@ -108,6 +111,9 @@ pub enum Response {
     Pong,
     ProxyInfo {
         proxy_url: Option<String>,
+    },
+    UpdateStatus {
+        outcome: UpdateOutcome,
     },
     Snapshot {
         snapshot: Snapshot,

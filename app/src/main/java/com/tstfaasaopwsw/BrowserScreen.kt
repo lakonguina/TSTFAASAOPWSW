@@ -190,6 +190,7 @@ internal fun Browser(
             when (e) {
                 Lifecycle.Event.ON_RESUME -> {
                     resumed = true
+                    Updater.checkInBackground(context)
                     val nowEnabled = store.effectiveEnabledElements()
                     val nowRemote = store.remoteCosmeticsEnabled
                     val nowBlockedWeb = store.effectiveBlockedWeb()
