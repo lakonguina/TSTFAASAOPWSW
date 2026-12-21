@@ -96,7 +96,7 @@ let omniboxDraft = '';
 let toastMessage: string | null = null;
 let toastTimer: number | null = null;
 
-let appInfo: AppInfo = {app_version: '0.2.0', core_version: '0.1.0'};
+let appInfo: AppInfo = {app_version: '0.3.0', core_version: '0.1.0'};
 let backendMode: BackendMode = 'local';
 let snapshot: Snapshot | null = null;
 let elementCatalog: ElementRule[] = [];
@@ -1993,7 +1993,7 @@ async function init(): Promise<void> {
   ] = await Promise.all([
     api
         .getAppInfo()
-        .catch((): AppInfo => ({app_version: '0.2.0', core_version: '0.1.0'})),
+        .catch((): AppInfo => ({app_version: '0.3.0', core_version: '0.1.0'})),
     api.getBackendMode().catch((): BackendMode => 'local'),
     api.getSnapshot(),
     api.getElementCatalog(),
