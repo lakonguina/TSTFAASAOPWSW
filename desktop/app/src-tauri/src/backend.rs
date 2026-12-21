@@ -18,7 +18,10 @@ pub struct CoreBackend {
 
 impl CoreBackend {
     pub fn new(local_state_path: PathBuf) -> Self {
-        let store = Store::load_from_file(&local_state_path).unwrap_or_else(|_| Store::new());
+        let mut store = Store::load_from_file(&local_state_path).unwrap_or_else(|_| Store::new());
+        if store.seed_builtin_blocklists() {
+            let _ = store.save_to_file(&local_state_path);
+        }
         Self {
             local_store: Mutex::new(store),
             local_state_path,
@@ -69,6 +72,13 @@ impl CoreBackend {
         matches!(self.try_daemon(&Request::Ping), Some(Response::Pong))
     }
 
+    pub fn daemon_proxy_url(&self) -> Option<String> {
+        match self.try_daemon(&Request::GetProxyInfo) {
+            Some(Response::ProxyInfo { proxy_url }) => proxy_url,
+            _ => None,
+        }
+    }
+
     pub fn dispatch(&self, req: Request) -> Result<Response, String> {
         if let Some(resp) = self.try_daemon(&req) {
             return match resp {
@@ -105,6 +115,7 @@ impl CoreBackend {
         let mut mutated = false;
         let resp = match req {
             Request::Ping => Response::Pong,
+            Request::GetProxyInfo => Response::ProxyInfo { proxy_url: None },
             Request::GetSnapshot => Response::Snapshot {
                 snapshot: s.snapshot(),
             },

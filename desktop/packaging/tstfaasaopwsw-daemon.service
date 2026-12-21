@@ -5,6 +5,7 @@ After=network.target
 [Service]
 Type=simple
 ExecStart=/usr/bin/tst_daemon
+ExecStopPost=-/usr/sbin/nft delete table inet tstfaasaopwsw
 Restart=always
 RestartSec=3
 
@@ -18,10 +19,10 @@ RuntimeDirectoryMode=0755
 Environment=TST_STATE_PATH=/var/lib/tstfaasaopwsw/state.json
 Environment=TST_SOCKET_PATH=/run/tstfaasaopwsw/daemon.sock
 Environment=TST_DRY_RUN=0
-
-# Note: /etc/hosts blocking is intentionally not enabled globally here so controlled sites
-# remain accessible inside the embedded Tauri browser (DNS/nftables per-group exemption
-# will replace hosts-level blocking).
+Environment=TST_DNS_LISTEN=127.0.0.1:5354
+Environment=TST_DNS_UPSTREAM=1.1.1.1:53
+Environment=TST_PROXY_LISTEN=127.0.0.1:5355
+Environment=TST_NFT_ENABLED=1
 
 [Install]
 WantedBy=multi-user.target

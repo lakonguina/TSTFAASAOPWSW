@@ -1,10 +1,15 @@
 //! Platform enforcement port (`PlatformEnforcer`) and Linux adapter (`LinuxEnforcer`).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 use std::fs;
-use std::io;
+use std::io::{self, Write};
 use std::path::PathBuf;
+use std::process::{Command, Stdio};
+
 use tst_core::ReconcilePlan;
+
+use crate::dns::DnsFilterHandle;
+use crate::usage::collect_pid_names;
 
 /// OS-specific adapter that pushes a declarative `ReconcilePlan` onto the host machine.
 pub trait PlatformEnforcer: Send {
@@ -15,35 +20,52 @@ pub trait PlatformEnforcer: Send {
 pub struct EnforceReport {
     pub killed_pids: Vec<u32>,
     pub hosts_domains_written: usize,
+    pub dns_domains_loaded: usize,
+    pub nft_active: bool,
     pub dry_run: bool,
-}
-
-/// Linux enforcement adapter:
-/// - Scans `/proc` for blocked app executables and sends SIGTERM when not in dry-run mode.
-/// - Optionally maintains a managed block section in `/etc/hosts` (when `hosts_path` is set and writable).
-///   In Phase 3+, this is upgraded to a local DNS resolver + `nftables` rule that exempts the
-///   embedded browser's Unix group so controlled domains remain reachable inside the app.
-pub struct LinuxEnforcer {
-    pub dry_run: bool,
-    pub hosts_path: Option<PathBuf>,
 }
 
 const HOSTS_BEGIN: &str = "# BEGIN TSTFAASAOPWSW MANAGED BLOCK";
 const HOSTS_END: &str = "# END TSTFAASAOPWSW MANAGED BLOCK";
+const NFT_TABLE: &str = "tstfaasaopwsw";
+
+/// Linux enforcement adapter:
+/// - Scans `/proc` (`comm` + `exe` basename) for blocked app executables and sends `SIGTERM`.
+/// - Updates the local UDP DNS filter (`DnsFilterHandle`) with all controlled + imported domains.
+/// - Manages an `nftables` redirect rule (`inet tstfaasaopwsw`) sending all non-root DNS traffic
+///   (Chrome, Firefox, curl, etc.) to our filtering DNS while leaving root (`tst_daemon` + its
+///   authenticated browser proxy) exempt.
+/// - Optionally maintains a managed block section in `/etc/hosts` when `hosts_path` is set.
+pub struct LinuxEnforcer {
+    pub dry_run: bool,
+    pub hosts_path: Option<PathBuf>,
+    pub dns_handle: Option<DnsFilterHandle>,
+    pub nft_enabled: bool,
+    nft_installed: bool,
+}
 
 impl LinuxEnforcer {
     pub fn new(dry_run: bool, hosts_path: Option<PathBuf>) -> Self {
         Self {
             dry_run,
             hosts_path,
+            dns_handle: None,
+            nft_enabled: false,
+            nft_installed: false,
         }
+    }
+
+    pub fn with_dns(mut self, dns_handle: DnsFilterHandle, nft_enabled: bool) -> Self {
+        self.dns_handle = Some(dns_handle);
+        self.nft_enabled = nft_enabled;
+        self
     }
 
     fn find_matching_pids(blocked_apps: &BTreeSet<String>) -> Vec<u32> {
         if blocked_apps.is_empty() {
             return Vec::new();
         }
-        let needles: Vec<String> = blocked_apps
+        let needles: HashSet<String> = blocked_apps
             .iter()
             .map(|s| s.trim().to_ascii_lowercase())
             .filter(|s| !s.is_empty())
@@ -53,6 +75,7 @@ impl LinuxEnforcer {
             return pids;
         };
         let self_pid = std::process::id();
+        let mut names = HashSet::new();
         for entry in entries.flatten() {
             let Ok(name) = entry.file_name().into_string() else {
                 continue;
@@ -63,12 +86,10 @@ impl LinuxEnforcer {
             if pid == self_pid {
                 continue;
             }
-            let comm_path = entry.path().join("comm");
-            if let Ok(comm) = fs::read_to_string(&comm_path) {
-                let comm_lower = comm.trim().to_ascii_lowercase();
-                if needles.contains(&comm_lower) {
-                    pids.push(pid);
-                }
+            names.clear();
+            collect_pid_names(&entry.path(), &mut names);
+            if names.iter().any(|n| needles.contains(n)) {
+                pids.push(pid);
             }
         }
         pids
@@ -113,6 +134,50 @@ impl LinuxEnforcer {
         fs::write(path, kept)?;
         Ok(domains.len())
     }
+
+    fn apply_nft_redirect(dns_port: u16) -> bool {
+        let script = format!(
+            "table inet {NFT_TABLE}\n\
+             delete table inet {NFT_TABLE}\n\
+             table inet {NFT_TABLE} {{\n\
+               chain output {{\n\
+                 type nat hook output priority dstnat; policy accept;\n\
+                 meta skuid != 0 udp dport 53 redirect to :{dns_port}\n\
+                 meta skuid != 0 tcp dport 53 redirect to :{dns_port}\n\
+               }}\n\
+             }}\n"
+        );
+        let Ok(mut child) = Command::new("nft")
+            .args(["-f", "-"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+        else {
+            return false;
+        };
+        if let Some(mut stdin) = child.stdin.take() {
+            let _ = stdin.write_all(script.as_bytes());
+        }
+        child.wait().map(|s| s.success()).unwrap_or(false)
+    }
+
+    fn clear_nft_redirect() {
+        let _ = Command::new("nft")
+            .args(["delete", "table", "inet", NFT_TABLE])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+}
+
+impl Drop for LinuxEnforcer {
+    fn drop(&mut self) {
+        if self.nft_installed {
+            Self::clear_nft_redirect();
+            self.nft_installed = false;
+        }
+    }
 }
 
 impl PlatformEnforcer for LinuxEnforcer {
@@ -121,14 +186,31 @@ impl PlatformEnforcer for LinuxEnforcer {
         let mut killed = Vec::new();
         if !self.dry_run {
             for pid in &matched {
-                // Safe SIGTERM via `/bin/kill` avoids needing unsafe libc FFI in the prototype.
-                if let Ok(status) = std::process::Command::new("kill")
+                if let Ok(status) = Command::new("kill")
                     .args(["-TERM", &pid.to_string()])
                     .status()
                 {
                     if status.success() {
                         killed.push(*pid);
                     }
+                }
+            }
+        }
+
+        let mut dns_domains_loaded = 0;
+        let mut nft_active = false;
+        if let Some(ref dns) = self.dns_handle {
+            dns.update_domains(&plan.firewall_domains);
+            dns_domains_loaded = plan.firewall_domains.len();
+            if self.nft_enabled && !self.dry_run {
+                if !plan.firewall_domains.is_empty() {
+                    if !self.nft_installed {
+                        self.nft_installed = Self::apply_nft_redirect(dns.listen_addr().port());
+                    }
+                    nft_active = self.nft_installed;
+                } else if self.nft_installed {
+                    Self::clear_nft_redirect();
+                    self.nft_installed = false;
                 }
             }
         }
@@ -141,6 +223,8 @@ impl PlatformEnforcer for LinuxEnforcer {
         Ok(EnforceReport {
             killed_pids: killed,
             hosts_domains_written,
+            dns_domains_loaded,
+            nft_active,
             dry_run: self.dry_run,
         })
     }

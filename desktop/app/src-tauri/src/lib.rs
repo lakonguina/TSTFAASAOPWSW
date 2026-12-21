@@ -463,6 +463,18 @@ fn browser_find(
 pub fn run() {
     let backend = Arc::new(CoreBackend::new(default_state_path()));
 
+    // When the privileged daemon runs the system DNS firewall, route WebKitGTK through
+    // its authenticated loopback proxy so feed-controlled sites remain accessible inside
+    // TSTFAASAOPWSW while blocked in all other browsers.
+    if let Some(proxy_url) = backend.daemon_proxy_url() {
+        std::env::set_var("http_proxy", &proxy_url);
+        std::env::set_var("https_proxy", &proxy_url);
+        std::env::set_var("HTTP_PROXY", &proxy_url);
+        std::env::set_var("HTTPS_PROXY", &proxy_url);
+        std::env::set_var("no_proxy", "localhost,127.0.0.1,::1");
+        std::env::set_var("NO_PROXY", "localhost,127.0.0.1,::1");
+    }
+
     tauri::Builder::default()
         .manage(AppState {
             backend,

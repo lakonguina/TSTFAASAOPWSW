@@ -1,7 +1,11 @@
 //! Reusable daemon server library (request handler + Unix socket server).
 
+pub mod blocklists;
+pub mod dns;
 pub mod enforcer;
 pub mod protocol;
+pub mod proxy;
+pub mod usage;
 
 use std::fs;
 use std::io::{self, BufRead, BufReader, Write};
@@ -19,6 +23,7 @@ pub struct DaemonState {
     pub store: Store,
     pub state_path: PathBuf,
     pub enforcer: Box<dyn PlatformEnforcer>,
+    pub proxy_url: Option<String>,
 }
 
 impl DaemonState {
@@ -27,13 +32,21 @@ impl DaemonState {
             store,
             state_path,
             enforcer,
+            proxy_url: None,
         }
+    }
+
+    pub fn set_proxy_url(&mut self, url: Option<String>) {
+        self.proxy_url = url;
     }
 
     pub fn handle(&mut self, req: Request) -> Response {
         let mut mutated = false;
         let response = match req {
             Request::Ping => Response::Pong,
+            Request::GetProxyInfo => Response::ProxyInfo {
+                proxy_url: self.proxy_url.clone(),
+            },
             Request::GetSnapshot => Response::Snapshot {
                 snapshot: self.store.snapshot(),
             },

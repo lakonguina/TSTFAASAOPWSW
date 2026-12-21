@@ -5,8 +5,8 @@ use std::fs;
 use std::io;
 use std::path::Path;
 
-use crate::catalog::{default_services, ServiceDef};
-use crate::imported::suffix_match;
+use crate::catalog::{default_services, ServiceDef, BUNDLED_NITTER_LIST, NITTER_SOURCE_URL};
+use crate::imported::{parse_blocklist, suffix_match};
 use crate::model::{
     Bookmark, PendingAction, PendingKind, ReconcilePlan, RuleList, ScheduleKeys, Snapshot,
     StoreState, Window, DEFAULT_LIST_ID,
@@ -1182,6 +1182,60 @@ impl Store {
         self.controlled_domains()
             .iter()
             .any(|pattern| url_rules::matches_domain(&lower, pattern))
+    }
+
+    /// Checks whether a host must be hard-blocked even through the embedded browser's
+    /// exempt proxy (imported blocklists + whole-site bare-domain blocks). Feed-only
+    /// controlled domains and path-scoped URL rules remain allowed here so the browser
+    /// can open the site and enforce path blocks / cosmetic hiding.
+    pub fn is_host_hard_blocked_in_browser(&mut self, host: &str, now_min: i32) -> bool {
+        let lower = host.trim().to_ascii_lowercase();
+        if lower.is_empty() {
+            return false;
+        }
+        if self.is_domain_import_blocked(&lower) {
+            return true;
+        }
+        self.effective_blocked_web(now_min).iter().any(|pattern| {
+            let p = url_rules::path(pattern);
+            (p.is_empty() || p == "/") && url_rules::matches_domain(&lower, pattern)
+        })
+    }
+
+    /// App identifiers that carry either a direct per-app quota or belong to a list
+    /// with a shared daily quota (used by platform usage meters).
+    pub fn metered_apps(&self) -> BTreeSet<String> {
+        let mut out = self.quota_list_app_packages();
+        for key in self.state.quotas.keys() {
+            if let Some(app) = key.strip_prefix("app:") {
+                out.insert(app.to_string());
+            }
+        }
+        out
+    }
+
+    /// Seeds the bundled Nitter-instances blocklist once on fresh installations.
+    /// Returns `true` if the list was created during this call.
+    pub fn seed_builtin_blocklists(&mut self) -> bool {
+        if self.state.nitter_seeded {
+            return false;
+        }
+        self.state.nitter_seeded = true;
+        if self
+            .state
+            .rule_lists
+            .iter()
+            .any(|l| l.source_url.as_deref() == Some(NITTER_SOURCE_URL))
+        {
+            return false;
+        }
+        let domains = parse_blocklist(BUNDLED_NITTER_LIST);
+        if domains.is_empty() {
+            return false;
+        }
+        let id = self.create_list("Nitter instances", Some(NITTER_SOURCE_URL.to_string()));
+        self.set_import_domains(&id, domains);
+        true
     }
 
     pub fn next_window_boundary_ms(&self) -> Option<i64> {

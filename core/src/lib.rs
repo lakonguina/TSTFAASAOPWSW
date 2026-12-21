@@ -15,8 +15,8 @@ pub mod url_rules;
 
 pub use catalog::{
     blocklist_presets, default_services, element_catalog, elements_for, format_delay,
-    BlocklistPreset, ElementRule, ServiceDef, DELAY_CHOICES_MINUTES, GITHUB_REPO,
-    REMOTE_COSMETICS_ID, REMOTE_COSMETICS_URL,
+    BlocklistPreset, ElementRule, ServiceDef, BUNDLED_NITTER_LIST, DELAY_CHOICES_MINUTES,
+    GITHUB_REPO, NITTER_SOURCE_URL, REMOTE_COSMETICS_ID, REMOTE_COSMETICS_URL,
 };
 pub use imported::{parse_blocklist, suffix_match};
 pub use model::{

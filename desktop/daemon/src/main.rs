@@ -1,17 +1,26 @@
 //! TSTFAASAOPWSW Linux daemon entry point.
 //!
-//! Runs a Unix socket IPC server backed by `tst_core::Store` and applies `ReconcilePlan`
-//! periodically via `LinuxEnforcer`.
+//! Runs a Unix socket IPC server backed by `tst_core::Store`, a local UDP DNS filter,
+//! an authenticated exempt proxy for the embedded browser, Linux app usage metering,
+//! and 24-hour blocklist auto-refresh.
 
 use std::env;
+use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
 use tst_core::Store;
+use tst_daemon::blocklists::refresh_due_blocklists;
+use tst_daemon::dns::start_dns_filter;
 use tst_daemon::enforcer::LinuxEnforcer;
+use tst_daemon::proxy::start_browser_proxy;
+use tst_daemon::usage::meter_running_apps;
 use tst_daemon::{bind_socket, handle_connection, DaemonState};
+
+const TICK_INTERVAL_SECS: u64 = 5;
+const REFRESH_CHECK_EVERY_TICKS: u64 = 60; // check 24h refresh due every ~5 min
 
 fn default_state_path() -> PathBuf {
     if let Ok(p) = env::var("TST_STATE_PATH") {
@@ -44,14 +53,64 @@ fn main() -> std::io::Result<()> {
     let socket_path = default_socket_path();
     let dry_run = env::var("TST_DRY_RUN").map(|v| v == "1").unwrap_or(true);
     let hosts_path = env::var("TST_HOSTS_PATH").ok().map(PathBuf::from);
+    let nft_enabled = env::var("TST_NFT_ENABLED")
+        .map(|v| v == "1")
+        .unwrap_or(false);
 
-    let store = Store::load_from_file(&state_path)?;
-    let enforcer = Box::new(LinuxEnforcer::new(dry_run, hosts_path));
+    let mut store = Store::load_from_file(&state_path)?;
+    if store.seed_builtin_blocklists() {
+        let _ = store.save_to_file(&state_path);
+    }
+
+    let mut enforcer = LinuxEnforcer::new(dry_run, hosts_path);
+
+    if let Ok(dns_addr_str) = env::var("TST_DNS_LISTEN") {
+        if let Ok(dns_addr) = dns_addr_str.parse::<SocketAddr>() {
+            let upstream: SocketAddr = env::var("TST_DNS_UPSTREAM")
+                .ok()
+                .and_then(|s| s.parse().ok())
+                .unwrap_or_else(|| "1.1.1.1:53".parse().expect("valid default upstream DNS"));
+            match start_dns_filter(dns_addr, upstream) {
+                Ok(handle) => {
+                    eprintln!(
+                        "tst_daemon DNS filter listening on {} (upstream: {}, nft: {})",
+                        handle.listen_addr(),
+                        upstream,
+                        nft_enabled && !dry_run
+                    );
+                    enforcer = enforcer.with_dns(handle, nft_enabled);
+                }
+                Err(e) => eprintln!("warning: failed to start DNS filter on {dns_addr}: {e}"),
+            }
+        }
+    }
+
     let state = Arc::new(Mutex::new(DaemonState::new(
         store,
         state_path.clone(),
-        enforcer,
+        Box::new(enforcer),
     )));
+
+    // Start exempt authenticated HTTP/CONNECT proxy for the embedded browser when configured.
+    let _proxy_guard = env::var("TST_PROXY_LISTEN")
+        .ok()
+        .and_then(|s| s.parse::<SocketAddr>().ok())
+        .and_then(|addr| match start_browser_proxy(addr, Arc::clone(&state)) {
+            Ok(handle) => {
+                if let Ok(mut guard) = state.lock() {
+                    guard.set_proxy_url(Some(handle.proxy_url()));
+                }
+                eprintln!(
+                    "tst_daemon browser proxy listening on {}",
+                    handle.listen_addr()
+                );
+                Some(handle)
+            }
+            Err(e) => {
+                eprintln!("warning: failed to start browser proxy on {addr}: {e}");
+                None
+            }
+        });
 
     // Initial reconcile at startup
     {
@@ -60,14 +119,31 @@ fn main() -> std::io::Result<()> {
         let _ = guard.enforcer.apply(&plan);
     }
 
-    // Background reconcile ticker (matures pending actions + window edges every 15s)
+    // Kick off initial 24h blocklist freshness check off the main thread.
+    {
+        let refresh_state = Arc::clone(&state);
+        thread::spawn(move || refresh_due_blocklists(&refresh_state));
+    }
+
+    // Background loop: meter Linux apps + mature pending actions + window edges every 5s.
     let bg_state = Arc::clone(&state);
-    thread::spawn(move || loop {
-        thread::sleep(Duration::from_secs(15));
-        if let Ok(mut guard) = bg_state.lock() {
-            let plan = guard.store.reconcile();
-            let _ = guard.enforcer.apply(&plan);
-            let _ = guard.store.save_to_file(&guard.state_path);
+    thread::spawn(move || {
+        let mut tick: u64 = 0;
+        loop {
+            thread::sleep(Duration::from_secs(TICK_INTERVAL_SECS));
+            tick = tick.wrapping_add(1);
+            if let Ok(mut guard) = bg_state.lock() {
+                let metered = meter_running_apps(&mut guard.store, TICK_INTERVAL_SECS as i32);
+                let plan = guard.store.reconcile();
+                let _ = guard.enforcer.apply(&plan);
+                if metered || tick.is_multiple_of(3) {
+                    let _ = guard.store.save_to_file(&guard.state_path);
+                }
+            }
+            if tick.is_multiple_of(REFRESH_CHECK_EVERY_TICKS) {
+                let refresh_state = Arc::clone(&bg_state);
+                thread::spawn(move || refresh_due_blocklists(&refresh_state));
+            }
         }
     });
 

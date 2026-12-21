@@ -7,6 +7,7 @@ use tst_core::{ReconcilePlan, Snapshot, Window};
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum Request {
     Ping,
+    GetProxyInfo,
     GetSnapshot,
     Reconcile,
     CheckUrl {
@@ -105,6 +106,9 @@ pub enum Request {
 #[serde(tag = "status", rename_all = "snake_case")]
 pub enum Response {
     Pong,
+    ProxyInfo {
+        proxy_url: Option<String>,
+    },
     Snapshot {
         snapshot: Snapshot,
     },

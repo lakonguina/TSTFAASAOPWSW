@@ -132,6 +132,8 @@ pub struct StoreState {
     pub remote_cosmetics_enabled: bool,
     #[serde(default)]
     pub repaired: bool,
+    #[serde(default)]
+    pub nitter_seeded: bool,
 
     #[serde(default)]
     pub pending: Vec<PendingAction>,
@@ -195,6 +197,7 @@ impl Default for StoreState {
             firewall_lockdown: false,
             remote_cosmetics_enabled: true,
             repaired: false,
+            nitter_seeded: false,
             pending: Vec::new(),
             tighten_at: BTreeMap::new(),
             list_delays: BTreeMap::new(),
