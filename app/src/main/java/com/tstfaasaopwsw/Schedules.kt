@@ -54,6 +54,13 @@ fun Store.windowedAppPackages(): Set<String> =
  */
 fun Store.controlledDomains(): Set<String> = core.controlledDomains().toSet()
 
+/**
+ * Fast zero-copy firewall check inside the shared Rust core: true when [domain] is covered
+ * by [controlledDomains] or any imported blocklist (cached `O(labels)` HashSet in Rust).
+ */
+fun Store.isDomainBlockedForFirewall(domain: String): Boolean =
+    core.isDomainBlockedForFirewall(domain)
+
 /** Epoch millis of the next window edge (any start or end), when the effective state flips. */
 fun Store.nextWindowBoundaryMillis(): Long? = core.nextWindowBoundaryMs()
 
