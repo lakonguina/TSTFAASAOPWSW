@@ -8,6 +8,12 @@ import {listen, type UnlistenFn} from '@tauri-apps/api/event';
 /** Execution mode of the desktop core backend. */
 export type BackendMode = 'daemon' | 'local';
 
+/** App and shared Rust core version metadata. */
+export interface AppInfo {
+  readonly app_version: string;
+  readonly core_version: string;
+}
+
 /** Navigation actions supported by the embedded browser webview. */
 export type BrowserNavAction = 'back' | 'forward' | 'reload';
 
@@ -139,6 +145,10 @@ export const api = {
   },
 
   // --- Core state & rules ---
+  getAppInfo(): Promise<AppInfo> {
+    return invoke<AppInfo>('get_app_info');
+  },
+
   getBackendMode(): Promise<BackendMode> {
     return invoke<BackendMode>('get_backend_mode');
   },

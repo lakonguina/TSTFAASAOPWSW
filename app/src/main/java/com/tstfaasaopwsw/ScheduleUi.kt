@@ -9,7 +9,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.DateRange
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.KeyboardArrowDown
@@ -64,6 +63,7 @@ internal fun RuleRow(
     val store = remember { Store.get(context) }
     val window = remember(snap) { store.windowFor(key) }
     val quota = remember(snap) { store.quotaFor(key) }
+    val scheduleChangeAt = remember(snap) { store.pendingScheduleAt(key) }
     var sheetOpen by remember { mutableStateOf(false) }
 
     // Live refresh of the "time left" readout while a quota is set.
@@ -83,10 +83,15 @@ internal fun RuleRow(
     ) {
         Column(Modifier.weight(1f)) {
             Text(title, style = MaterialTheme.typography.bodyLarge, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            val line = when {
+                pendingAt != null -> "$pendingVerb ${countdownLive(pendingAt)}"
+                scheduleChangeAt != null -> "${summary(window, quota, remainingSec)} · new hours ${countdownLive(scheduleChangeAt)}"
+                else -> summary(window, quota, remainingSec)
+            }
             Text(
-                if (pendingAt != null) "$pendingVerb ${countdownLive(pendingAt)}" else summary(window, quota, remainingSec),
+                line,
                 style = MaterialTheme.typography.labelMedium,
-                color = if (pendingAt != null) MaterialTheme.colorScheme.primary
+                color = if (pendingAt != null || scheduleChangeAt != null) MaterialTheme.colorScheme.primary
                 else MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1, overflow = TextOverflow.Ellipsis,
             )
@@ -103,52 +108,9 @@ internal fun RuleRow(
     if (sheetOpen) {
         GlassBottomSheet(onDismiss = { sheetOpen = false }, title = "Limit access — $title") {
             ScheduleSheet(window, quota) { w, q ->
-                store.setWindow(key, w); store.setQuota(key, q)
+                store.requestWindow(key, w); store.requestQuota(key, q)
                 PolicyManager.reconcile(context); sheetOpen = false; refresh()
             }
-        }
-    }
-}
-
-/**
- * "WEB — <domain>" section header with a "+" button right next to the title to add a rule
- * (block a specific URL on [domain]); the new rule is filed under this same service.
- */
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-internal fun WebSectionHeader(domain: String, refresh: () -> Unit) {
-    val context = LocalContext.current
-    val store = remember { Store.get(context) }
-    var sheetOpen by remember { mutableStateOf(false) }
-
-    Row(
-        Modifier.fillMaxWidth().padding(16.dp, 16.dp, 8.dp, 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text(
-            "WEB — $domain",
-            style = MaterialTheme.typography.labelMedium,
-            color = MaterialTheme.colorScheme.primary,
-            modifier = Modifier.weight(1f),
-        )
-        IconButton(onClick = { sheetOpen = true }) { Icon(Icons.Filled.Add, "Add a rule") }
-    }
-
-    if (sheetOpen) {
-        var input by remember { mutableStateOf("https://$domain/") }
-        GlassBottomSheet(onDismiss = { sheetOpen = false }, title = "Block a URL") {
-            OutlinedTextField(input, { input = it }, Modifier.fillMaxWidth(),
-                label = { Text("URL or path (e.g. https://x.com/settings)") }, singleLine = true, shape = GlassShape.field)
-            Spacer(Modifier.height(Space.lg))
-            Button(
-                onClick = {
-                    val p = input.trim()
-                    if (p.isNotEmpty()) { store.addUserRule(p); PolicyManager.reconcile(context) }
-                    sheetOpen = false; refresh()
-                },
-                modifier = Modifier.fillMaxWidth(),
-                shape = GlassShape.pill,
-            ) { Text("Block") }
         }
     }
 }

@@ -4,8 +4,8 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.PlaylistPlay
 import androidx.compose.material.icons.filled.Home
-import androidx.compose.material.icons.filled.PlaylistPlay
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -18,7 +18,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 
@@ -66,7 +66,7 @@ internal fun BlockHost(onHome: () -> Unit) {
                 GlassSegmentedBar(
                     tabs = listOf(
                         GlassTab(Icons.Filled.Home, "Web", false, onHome),
-                        GlassTab(Icons.Filled.PlaylistPlay, "Lists", tab == 0) { tab = 0 },
+                        GlassTab(Icons.AutoMirrored.Filled.PlaylistPlay, "Lists", tab == 0) { tab = 0 },
                         GlassTab(Icons.Filled.Settings, "General", tab == 1) { tab = 1 },
                     ),
                     modifier = Modifier.align(Alignment.BottomCenter),

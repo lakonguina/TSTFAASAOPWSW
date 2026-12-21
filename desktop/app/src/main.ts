@@ -7,6 +7,7 @@ import './styles.css';
 
 import {
   api,
+  type AppInfo,
   type BackendMode,
   type BlocklistPreset,
   type BrowserNavAction,
@@ -95,6 +96,7 @@ let omniboxDraft = '';
 let toastMessage: string | null = null;
 let toastTimer: number | null = null;
 
+let appInfo: AppInfo = {app_version: '0.2.0', core_version: '0.1.0'};
 let backendMode: BackendMode = 'local';
 let snapshot: Snapshot | null = null;
 let elementCatalog: ElementRule[] = [];
@@ -335,7 +337,11 @@ function renderOmniboxSuggestions(snap: Snapshot): string {
     ) {
       if (!seen.has(bm.url)) {
         seen.add(bm.url);
-        matches.push({title: bm.title || bm.url, url: bm.url, isBookmark: true});
+        matches.push({
+          title: bm.title || bm.url,
+          url: bm.url,
+          isBookmark: true,
+        });
       }
     }
   }
@@ -367,13 +373,18 @@ function renderOmniboxSuggestions(snap: Snapshot): string {
       )
       .join('');
 
+  const primaryLabel = urlLike
+    ? escapeHtml(q)
+    : `Search Google for “${escapeHtml(q)}”`;
   return `
     <div class="suggestions-panel" id="suggestions-panel">
       <button type="button" class="suggestion-row"
               data-pick-suggestion="${escapeHtml(q)}">
-        <span class="omnibox-icon">${urlLike ? ICONS.globe : ICONS.search}</span>
+        <span class="omnibox-icon">
+          ${urlLike ? ICONS.globe : ICONS.search}
+        </span>
         <div class="cell-body">
-          <div>${urlLike ? escapeHtml(q) : `Search Google for “${escapeHtml(q)}”`}</div>
+          <div>${primaryLabel}</div>
         </div>
       </button>
       ${rows}
@@ -407,6 +418,14 @@ function renderTopChrome(snap: Snapshot, showBrowserBars: boolean): string {
       snap.effective_blocked_web.length +
       snap.effective_enabled_elements.length;
   const dotClass = backendMode === 'daemon' ? '' : 'local';
+
+  const bmTitle = isBookmarked
+    ? 'Remove bookmark'
+    : 'Bookmark this page (Ctrl+D)';
+  const bmClass = isBookmarked ? 'bookmarked' : '';
+  const compactTitle = compactMode
+    ? 'Show navigation bar'
+    : 'Hide toolbar (Focus mode)';
 
   let navBarHtml = '';
   if (showBrowserBars && !compactMode) {
@@ -452,9 +471,9 @@ function renderTopChrome(snap: Snapshot, showBrowserBars: boolean): string {
                ${ICONS.shieldBan}
              </button>
              <button type="button"
-                     class="omnibox-inline-btn ${isBookmarked ? 'bookmarked' : ''}"
+                     class="omnibox-inline-btn ${bmClass}"
                      id="toggle-bookmark-btn"
-                     title="${isBookmarked ? 'Remove bookmark' : 'Bookmark this page (Ctrl+D)'}">
+                     title="${bmTitle}">
                ${isBookmarked ? ICONS.starFilled : ICONS.star}
              </button>`
           : ''
@@ -498,7 +517,8 @@ function renderTopChrome(snap: Snapshot, showBrowserBars: boolean): string {
                 `,
             )
             .join('')
-      : '<span class="cell-subtitle" style="padding:0 8px">No bookmarks yet — press Ctrl+D on any page to add one.</span>';
+      : '<span class="cell-subtitle" style="padding:0 8px">' +
+          'No bookmarks yet — press Ctrl+D on any page to add one.</span>';
     bookmarksBarHtml = `<div class="bookmarks-bar">${bmChips}</div>`;
   }
 
@@ -532,7 +552,7 @@ function renderTopChrome(snap: Snapshot, showBrowserBars: boolean): string {
       showBrowserBars
         ? `<button type="button" class="win-btn ${compactMode ? 'active' : ''}"
                    id="toggle-compact-btn"
-                   title="${compactMode ? 'Show navigation bar' : 'Hide toolbar (Focus mode)'}">
+                   title="${compactTitle}">
              ${ICONS.panelTop}
            </button>`
         : ''
@@ -605,7 +625,10 @@ function renderBrowserViewport(snap: Snapshot): string {
           <div class="ntp-shortcuts">${tilesHtml}</div>
           <div class="ntp-status-pill">
             <span class="shield-dot ${dotClass}"></span>
-            <span>${modeText} · ${blockedCount} active rules · delay ${formatDelay(snap.delay_minutes)}</span>
+            <span>
+              ${modeText} · ${blockedCount} active rules · delay
+              ${formatDelay(snap.delay_minutes)}
+            </span>
           </div>
         </div>
       </div>
@@ -622,11 +645,15 @@ function renderBookmarksView(snap: Snapshot): string {
               (b, idx) => `
                 ${idx > 0 ? '<div class="cell-divider"></div>' : ''}
                 <div class="cell">
-                  <img class="service-favicon" src="${faviconUrl(b.url)}" alt="" />
+                  <img class="service-favicon"
+                       src="${faviconUrl(b.url)}" alt="" />
                   <button type="button" class="cell-body"
-                          style="background:none;border:none;text-align:left;cursor:pointer;padding:0"
+                          style="background:none;border:none;text-align:left;` +
+                    `cursor:pointer;padding:0"
                           data-quick-url="${escapeHtml(b.url)}">
-                    <div class="cell-title">${escapeHtml(b.title || hostOf(b.url))}</div>
+                    <div class="cell-title">
+                      ${escapeHtml(b.title || hostOf(b.url))}
+                    </div>
                     <div class="cell-subtitle">${escapeHtml(b.url)}</div>
                   </button>
                   <button type="button" class="icon-btn" title="Remove bookmark"
@@ -637,7 +664,9 @@ function renderBookmarksView(snap: Snapshot): string {
               `,
           )
           .join('')
-    : '<div class="cell"><span class="cell-subtitle">No bookmarks saved yet. Press Ctrl+D on any page to add one.</span></div>';
+    : '<div class="cell"><span class="cell-subtitle">' +
+        'No bookmarks saved yet. Press Ctrl+D on any page to add one.' +
+        '</span></div>';
 
   return `
     <div class="ambient-backdrop">
@@ -664,16 +693,20 @@ function renderHistoryView(snap: Snapshot): string {
                 ${idx > 0 ? '<div class="cell-divider"></div>' : ''}
                 <button type="button" class="cell clickable"
                         data-quick-url="${escapeHtml(url)}">
-                  <img class="service-favicon" src="${faviconUrl(url)}" alt="" />
+                  <img class="service-favicon"
+                       src="${faviconUrl(url)}" alt="" />
                   <div class="cell-body">
-                    <div class="cell-title">${escapeHtml(hostOf(url) || url)}</div>
+                    <div class="cell-title">
+                      ${escapeHtml(hostOf(url) || url)}
+                    </div>
                     <div class="cell-subtitle">${escapeHtml(url)}</div>
                   </div>
                 </button>
               `,
           )
           .join('')
-    : '<div class="cell"><span class="cell-subtitle">No browsing history yet.</span></div>';
+    : '<div class="cell"><span class="cell-subtitle">' +
+        'No browsing history yet.</span></div>';
 
   return `
     <div class="ambient-backdrop">
@@ -743,6 +776,7 @@ function render(): void {
 
   const ctx: BlockingViewContext = {
     snap: snapshot,
+    appInfo,
     backendMode,
     elementCatalog,
     delayChoices,
@@ -1478,8 +1512,9 @@ function bindSheetEvents(): void {
           } else if (action === 'find') {
             findOpen = true;
             render();
-            const fi =
-                document.getElementById('find-input') as HTMLInputElement | null;
+            const fi = document.getElementById(
+                'find-input',
+            ) as HTMLInputElement | null;
             fi?.focus();
           } else if (action === 'copy-url') {
             const url = getActiveTab().url;
@@ -1564,8 +1599,9 @@ function bindSheetEvents(): void {
       e.preventDefault();
       const nameEl =
           document.getElementById('sheet-list-name') as HTMLInputElement | null;
-      const urlEl =
-          document.getElementById('sheet-import-url') as HTMLInputElement | null;
+      const urlEl = document.getElementById(
+          'sheet-import-url',
+      ) as HTMLInputElement | null;
       const name = nameEl?.value.trim() ?? '';
       const url = urlEl?.value.trim() ?? '';
       if (!url) {
@@ -1620,8 +1656,9 @@ function bindSheetEvents(): void {
   }
 
   // Add rule / service picker
-  const serviceSearch =
-      document.getElementById('sheet-service-search') as HTMLInputElement | null;
+  const serviceSearch = document.getElementById(
+      'sheet-service-search',
+  ) as HTMLInputElement | null;
   if (serviceSearch && sheet.kind === 'add-rule') {
     const lid = sheet.listId;
     serviceSearch.oninput = () => {
@@ -1659,8 +1696,9 @@ function bindSheetEvents(): void {
     const lid = sheet.listId;
     customUrlForm.onsubmit = async (e) => {
       e.preventDefault();
-      const input =
-          document.getElementById('sheet-custom-url') as HTMLInputElement | null;
+      const input = document.getElementById(
+          'sheet-custom-url',
+      ) as HTMLInputElement | null;
       const pattern = input?.value.trim();
       if (!pattern) {
         return;
@@ -1678,8 +1716,9 @@ function bindSheetEvents(): void {
     const lid = sheet.listId;
     customAppForm.onsubmit = async (e) => {
       e.preventDefault();
-      const input =
-          document.getElementById('sheet-custom-app') as HTMLInputElement | null;
+      const input = document.getElementById(
+          'sheet-custom-app',
+      ) as HTMLInputElement | null;
       const appName = input?.value.trim();
       if (!appName) {
         return;
@@ -1749,7 +1788,10 @@ function bindSheetEvents(): void {
       .querySelectorAll<HTMLButtonElement>('[data-step-hour]')
       .forEach((btn) => {
         btn.onclick = () => {
-          if (sheet.kind !== 'rule-schedule' && sheet.kind !== 'list-schedule') {
+          if (
+            sheet.kind !== 'rule-schedule' &&
+            sheet.kind !== 'list-schedule'
+          ) {
             return;
           }
           const spec = btn.dataset.stepHour ?? '';
@@ -1941,14 +1983,23 @@ function bindGlobalShortcuts(): void {
 }
 
 async function init(): Promise<void> {
-  [backendMode, snapshot, elementCatalog, delayChoices, blocklistPresets] =
-      await Promise.all([
-        api.getBackendMode().catch((): BackendMode => 'local'),
-        api.getSnapshot(),
-        api.getElementCatalog(),
-        api.getDelayChoices(),
-        api.getBlocklistPresets(),
-      ]);
+  [
+    appInfo,
+    backendMode,
+    snapshot,
+    elementCatalog,
+    delayChoices,
+    blocklistPresets,
+  ] = await Promise.all([
+    api
+        .getAppInfo()
+        .catch((): AppInfo => ({app_version: '0.2.0', core_version: '0.1.0'})),
+    api.getBackendMode().catch((): BackendMode => 'local'),
+    api.getSnapshot(),
+    api.getElementCatalog(),
+    api.getDelayChoices(),
+    api.getBlocklistPresets(),
+  ]);
 
   // Restore saved tabs if any exist in the core store (Android parity).
   if (snapshot.saved_tabs.length > 0) {
@@ -2025,7 +2076,7 @@ async function init(): Promise<void> {
 
   bindGlobalShortcuts();
 
-  // Live 1-second quota metering while browsing (exact Android BrowserScreen parity).
+  // Live 1-second quota metering while browsing (Android BrowserScreen parity).
   setInterval(() => {
     const tab = getActiveTab();
     if (

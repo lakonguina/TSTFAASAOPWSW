@@ -1,0 +1,6 @@
+/* CSP-immune, language-independent; active only while hide.js marks :root on home/popular/all. */
+:root[data-tst-rdfeed="1"] shreddit-feed,
+:root[data-tst-rdfeed="1"] [data-testid="posts-list"] {
+  display: none !important;
+  visibility: hidden !important;
+}

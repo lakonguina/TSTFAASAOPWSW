@@ -23,6 +23,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import com.tstfaasaopwsw.core.coreVersion
 
 /** General tab: a status hero, then an iOS-style grouped "Reflection delay" section. */
 @Composable
@@ -119,6 +120,27 @@ internal fun SettingsScreen(snap: Snapshot, refresh: () -> Unit) {
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(Space.xl, Space.sm, Space.xl, Space.lg),
             )
+        }
+        item { SectionHeader("About") }
+        item {
+            val coreVer = remember { coreVersion() }
+            GroupCard {
+                Cell("Version", trailing = {
+                    Text(
+                        "v${BuildConfig.VERSION_NAME}",
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                })
+                CellDivider(inset = 0.dp)
+                Cell("Core engine", trailing = {
+                    Text(
+                        "Rust $coreVer",
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                })
+            }
         }
         item { Spacer(Modifier.height(Space.lg)) }
     }

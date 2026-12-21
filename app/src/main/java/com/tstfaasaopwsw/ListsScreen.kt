@@ -24,12 +24,12 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.DateRange
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.KeyboardArrowDown
-import androidx.compose.material.icons.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.PlaylistPlay
 import androidx.compose.material.icons.filled.Public
@@ -203,8 +203,6 @@ internal fun ListDetailScreen(
     val lWindow = remember(snap, list.id) { store.windowFor(listKey(list.id)) }
     val lQuota = remember(snap, list.id) { store.quotaFor(listKey(list.id)) }
     val lLeft = remember(snap, list.id) { store.listQuotaRemainingSeconds(list.id) }
-    val lZone = remember(snap, list.id) { store.zoneFor(listKey(list.id)) }
-    val lInside = remember(snap, list.id) { store.insideZone(listKey(list.id)) }
     var addOpen by remember { mutableStateOf(false) }
     var renameOpen by remember { mutableStateOf(false) }
     var scheduleOpen by remember { mutableStateOf(false) }
@@ -229,7 +227,7 @@ internal fun ListDetailScreen(
             )
             FilledTonalIconButton(onClick = { addOpen = true }) { Icon(Icons.Filled.Add, "Add rule") }
         }
-        ScheduleChips(lWindow, lQuota, lLeft, lZone, lInside, onZone = { scheduleOpen = true })
+        ScheduleChips(lWindow, lQuota, lLeft)
         if (facets.isEmpty()) {
             Box(Modifier.fillMaxSize().padding(Space.xxl), Alignment.TopCenter) {
                 Text("No rules yet. Tap + to add an app or a site.",
@@ -262,11 +260,11 @@ internal fun ListDetailScreen(
     if (scheduleOpen) {
         GlassBottomSheet(onDismiss = { scheduleOpen = false }, title = "List schedule — ${list.name}") {
             ScheduleSheet(lWindow, lQuota) { w, q ->
-                store.setWindow(listKey(list.id), w); store.setQuota(listKey(list.id), q)
+                store.requestWindow(listKey(list.id), w); store.requestQuota(listKey(list.id), q)
                 PolicyManager.reconcile(context); scheduleOpen = false; refresh()
             }
             Spacer(Modifier.height(Space.lg))
-            ZoneControl(listKey(list.id), refresh)
+            ListDelayControl(list.id, snap.delayMinutes, refresh)
         }
     }
     if (renameOpen) {
@@ -488,72 +486,41 @@ private fun listScheduleSummary(window: Window?, quota: Int?, remainingSec: Int?
 }
 
 /**
- * The home-zone control for a schedulable [key] (a list's `list:<id>`): a one-line summary of
- * the current zone and its live in/out state, plus a button that opens the full-screen map
- * picker ([ZoneMapEditor]) to place, resize or clear it. [refresh] runs
- * [PolicyManager.reconcile], which arms the OS proximity alert and the anti-tamper restriction.
+ * Per-list reflection-delay control. A list may wait on its own delay instead of the general
+ * one; its rules then loosen on that delay. Picking a delay here is itself a tighten/loosen
+ * governed by the GENERAL delay: a higher list delay applies now, a lower one defers (a
+ * countdown), the current delay holding until then. "Use the general delay" clears the override.
  */
 @Composable
-internal fun ZoneControl(key: String, refresh: () -> Unit) {
+internal fun ListDelayControl(listId: String, generalDelay: Long, refresh: () -> Unit) {
     val context = LocalContext.current
     val store = remember { Store.get(context) }
-    var zone by remember { mutableStateOf(store.zoneFor(key)) }
-    var pendingAt by remember { mutableStateOf(store.pendingZoneRemovalAt(key)) }
-    var mapOpen by remember { mutableStateOf(false) }
+    var override by remember { mutableStateOf(store.listDelayMinutes(listId)) }
+    var pendingAt by remember { mutableStateOf(store.pendingListDelayAt(listId)) }
 
-    Column(verticalArrangement = Arrangement.spacedBy(Space.sm)) {
-        Text("Home zone", style = MaterialTheme.typography.titleSmall)
-        zone.let { z ->
-            if (z == null) {
-                Text(
-                    "No zone. Block this list at home (get out of bed), or only allow it at home.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            } else {
-                val where = when (store.insideZone(key)) {
-                    true -> "inside now"; false -> "outside now"; null -> "not located yet"
-                }
-                val mode = if (z.mode == ZoneMode.BLOCK_INSIDE) "blocked inside" else "allowed only inside"
-                Text(
-                    "${z.radiusM.toInt()} m · $mode · $where",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.primary,
-                )
-            }
-        }
-        // Deleting a zone loosens, so it defers through the reflection delay (a countdown);
-        // the zone keeps enforcing meanwhile. Cancelling the deletion is immediate.
-        pendingAt?.let { at ->
-            Text("Deletes ${countdownLive(at)} — still active until then",
-                style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
-        }
-        androidx.compose.foundation.layout.Row(horizontalArrangement = Arrangement.spacedBy(Space.sm)) {
-            TextButton(onClick = { mapOpen = true }) {
-                Text(if (zone == null) "Set zone on map" else "Edit zone on map")
-            }
-            if (zone != null && pendingAt == null) {
-                TextButton(onClick = {
-                    store.requestRemoveZone(key); zone = store.zoneFor(key); pendingAt = store.pendingZoneRemovalAt(key)
-                    PolicyManager.reconcile(context); refresh()
-                }) { Text("Delete", color = Color(0xFFFF3B30)) }
-            }
-            if (pendingAt != null) {
-                TextButton(onClick = {
-                    store.cancelZoneRemoval(key); pendingAt = null
-                    PolicyManager.reconcile(context); refresh()
-                }) { Text("Keep zone") }
-            }
-        }
+    fun apply(min: Long?) {
+        store.requestListDelay(listId, min)
+        override = store.listDelayMinutes(listId)
+        pendingAt = store.pendingListDelayAt(listId)
+        PolicyManager.reconcile(context); refresh()
     }
 
-    if (mapOpen) {
-        ZoneMapEditor(
-            key = key,
-            initial = zone,
-            onClose = { mapOpen = false },
-            refresh = { zone = store.zoneFor(key); refresh() },
+    Column(verticalArrangement = Arrangement.spacedBy(Space.sm)) {
+        Text("List delay", style = MaterialTheme.typography.titleSmall)
+        Text(
+            override?.let { "This list's rules wait ${Config.formatDelay(it)} instead of the general delay." }
+                ?: "Using the general delay (${Config.formatDelay(generalDelay)}). Set a delay just for this list.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
+        pendingAt?.let { at ->
+            Text("Lower delay takes effect ${countdownLive(at)} — current delay holds until then",
+                style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+        }
+        DelayPicker(override ?: generalDelay) { apply(it) }
+        if (override != null) {
+            TextButton(onClick = { apply(null) }) { Text("Use the general delay") }
+        }
     }
 }
 
@@ -615,35 +582,28 @@ private fun GroupHeader(group: FacetGroup, snap: Snapshot, open: Boolean, onTogg
             Text("$total rule${if (total > 1) "s" else ""} · $on on",
                 style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
-        Icon(if (open) Icons.Filled.KeyboardArrowDown else Icons.Filled.KeyboardArrowRight,
+        Icon(if (open) Icons.Filled.KeyboardArrowDown else Icons.AutoMirrored.Filled.KeyboardArrowRight,
             if (open) "Collapse" else "Expand", tint = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
 
-/** The list's schedule as tinted chips (hours, quota, home zone) instead of a plain sentence. */
+/** The list's schedule as tinted chips (hours, quota) instead of a plain sentence. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun ScheduleChips(
-    window: Window?, quota: Int?, leftSec: Int?, zone: Zone?, inside: Boolean?, onZone: () -> Unit,
-) {
+private fun ScheduleChips(window: Window?, quota: Int?, leftSec: Int?) {
     fun hm(min: Int) = "%02d:%02d".format(min / 60, min % 60)
     FlowRow(
         Modifier.padding(Space.xl, 0.dp, Space.xl, Space.md),
         horizontalArrangement = Arrangement.spacedBy(Space.xs),
         verticalArrangement = Arrangement.spacedBy(Space.xs),
     ) {
-        if (window == null && quota == null && zone == null) {
+        if (window == null && quota == null) {
             Chip("No limits yet", Color(0xFF8E8E93)); return@FlowRow
         }
         window?.let { Chip("${hm(it.startMin)}–${hm(it.endMin)}", MaterialTheme.colorScheme.primary) }
         quota?.let { q ->
             val left = leftSec?.let { " · ${(it + 59) / 60}m left" } ?: ""
             Chip("$q min/day$left", ChipWarn)
-        }
-        zone?.let { z ->
-            val where = when (inside) { true -> "inside"; false -> "outside"; null -> "locating" }
-            val verb = if (z.mode == ZoneMode.BLOCK_INSIDE) "Blocked within" else "Allowed within"
-            Chip("$verb ${z.radiusM.toInt()} m · $where", ChipGood, onClick = onZone)
         }
     }
 }
@@ -657,8 +617,6 @@ private fun ListHomeRow(list: RuleList, snap: Snapshot, onOpen: (RuleList) -> Un
     val imported = list.imported
     val count = remember(snap, list.id) { if (imported) store.importCount(list.id) else store.membersOf(list.id).size }
     val q = remember(snap, list.id) { store.quotaFor(listKey(list.id)) }
-    val zone = remember(snap, list.id) { store.zoneFor(listKey(list.id)) }
-    val inside = remember(snap, list.id) { store.insideZone(listKey(list.id)) }
     androidx.compose.foundation.layout.Row(
         Modifier.fillMaxWidth().clickable { onOpen(list) }.padding(Space.lg, 13.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -676,14 +634,9 @@ private fun ListHomeRow(list: RuleList, snap: Snapshot, onOpen: (RuleList) -> Un
                 val muted = MaterialTheme.colorScheme.onSurfaceVariant
                 if (imported) Chip("$count domains", muted)
                 else Chip("$count ${if (count == 1) "rule" else "rules"}", muted)
-                zone?.let { z ->
-                    val where = when (inside) { true -> "inside"; false -> "outside"; null -> "locating" }
-                    val verb = if (z.mode == ZoneMode.BLOCK_INSIDE) "Blocked at home" else "Allowed at home"
-                    Chip("$verb · $where", ChipGood)
-                }
                 q?.let { Chip("$it min/day", ChipWarn) }
             }
         }
-        Icon(Icons.Filled.KeyboardArrowRight, null, tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.3f))
+        Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.3f))
     }
 }

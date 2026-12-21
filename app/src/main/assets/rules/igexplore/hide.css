@@ -1,0 +1,5 @@
+/* CSP-immune, language-independent; active only while hide.js marks :root on /explore. */
+:root[data-tst-igexplore="1"] main {
+  display: none !important;
+  visibility: hidden !important;
+}

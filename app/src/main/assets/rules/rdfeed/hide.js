@@ -1,25 +1,50 @@
-// Hides Reddit's home feed on the front page and the default listing sorts (and r/popular,
-// r/all), so there's no endless scroll on arrival — but a specific subreddit or post still
-// opens. Targets new Reddit's <shreddit-feed> and the older posts-list test id.
-(function () {
-  var ID = "tst-reddit-feed";
-  var SEL = 'shreddit-feed, [data-testid="posts-list"]';
+/**
+ * @fileoverview Toggles `:root[data-tst-rdfeed="1"]` so the CSP-immune
+ * `hide.css` hides Reddit's home, `r/popular`, and `r/all` feeds while keeping
+ * individual subreddits and posts readable.
+ */
+(() => {
+  'use strict';
+
+  const ATTR = 'data-tst-rdfeed';
+
   function onTarget() {
-    var p = location.pathname;
-    return p === "/" || /^\/(best|hot|new|top|rising)\b/.test(p) ||
-      p.indexOf("/r/popular") === 0 || p.indexOf("/r/all") === 0;
+    const path = (location.pathname || '/').replace(/\/+$/, '') || '/';
+    return (
+      path === '/' ||
+      /^\/(best|hot|new|top|rising)\b/.test(path) ||
+      path === '/r/popular' ||
+      path.startsWith('/r/popular/') ||
+      path === '/r/all' ||
+      path.startsWith('/r/all/')
+    );
   }
+
   function apply() {
-    var el = document.getElementById(ID);
+    const root = document.documentElement;
+    if (!root) {
+      return;
+    }
     if (onTarget()) {
-      if (!el) {
-        el = document.createElement("style");
-        el.id = ID;
-        el.textContent = SEL + ' { display: none !important; }';
-        (document.head || document.documentElement).appendChild(el);
+      if (root.getAttribute(ATTR) !== '1') {
+        root.setAttribute(ATTR, '1');
       }
-    } else if (el) { el.remove(); }
+    } else if (root.hasAttribute(ATTR)) {
+      root.removeAttribute(ATTR);
+    }
   }
+
   apply();
-  new MutationObserver(apply).observe(document.documentElement, { childList: true, subtree: true });
+  if (document.documentElement) {
+    new MutationObserver(apply).observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: [ATTR],
+      childList: true,
+      subtree: true,
+    });
+  }
+  window.addEventListener('popstate', apply);
+  window.addEventListener('hashchange', apply);
+  document.addEventListener('DOMContentLoaded', apply);
+  setInterval(apply, 400);
 })();

@@ -3,6 +3,8 @@
 //! Holds all intent state, one-way reflection delay commitment logic, schedules, quotas,
 //! rule lists, imported blocklist parsing/matching, and declarative reconcile planning.
 
+pub const CORE_VERSION: &str = env!("CARGO_PKG_VERSION");
+
 pub mod catalog;
 pub mod imported;
 pub mod model;

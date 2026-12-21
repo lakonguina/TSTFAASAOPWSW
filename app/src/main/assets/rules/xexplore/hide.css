@@ -1,0 +1,6 @@
+/* CSP-immune, language-independent; active only while hide.js marks :root on /explore. */
+:root[data-tst-xexplore="1"] div[data-testid="primaryColumn"],
+:root[data-tst-xexplore="1"] main section {
+  display: none !important;
+  visibility: hidden !important;
+}

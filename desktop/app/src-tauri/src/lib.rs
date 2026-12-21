@@ -85,6 +85,20 @@ fn window_close(app: AppHandle) -> Result<(), String> {
 // Core state & rules commands
 // -----------------------------------------------------------------------------
 
+#[derive(serde::Serialize)]
+struct AppInfo {
+    app_version: String,
+    core_version: String,
+}
+
+#[tauri::command]
+fn get_app_info() -> AppInfo {
+    AppInfo {
+        app_version: env!("CARGO_PKG_VERSION").to_string(),
+        core_version: tst_core::CORE_VERSION.to_string(),
+    }
+}
+
 #[tauri::command]
 fn get_backend_mode(state: State<'_, AppState>) -> String {
     if state.backend.is_daemon_active() {
@@ -476,6 +490,7 @@ pub fn run() {
             window_minimize,
             window_toggle_maximize,
             window_close,
+            get_app_info,
             get_backend_mode,
             get_snapshot,
             get_element_catalog,

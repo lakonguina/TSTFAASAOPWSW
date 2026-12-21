@@ -1,21 +1,42 @@
-// Blanks the Explore grid on /explore so there's no discovery rabbit-hole; the rest of
-// Instagram (DMs, profiles, search) stays reachable. Instagram's main content lives in a
-// single <main>, so hiding it on this path removes the grid without touching the nav.
-(function () {
-  var ID = "tst-ig-explore";
-  var SEL = 'main';
-  function onTarget() { return location.pathname.indexOf("/explore") === 0; }
-  function apply() {
-    var el = document.getElementById(ID);
-    if (onTarget()) {
-      if (!el) {
-        el = document.createElement("style");
-        el.id = ID;
-        el.textContent = SEL + ' { display: none !important; }';
-        (document.head || document.documentElement).appendChild(el);
-      }
-    } else if (el) { el.remove(); }
+/**
+ * @fileoverview Toggles `:root[data-tst-igexplore="1"]` so the CSP-immune
+ * `hide.css` blanks Instagram Explore on `/explore`.
+ */
+(() => {
+  'use strict';
+
+  const ATTR = 'data-tst-igexplore';
+
+  function onTarget() {
+    const path = location.pathname || '/';
+    return path === '/explore' || path.startsWith('/explore/');
   }
+
+  function apply() {
+    const root = document.documentElement;
+    if (!root) {
+      return;
+    }
+    if (onTarget()) {
+      if (root.getAttribute(ATTR) !== '1') {
+        root.setAttribute(ATTR, '1');
+      }
+    } else if (root.hasAttribute(ATTR)) {
+      root.removeAttribute(ATTR);
+    }
+  }
+
   apply();
-  new MutationObserver(apply).observe(document.documentElement, { childList: true, subtree: true });
+  if (document.documentElement) {
+    new MutationObserver(apply).observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: [ATTR],
+      childList: true,
+      subtree: true,
+    });
+  }
+  window.addEventListener('popstate', apply);
+  window.addEventListener('hashchange', apply);
+  document.addEventListener('DOMContentLoaded', apply);
+  setInterval(apply, 400);
 })();

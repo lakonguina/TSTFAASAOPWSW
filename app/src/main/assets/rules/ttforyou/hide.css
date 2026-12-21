@@ -1,0 +1,6 @@
+/* CSP-immune, language-independent; active only while hide.js marks :root on "/" or /foryou. */
+:root[data-tst-ttforyou="1"] [data-e2e="recommend-list-item-container"],
+:root[data-tst-ttforyou="1"] div[data-e2e="feed-video"] {
+  display: none !important;
+  visibility: hidden !important;
+}

@@ -5,6 +5,7 @@
  */
 
 import type {
+  AppInfo,
   BackendMode,
   BlocklistPreset,
   ElementRule,
@@ -35,7 +36,11 @@ export type SheetState =
       readonly busy: boolean;
       readonly error: string | null;
     }
-  | {readonly kind: 'rename-list'; readonly listId: string; readonly name: string}
+  | {
+      readonly kind: 'rename-list';
+      readonly listId: string;
+      readonly name: string;
+    }
   | {readonly kind: 'add-rule'; readonly listId: string; readonly query: string}
   | {
       readonly kind: 'site-options';
@@ -61,6 +66,7 @@ export type SheetState =
 
 export interface BlockingViewContext {
   readonly snap: Snapshot;
+  readonly appInfo: AppInfo;
   readonly backendMode: BackendMode;
   readonly elementCatalog: readonly ElementRule[];
   readonly delayChoices: readonly number[];
@@ -359,12 +365,14 @@ export function renderListDetailScreen(
   if (listQuota !== undefined) {
     const remMin = Math.ceil(Math.max(0, listQuota * 60 - listUsedSec) / 60);
     scheduleChips.push(
-        `<span class="chip-pill warn">${listQuota} min/day · ${remMin}m left</span>`,
+        `<span class="chip-pill warn">` +
+            `${listQuota} min/day · ${remMin}m left</span>`,
     );
   }
   if (ownDelay !== undefined) {
     scheduleChips.push(
-        `<span class="chip-pill primary">Delay: ${formatDelay(ownDelay)}</span>`,
+        `<span class="chip-pill primary">` +
+            `Delay: ${formatDelay(ownDelay)}</span>`,
     );
   }
   if (scheduleChips.length === 0) {
@@ -388,7 +396,8 @@ export function renderListDetailScreen(
           const activeCount =
               group.facets.filter((f) => isFacetActive(f, snap)).length;
           const leading = group.service?.domain
-            ? `<img class="service-favicon" src="${faviconUrl(group.service.domain)}" alt="" />`
+            ? `<img class="service-favicon" ` +
+                `src="${faviconUrl(group.service.domain)}" alt="" />`
             : avatarHtml(group.label);
           const rowsHtml = isOpen
             ? group.facets
@@ -408,8 +417,8 @@ export function renderListDetailScreen(
               <div class="cell-body">
                 <div class="cell-title">${escapeHtml(group.label)}</div>
                 <div class="cell-subtitle">
-                  ${group.facets.length} rule${group.facets.length > 1 ? 's' : ''}
-                  · ${activeCount} on
+                  ${group.facets.length}
+                  rule${group.facets.length > 1 ? 's' : ''} · ${activeCount} on
                 </div>
               </div>
               <span class="chevron">
@@ -462,7 +471,7 @@ export function renderListDetailScreen(
 
 /** Renders the General settings screen (exact Android `SettingsScreen`). */
 export function renderGeneralScreen(ctx: BlockingViewContext): string {
-  const {snap, backendMode, delayChoices} = ctx;
+  const {snap, appInfo, backendMode, delayChoices} = ctx;
   const isDaemon = backendMode === 'daemon';
   const heroTitle = isDaemon
     ? 'Daemon systemd active'
@@ -534,9 +543,32 @@ export function renderGeneralScreen(ctx: BlockingViewContext): string {
                 </div>
               </div>
               <button type="button"
-                      class="app-switch ${snap.remote_cosmetics_enabled ? 'on' : ''}"
+                      class="app-switch ${
+                  snap.remote_cosmetics_enabled ? 'on' : ''
+              }"
                       id="toggle-remote-btn"
                       aria-label="Toggle community cosmetic rules"></button>
+            </div>
+          </div>
+
+          <div class="section-header">About</div>
+          <div class="group-card">
+            <div class="cell">
+              <div class="cell-body">
+                <div class="cell-title">Version</div>
+              </div>
+              <span style="color:var(--on-surface-variant);font-size:15px">
+                v${escapeHtml(appInfo.app_version)}
+              </span>
+            </div>
+            <div class="cell-divider full"></div>
+            <div class="cell">
+              <div class="cell-body">
+                <div class="cell-title">Core engine</div>
+              </div>
+              <span style="color:var(--primary);font-weight:600;font-size:15px">
+                Rust ${escapeHtml(appInfo.core_version)}
+              </span>
             </div>
           </div>
         </div>
@@ -593,7 +625,7 @@ function renderScheduleControls(
   `;
 }
 
-/** Renders the active frosted-glass modal sheet for blocking or browser menu. */
+/** Renders the active frosted-glass modal sheet or browser menu. */
 export function renderSheet(
     sheet: SheetState,
     ctx: BlockingViewContext,
@@ -642,7 +674,8 @@ export function renderSheet(
           )
           .join('');
       const errHtml = sheet.error
-        ? `<div style="color:var(--danger);font-size:12.5px">${escapeHtml(sheet.error)}</div>`
+        ? `<div style="color:var(--danger);font-size:12.5px">` +
+            `${escapeHtml(sheet.error)}</div>`
         : '';
       content = `
         <form id="sheet-import-list-form"
@@ -686,8 +719,12 @@ export function renderSheet(
     const serviceRows = filtered
         .map((svc, idx) => {
           const leading = svc.domain
-            ? `<img class="service-favicon" src="${faviconUrl(svc.domain)}" alt="" />`
+            ? `<img class="service-favicon" ` +
+                `src="${faviconUrl(svc.domain)}" alt="" />`
             : avatarHtml(svc.label);
+          const domainSub = svc.domain
+            ? `<div class="cell-subtitle">${escapeHtml(svc.domain)}</div>`
+            : '';
           return `
             ${idx > 0 ? '<div class="cell-divider"></div>' : ''}
             <button type="button" class="cell clickable"
@@ -695,7 +732,7 @@ export function renderSheet(
               ${leading}
               <div class="cell-body">
                 <div class="cell-title">${escapeHtml(svc.label)}</div>
-                ${svc.domain ? `<div class="cell-subtitle">${escapeHtml(svc.domain)}</div>` : ''}
+                ${domainSub}
               </div>
               <span class="chevron">${ICONS.chevronRight}</span>
             </button>
@@ -703,12 +740,14 @@ export function renderSheet(
         })
         .join('');
 
+    const emptyRow =
+        '<div class="cell"><span class="cell-subtitle">No match</span></div>';
     content = `
       <input id="sheet-service-search" class="glass-field" type="text"
              value="${escapeHtml(sheet.query)}"
              placeholder="Search services..." autocomplete="off" />
       <div class="group-card" style="margin:0;max-height:230px;overflow-y:auto">
-        ${serviceRows || '<div class="cell"><span class="cell-subtitle">No match</span></div>'}
+        ${serviceRows || emptyRow}
       </div>
       <div class="section-header" style="margin:6px 4px 0">
         Custom URL or Linux app
@@ -755,7 +794,9 @@ export function renderSheet(
                      data-add-site="${escapeHtml(domain)}">
                <span class="omnibox-icon">${ICONS.globe}</span>
                <div class="cell-body">
-                 <div class="cell-title">Block the whole site (${escapeHtml(domain)})</div>
+                 <div class="cell-title">
+                   Block the whole site (${escapeHtml(domain)})
+                 </div>
                </div>
              </button>`
           : ''
@@ -765,7 +806,8 @@ export function renderSheet(
       ${
         domain
           ? `<form id="sheet-site-url-form"
-                   style="display:flex;flex-direction:column;gap:8px;margin-top:4px">
+                   style="display:flex;flex-direction:column;gap:8px;` +
+              `margin-top:4px">
                <input id="sheet-site-url" class="glass-field" type="text"
                       value="https://${escapeHtml(domain)}/" />
                <button type="submit" class="pill-btn primary full">
@@ -805,20 +847,28 @@ export function renderSheet(
       </div>
       ${
         pendingDelayAt !== undefined
-          ? `<span class="chip-pill primary">` +
-              `Lower delay takes effect ${formatCountdown(pendingDelayAt)}</span>`
+          ? `<span class="chip-pill primary">Lower delay takes effect ` +
+              `${formatCountdown(pendingDelayAt)}</span>`
           : ''
     }
       <div class="delay-grid" style="padding:4px 0">${delayPills}</div>
       ${
         ownDelay !== undefined
-          ? '<button type="button" class="text-btn" id="clear-list-delay-btn">Use the general delay</button>'
+          ? '<button type="button" class="text-btn" ' +
+              'id="clear-list-delay-btn">Use the general delay</button>'
           : ''
     }
     `;
   } else if (sheet.kind === 'browser-menu') {
     title = 'Browser menu';
     const hasUrl = Boolean(browserMenuInfo.activeUrl);
+    const bmBarLabel = browserMenuInfo.showBookmarksBar
+      ? 'Hide bookmarks bar'
+      : 'Show bookmarks bar';
+    const compactLabel = browserMenuInfo.compactMode
+      ? 'Show toolbar'
+      : 'Focus mode (hide toolbar)';
+    const blockHost = escapeHtml(hostOf(browserMenuInfo.activeUrl));
     content = `
       <div class="group-card" style="margin:0">
         <div class="menu-zoom-row">
@@ -827,7 +877,8 @@ export function renderSheet(
             <button type="button" class="icon-btn" data-menu-action="zoom-out">
               ${ICONS.zoomOut}
             </button>
-            <button type="button" class="zoom-badge" data-menu-action="zoom-reset">
+            <button type="button" class="zoom-badge"
+                    data-menu-action="zoom-reset">
               ${browserMenuInfo.zoomPercent}%
             </button>
             <button type="button" class="icon-btn" data-menu-action="zoom-in">
@@ -842,9 +893,12 @@ export function renderSheet(
           <span class="cell-subtitle">Ctrl+T</span>
         </button>
         <div class="cell-divider full"></div>
-        <button type="button" class="cell clickable" data-menu-action="bookmarks">
+        <button type="button" class="cell clickable"
+                data-menu-action="bookmarks">
           <span class="omnibox-icon">${ICONS.bookmarks}</span>
-          <span class="cell-body"><span class="cell-title">Bookmarks</span></span>
+          <span class="cell-body">
+            <span class="cell-title">Bookmarks</span>
+          </span>
         </button>
         <div class="cell-divider full"></div>
         <button type="button" class="cell clickable" data-menu-action="history">
@@ -853,36 +907,38 @@ export function renderSheet(
           <span class="cell-subtitle">Ctrl+H</span>
         </button>
         <div class="cell-divider full"></div>
-        <button type="button" class="cell clickable" data-menu-action="toggle-bookmarks-bar">
+        <button type="button" class="cell clickable"
+                data-menu-action="toggle-bookmarks-bar">
           <span class="omnibox-icon">${ICONS.star}</span>
           <span class="cell-body">
-            <span class="cell-title">
-              ${browserMenuInfo.showBookmarksBar ? 'Hide bookmarks bar' : 'Show bookmarks bar'}
-            </span>
+            <span class="cell-title">${bmBarLabel}</span>
           </span>
           <span class="cell-subtitle">Ctrl+Shift+B</span>
         </button>
         <div class="cell-divider full"></div>
-        <button type="button" class="cell clickable" data-menu-action="toggle-compact">
+        <button type="button" class="cell clickable"
+                data-menu-action="toggle-compact">
           <span class="omnibox-icon">${ICONS.panelTop}</span>
           <span class="cell-body">
-            <span class="cell-title">
-              ${browserMenuInfo.compactMode ? 'Show toolbar' : 'Focus mode (hide toolbar)'}
-            </span>
+            <span class="cell-title">${compactLabel}</span>
           </span>
         </button>
         <div class="cell-divider full"></div>
         <button type="button" class="cell clickable" data-menu-action="find"
                 ${hasUrl ? '' : 'disabled style="opacity:0.45"'}>
           <span class="omnibox-icon">${ICONS.search}</span>
-          <span class="cell-body"><span class="cell-title">Find in page</span></span>
+          <span class="cell-body">
+            <span class="cell-title">Find in page</span>
+          </span>
           <span class="cell-subtitle">Ctrl+F</span>
         </button>
         <div class="cell-divider full"></div>
         <button type="button" class="cell clickable" data-menu-action="copy-url"
                 ${hasUrl ? '' : 'disabled style="opacity:0.45"'}>
           <span class="omnibox-icon">${ICONS.copy}</span>
-          <span class="cell-body"><span class="cell-title">Copy address</span></span>
+          <span class="cell-body">
+            <span class="cell-title">Copy address</span>
+          </span>
         </button>
         ${
         hasUrl
@@ -890,9 +946,11 @@ export function renderSheet(
              <button type="button" class="cell clickable"
                      style="color:var(--danger)"
                      data-menu-action="block-current">
-               <span class="omnibox-icon" style="color:var(--danger)">${ICONS.shieldBan}</span>
+               <span class="omnibox-icon" style="color:var(--danger)">
+                 ${ICONS.shieldBan}
+               </span>
                <span class="cell-body">
-                 <span class="cell-title">Block ${escapeHtml(hostOf(browserMenuInfo.activeUrl))}</span>
+                 <span class="cell-title">Block ${blockHost}</span>
                </span>
              </button>`
           : ''

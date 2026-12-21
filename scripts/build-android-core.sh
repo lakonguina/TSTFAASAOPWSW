@@ -9,32 +9,46 @@
 
 set -euo pipefail
 
-readonly ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-readonly JNI_LIBS_DIR="${ROOT_DIR}/app/src/main/jniLibs"
-readonly KOTLIN_OUT_DIR="${ROOT_DIR}/app/src/main/java"
+err() {
+  echo "[$(date +'%Y-%m-%dT%H:%M:%S%z')]: $*" >&2
+}
 
-cd "${ROOT_DIR}"
+main() {
+  local script_dir
+  script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+  local root_dir
+  root_dir="$(cd "${script_dir}/.." && pwd)"
+  readonly root_dir
 
-if ! command -v cargo-ndk >/dev/null 2>&1; then
-  echo "Missing cargo-ndk. Install once with: cargo install cargo-ndk" >&2
-  exit 1
-fi
+  local jni_libs_dir="${root_dir}/app/src/main/jniLibs"
+  local kotlin_out_dir="${root_dir}/app/src/main/java"
+  readonly jni_libs_dir kotlin_out_dir
 
-echo "==> Building host library for UniFFI metadata..."
-cargo build -p tst_core_ffi
+  cd "${root_dir}"
 
-echo "==> Generating Kotlin bindings in ${KOTLIN_OUT_DIR}/com/tstfaasaopwsw/core..."
-cargo run -p tst_core_ffi --bin uniffi-bindgen -- generate \
-  --library "${ROOT_DIR}/target/debug/libtst_core_ffi.so" \
-  --language kotlin \
-  --config "${ROOT_DIR}/core-ffi/uniffi.toml" \
-  --out-dir "${KOTLIN_OUT_DIR}"
+  if ! command -v cargo-ndk >/dev/null 2>&1; then
+    err "Missing cargo-ndk. Install once with: cargo install cargo-ndk"
+    exit 1
+  fi
 
-echo "==> Cross-compiling Android .so libraries (arm64-v8a, x86_64)..."
-cargo ndk \
-  -t arm64-v8a \
-  -t x86_64 \
-  -o "${JNI_LIBS_DIR}" \
-  build -p tst_core_ffi --release
+  echo "==> Building host library for UniFFI metadata..."
+  cargo build -p tst_core_ffi
 
-echo "Done. Native libraries written to ${JNI_LIBS_DIR}."
+  echo "==> Generating Kotlin bindings in ${kotlin_out_dir}/com/tstfaasaopwsw/core..."
+  cargo run -p tst_core_ffi --bin uniffi-bindgen -- generate \
+    --library "${root_dir}/target/debug/libtst_core_ffi.so" \
+    --language kotlin \
+    --config "${root_dir}/core-ffi/uniffi.toml" \
+    --out-dir "${kotlin_out_dir}"
+
+  echo "==> Cross-compiling Android .so libraries (arm64-v8a, x86_64)..."
+  cargo ndk \
+    -t arm64-v8a \
+    -t x86_64 \
+    -o "${jni_libs_dir}" \
+    build -p tst_core_ffi --release
+
+  echo "Done. Native libraries written to ${jni_libs_dir}."
+}
+
+main "$@"

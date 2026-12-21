@@ -4,8 +4,25 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.drawable.Drawable
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.produceState
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Dp
 import androidx.core.graphics.drawable.toBitmap
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -35,16 +52,30 @@ internal data class ServiceInfo(
         get() = (editable && !installed) || (!editable && packages.isEmpty() && domain != null)
 }
 
-/**
- * Removes a hand-added service entirely: its definition (if any) plus every web pattern filed
- * under its host (the whole-site block and user rules). Honours the reflection delay, so with
- * a delay set the removal is deferred like any other loosening.
- */
-internal fun Store.purgeService(service: ServiceInfo) {
-    if (service.editable) removeService(service.key)
-    val host = service.domain ?: return
-    (blockedWeb + userRules()).filter { UrlRules.host(it) == host }.distinct().forEach { pattern ->
-        if (pattern in userRules()) deleteUserRule(pattern) else unblockWeb(pattern)
+/** The site's own favicon when available, else the installed app icon, else a lettered circle. */
+@Composable
+internal fun ServiceIcon(service: ServiceInfo, size: Dp) {
+    val context = LocalContext.current
+    val favicon by produceState<ImageBitmap?>(null, service.domain) {
+        value = service.domain?.let { Favicons.of(context, it) }
+    }
+    val icon = favicon ?: service.icon
+    if (icon != null) {
+        Box(Modifier.size(size).clip(RoundedCornerShape(size / 4)).background(Color.White)) {
+            Image(icon, null, Modifier.size(size))
+        }
+    } else {
+        Box(
+            Modifier.size(size).clip(RoundedCornerShape(size / 4))
+                .background(MaterialTheme.colorScheme.secondaryContainer),
+            Alignment.Center,
+        ) {
+            Text(
+                service.label.take(1).uppercase(),
+                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                textAlign = TextAlign.Center,
+            )
+        }
     }
 }
 

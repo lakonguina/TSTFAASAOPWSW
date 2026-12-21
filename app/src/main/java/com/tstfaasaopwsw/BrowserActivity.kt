@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.Surface
 import androidx.compose.ui.Modifier
 import org.mozilla.geckoview.GeckoRuntime
+import org.mozilla.geckoview.GeckoRuntimeSettings
 
 /**
  * Embedded browser (GeckoView), enforced as the default browser. A filter consults
@@ -23,6 +24,7 @@ class BrowserActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge() // web content runs full-bleed under the status/nav bars
         Updater.checkInBackground(this) // auto-update from GitHub (throttled)
+        ImportedLists.seedBuiltins(this) // ship-with Nitter blocklist, imported once
         ElementHider.install(runtime(this), Store.get(this))
         val start = intent?.dataString?.takeIf { it.isNotBlank() }
         setContent {
@@ -51,7 +53,12 @@ class BrowserActivity : ComponentActivity() {
         @Volatile private var runtime: GeckoRuntime? = null
         fun runtime(ctx: Context): GeckoRuntime =
             runtime ?: synchronized(this) {
-                runtime ?: GeckoRuntime.create(ctx.applicationContext).also { runtime = it }
+                runtime ?: GeckoRuntime.create(
+                    ctx.applicationContext,
+                    GeckoRuntimeSettings.Builder()
+                        .consoleOutput(BuildConfig.DEBUG)
+                        .build(),
+                ).also { runtime = it }
             }
 
         /** Address bar: URL as-is, otherwise completed, otherwise a search. */

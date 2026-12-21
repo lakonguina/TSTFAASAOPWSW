@@ -3,29 +3,15 @@
 Short notes on what's not done yet and the logical next moves.
 
 ## Done in this pass
-- **Per-list home geofence (coarse first cut)** — a zone (centre + radius + mode) is a third
-  list-level condition beside the list's window and shared quota, keyed the same way
-  (`list:<id>`) and folded through `listBlocksFacet`, so it governs exactly that list's members.
-  `BLOCK_INSIDE` blocks the list at home and opens it once you leave (the "get out of bed"
-  mode); `ALLOW_INSIDE` does the reverse. Set it from the list's schedule sheet (`ZoneControl`),
-  "Set here" dropping the zone on the current last-known fix. The OS proximity alert
-  (`LocationManager.addProximityAlert`, AOSP — no Google Play Services, so it works on a
-  reset/account-less Device Owner phone) watches each radius and wakes `GeofenceReceiver` on a
-  crossing; nothing polls between crossings, so the battery cost is the system's.
-  `PolicyManager.reconcile` re-arms every tick/boot (proximity alerts don't survive reboot),
-  seeds each zone's in/out state from the last-known fix, self-grants location via Device Owner,
-  and sets `DISALLOW_CONFIG_LOCATION` while any zone exists so the block can't be escaped by
-  toggling location off. The fold is **fail-closed**: an unresolved in/out state counts as
-  blocking, so a zone never loosens without proof the phone moved. (`Geo.kt`,
-  `GeofenceManager.kt`, `RuleLists.listBlocksFacet`, `ListsScreen` schedule sheet, `GeoTest`.)
-- **Full-screen map zone picker** — `ZoneMapEditor` (osmdroid / OpenStreetMap, pure-Java, no
-  Google Play Services) replaces the old lat/lon text fields: pan the map to place the centre
-  under a fixed crosshair, a radius slider sizes a live circle overlay, a mode switch and
-  Save/Clear write the zone. Centre is picked on the map, so **no GPS fix is needed** to set a
-  zone; "Locate me" recentres on the last fix when available. Tiles load over the app's own
-  (VPN-excluded) network with a package-name User-Agent (OSM tile policy), cached in the app's
-  files dir. (`ZoneMapEditor.kt`, osmdroid dep, `ACCESS_NETWORK_STATE`.)
-
+- **Per-list reflection delay** — a list can carry its own delay (`listDelay`); its rules then
+  loosen on that delay instead of the general one, and with no override a list inherits
+  `Store.delayMinutes`. `governingListId` maps each facet (`app:`/`web:`/`elem:`) or `list:<id>`
+  key to its list, so every loosen (`unblock`, `unblockWeb`, `disableElement`, `requestWindow`,
+  `requestQuota`, `removeImportedList`) defers on `effectiveDelayFor`. Changing the override is
+  itself governed by the **general** delay: a higher list delay applies now, a lower one defers
+  (pending kind `LD`), the higher delay holding until it matures. Set it from the list's
+  schedule sheet. (`StoreOps.requestListDelay`, `ListsScreen.ListDelayControl`, `Store.applyDue`,
+  `ListDelayTest`.)
 - **Deferred imported-list removal** — removing an imported blocklist now goes through the
   reflection delay (pending kind `LR`); the list keeps blocking until it matures. No delay =
   immediate, like every other loosening. (`RuleLists.removeImportedList`, `Store.applyDue`.)
@@ -50,20 +36,6 @@ Short notes on what's not done yet and the logical next moves.
   its bundle.
 
 ## Known gaps
-- **Geofence is coarse** — network-positioning radius is ~50–150 m, so a zone can't tell a room
-  from a room. Fine for "home vs away"; not for finer control. One zone per list (no multi-zone
-  per list yet).
-- **Zone deletion now defers** — deleting a zone loosens, so it goes through the reflection
-  delay (pending kind `ZR`): the zone keeps enforcing with a countdown until it matures, and
-  cancelling the deletion is immediate (`requestRemoveZone`, `cancelZoneRemoval`, `applyDue`).
-  Residual: *moving/resizing* a zone (Save) is still immediate — a move that shrinks the blocked
-  area or shifts it off home is a partial loosening that does not yet defer.
-- **Mock-location is now rejected for loosening** — `GeofenceManager.refreshInside` distrusts a
-  fake-GPS fix (`Location.isMock` / `isFromMockProvider`) and leaves the state unchanged, and the
-  receiver recomputes from a trusted fix instead of the event's forgeable boolean, so a spoofed
-  "outside" can't open a `BLOCK_INSIDE` zone (fail-closed keeps it shut). Residual: a mock app
-  that feeds the *system* location can still move the proximity trigger, but its fixes carry the
-  mock flag and are distrusted here. A selected-mock-app lockout has no Device Owner primitive.
 - **New cosmetic selectors need on-device tuning** — the CSS/JS use stable hooks (custom
   elements, `data-testid`, `role`, real `<article>` tags) but were written without a device.
   Instagram/TikTok especially are heavily obfuscated; verify each toggle on the phone and adjust

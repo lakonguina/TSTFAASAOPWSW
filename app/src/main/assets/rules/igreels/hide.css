@@ -1,0 +1,5 @@
+/* CSP-immune, language-independent; active only while hide.js marks :root on /reels. */
+:root[data-tst-igreels="1"] main {
+  display: none !important;
+  visibility: hidden !important;
+}

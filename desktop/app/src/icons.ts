@@ -1,5 +1,5 @@
 /**
- * @fileoverview Minimal inline SVG icons matching Material Symbols / SF Symbols.
+ * @fileoverview Minimal inline SVG icons matching Material / SF Symbols.
  */
 
 const SVG_BASE =

@@ -1,62 +1,124 @@
-// Remote cosmetic rules: fetch a curated cosmetics.json from GitHub and hide the matching
-// elements, so new site rules ship without an app release. All-urls, document_start. No
-// app<->extension messaging (GeckoView Android does not support it): this content script does
-// everything itself. The extension's host permission for raw.githubusercontent.com lets the
-// content script fetch cross-origin.
-//
-// cosmetics.json shape:
-//   { "version": 1, "rules": [
-//       { "host": "x.com", "path": "/explore", "selectors": ["main"] },
-//       { "host": "youtube.com", "css": "ytd-rich-shelf-renderer[is-shorts]{display:none!important}" }
-//   ]}
-// host matches the page host or any subdomain; path (optional) is a prefix; a rule provides
-// either `selectors` (joined into a display:none rule) or raw `css`.
-(function () {
-  "use strict";
-  var SRC = "https://raw.githubusercontent.com/lakonguina/TSTFAASAOPWSW/main/cosmetics.json";
-  var CACHE_KEY = "__forcelist_cosmetics_v1";
+/**
+ * @fileoverview Fetches curated remote cosmetic rules from `cosmetics.json` and
+ * applies them via CSP-immune `adoptedStyleSheets` (with a `<style>` fallback),
+ * re-evaluating on SPA route transitions.
+ */
+(() => {
+  'use strict';
+
+  const SRC =
+      'https://raw.githubusercontent.com/lakonguina/TSTFAASAOPWSW/main/cosmetics.json';
+  const CACHE_KEY = '__forcelist_cosmetics_v1';
+
+  let activeRules = null;
+  let lastPath = null;
+  let adoptedSheet = null;
 
   function hostMatches(pageHost, ruleHost) {
-    return pageHost === ruleHost || pageHost.endsWith("." + ruleHost);
+    return pageHost === ruleHost || pageHost.endsWith('.' + ruleHost);
   }
 
   function cssFor(rules) {
-    var host = location.hostname.replace(/^www\./, "");
-    var path = location.pathname || "/";
-    var out = [];
-    for (var i = 0; i < rules.length; i++) {
-      var r = rules[i];
-      if (!r || !r.host || !hostMatches(host, r.host)) continue;
-      if (r.path && path.indexOf(r.path) !== 0) continue;
-      if (r.css) out.push(r.css);
-      else if (r.selectors && r.selectors.length) out.push(r.selectors.join(",") + "{display:none!important}");
+    const host = location.hostname.replace(/^www\./, '');
+    const path = location.pathname || '/';
+    const out = [];
+    for (const rule of rules) {
+      if (!rule || !rule.host || !hostMatches(host, rule.host)) {
+        continue;
+      }
+      if (rule.path && !path.startsWith(rule.path)) {
+        continue;
+      }
+      if (rule.css) {
+        out.push(rule.css);
+      } else if (rule.selectors && rule.selectors.length > 0) {
+        out.push(`${rule.selectors.join(',')}{display:none!important}`);
+      }
     }
-    return out.join("\n");
+    return out.join('\n');
   }
 
-  function apply(text) {
-    var rules;
-    try { rules = (JSON.parse(text) || {}).rules || []; } catch (e) { return; }
-    var css = cssFor(rules);
-    if (!css) return;
-    var style = document.createElement("style");
-    style.setAttribute("data-forcelist", "remote");
-    style.textContent = css;
-    (document.head || document.documentElement).appendChild(style);
+  function applyCss(css) {
+    try {
+      if (
+        typeof CSSStyleSheet !== 'undefined' &&
+        'adoptedStyleSheets' in document
+      ) {
+        if (!adoptedSheet) {
+          adoptedSheet = new CSSStyleSheet();
+          document.adoptedStyleSheets =
+              document.adoptedStyleSheets.concat([adoptedSheet]);
+        }
+        adoptedSheet.replaceSync(css);
+        return;
+      }
+    } catch {
+      // Fall back to a <style> tag when constructable stylesheets are blocked.
+    }
+
+    let existing = document.querySelector('style[data-forcelist="remote"]');
+    if (!css) {
+      if (existing) {
+        existing.remove();
+      }
+      return;
+    }
+    if (!existing) {
+      existing = document.createElement('style');
+      existing.setAttribute('data-forcelist', 'remote');
+      (document.head || document.documentElement).appendChild(existing);
+    }
+    existing.textContent = css;
   }
 
-  // Reuse the per-tab cached copy across SPA navigations; otherwise fetch (HTTP cache still
-  // applies across tabs, keeping this cheap).
-  var cached = null;
-  try { cached = sessionStorage.getItem(CACHE_KEY); } catch (e) {}
-  if (cached) { apply(cached); return; }
+  function syncPath() {
+    if (!activeRules) {
+      return;
+    }
+    const path = location.pathname || '/';
+    if (path === lastPath) {
+      return;
+    }
+    lastPath = path;
+    applyCss(cssFor(activeRules));
+  }
 
-  fetch(SRC, { cache: "force-cache" })
-    .then(function (res) { return res.ok ? res.text() : null; })
-    .then(function (text) {
-      if (!text) return;
-      try { sessionStorage.setItem(CACHE_KEY, text); } catch (e) {}
-      apply(text);
-    })
-    .catch(function () {});
+  function loadText(text) {
+    try {
+      activeRules = (JSON.parse(text) || {}).rules || [];
+    } catch {
+      return;
+    }
+    lastPath = null;
+    syncPath();
+    window.addEventListener('popstate', syncPath);
+    window.addEventListener('hashchange', syncPath);
+    setInterval(syncPath, 500);
+  }
+
+  let cached = null;
+  try {
+    cached = sessionStorage.getItem(CACHE_KEY);
+  } catch {
+    cached = null;
+  }
+  if (cached) {
+    loadText(cached);
+    return;
+  }
+
+  fetch(SRC, {cache: 'force-cache'})
+      .then((res) => (res.ok ? res.text() : null))
+      .then((text) => {
+        if (!text) {
+          return;
+        }
+        try {
+          sessionStorage.setItem(CACHE_KEY, text);
+        } catch {
+          // Ignore storage quota errors in private/restricted tabs.
+        }
+        loadText(text);
+      })
+      .catch(() => {});
 })();

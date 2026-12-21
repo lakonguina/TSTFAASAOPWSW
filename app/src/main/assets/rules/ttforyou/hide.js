@@ -1,23 +1,42 @@
-// Hides TikTok's "For You" video feed on the web home ("/") and /foryou, so the endless
-// recommendation stream doesn't auto-play on arrival; search and specific videos still work.
-(function () {
-  var ID = "tst-tt-foryou";
-  var SEL = '[data-e2e="recommend-list-item-container"], div[data-e2e="feed-video"]';
+/**
+ * @fileoverview Toggles `:root[data-tst-ttforyou="1"]` so the CSP-immune
+ * `hide.css` hides TikTok's For You feed on `/` and `/foryou`.
+ */
+(() => {
+  'use strict';
+
+  const ATTR = 'data-tst-ttforyou';
+
   function onTarget() {
-    var p = location.pathname;
-    return p === "/" || p.indexOf("/foryou") === 0;
+    const path = (location.pathname || '/').replace(/\/+$/, '') || '/';
+    return path === '/' || path === '/foryou' || path.startsWith('/foryou/');
   }
+
   function apply() {
-    var el = document.getElementById(ID);
+    const root = document.documentElement;
+    if (!root) {
+      return;
+    }
     if (onTarget()) {
-      if (!el) {
-        el = document.createElement("style");
-        el.id = ID;
-        el.textContent = SEL + ' { display: none !important; }';
-        (document.head || document.documentElement).appendChild(el);
+      if (root.getAttribute(ATTR) !== '1') {
+        root.setAttribute(ATTR, '1');
       }
-    } else if (el) { el.remove(); }
+    } else if (root.hasAttribute(ATTR)) {
+      root.removeAttribute(ATTR);
+    }
   }
+
   apply();
-  new MutationObserver(apply).observe(document.documentElement, { childList: true, subtree: true });
+  if (document.documentElement) {
+    new MutationObserver(apply).observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: [ATTR],
+      childList: true,
+      subtree: true,
+    });
+  }
+  window.addEventListener('popstate', apply);
+  window.addEventListener('hashchange', apply);
+  document.addEventListener('DOMContentLoaded', apply);
+  setInterval(apply, 400);
 })();

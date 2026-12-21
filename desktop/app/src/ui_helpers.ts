@@ -21,7 +21,7 @@ export function escapeHtml(text: string): string {
       .replace(/"/g, '&quot;');
 }
 
-/** Formats a reflection delay in minutes matching Android `Config.formatDelay`. */
+/** Formats a reflection delay in minutes (matching Android `Config`). */
 export function formatDelay(min: number): string {
   if (min <= 0) {
     return 'none';

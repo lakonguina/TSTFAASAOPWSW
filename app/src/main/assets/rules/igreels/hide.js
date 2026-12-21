@@ -1,20 +1,42 @@
-// Blanks the Reels player on /reels so the short-video feed is unreachable, while the rest of
-// Instagram stays usable. Reels render inside the single <main>, hidden only on this path.
-(function () {
-  var ID = "tst-ig-reels";
-  var SEL = 'main';
-  function onTarget() { return location.pathname.indexOf("/reels") === 0; }
-  function apply() {
-    var el = document.getElementById(ID);
-    if (onTarget()) {
-      if (!el) {
-        el = document.createElement("style");
-        el.id = ID;
-        el.textContent = SEL + ' { display: none !important; }';
-        (document.head || document.documentElement).appendChild(el);
-      }
-    } else if (el) { el.remove(); }
+/**
+ * @fileoverview Toggles `:root[data-tst-igreels="1"]` so the CSP-immune
+ * `hide.css` blanks Instagram Reels on `/reels`.
+ */
+(() => {
+  'use strict';
+
+  const ATTR = 'data-tst-igreels';
+
+  function onTarget() {
+    const path = location.pathname || '/';
+    return path === '/reels' || path.startsWith('/reels/');
   }
+
+  function apply() {
+    const root = document.documentElement;
+    if (!root) {
+      return;
+    }
+    if (onTarget()) {
+      if (root.getAttribute(ATTR) !== '1') {
+        root.setAttribute(ATTR, '1');
+      }
+    } else if (root.hasAttribute(ATTR)) {
+      root.removeAttribute(ATTR);
+    }
+  }
+
   apply();
-  new MutationObserver(apply).observe(document.documentElement, { childList: true, subtree: true });
+  if (document.documentElement) {
+    new MutationObserver(apply).observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: [ATTR],
+      childList: true,
+      subtree: true,
+    });
+  }
+  window.addEventListener('popstate', apply);
+  window.addEventListener('hashchange', apply);
+  document.addEventListener('DOMContentLoaded', apply);
+  setInterval(apply, 400);
 })();

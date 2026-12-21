@@ -96,7 +96,7 @@ fun Cell(
     }
 }
 
-/** A small tinted pill for a bit of state (count, schedule, zone). */
+/** A small tinted pill for a bit of state (count, schedule, limit). */
 @Composable
 fun Chip(text: String, tint: Color, onClick: (() -> Unit)? = null) {
     val base = Modifier.background(tint.copy(alpha = 0.15f), RoundedCornerShape(50))

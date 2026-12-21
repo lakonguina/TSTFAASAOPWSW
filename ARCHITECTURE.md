@@ -25,22 +25,23 @@ the app pre-blocked against future install. Logos are the site's favicon.
 - **Lists** — rule lists (playlists) and imported blocklists. Inside a list, rules are grouped
   by product (app + its site + its feeds) under one header; tap to expand the detail. `+` adds
   an app, site, feed or URL, filed under the list. Each list carries its own schedule: an
-  **allowed-hours** window, a shared **minutes quota**, and a **home zone** (see below).
+  **allowed-hours** window and a shared **minutes quota**, plus an optional **per-list delay**.
 - **General** — Device Owner status + the reflection delay.
 
 Each rule has a block switch, an optional daily **allowed-hours** window (enforced), and a
-daily **minutes quota**. A list-level schedule applies the same three conditions to every
+daily **minutes quota**. A list-level schedule applies the same two conditions to every
 member at once. Built-in rules are fixed; user rules are editable and deletable.
 
-## Home zone (geofence)
+## Per-list reflection delay
 
-A list can carry a **home zone** (centre + radius + mode), keyed like its window/quota
-(`list:<id>`) and folded through `listBlocksFacet` — a third spatial condition. `BLOCK_INSIDE`
-blocks the list at home and opens it once you leave; `ALLOW_INSIDE` is the reverse. The OS
-proximity alert (AOSP `addProximityAlert`, no Google Play Services) drives enter/exit; the fold
-is **fail-closed** (an unresolved or mock-provider fix counts as blocking). Deleting a zone
-loosens, so it defers through the reflection delay. Set it on a full-screen OpenStreetMap
-picker (`ZoneMapEditor`, osmdroid).
+A list can carry its own **reflection delay** (`listDelay`), and its rules then loosen on that
+delay instead of the general one; with no override a list inherits `Store.delayMinutes`.
+`governingListId` maps each facet (`app:`/`web:`/`elem:`) or `list:<id>` key to its list, so
+every loosen (`unblock`, `unblockWeb`, `disableElement`, `requestWindow`, `requestQuota`,
+`removeImportedList`) defers on `effectiveDelayFor`. Changing the override is itself a
+tighten/loosen governed by the **general** delay: a higher list delay applies now, a lower one
+defers (pending kind `LD`), the higher delay holding until it matures (`requestListDelay`). Set
+it from the list's schedule sheet (`ListDelayControl`).
 
 ## Three enforcement surfaces, one brain
 

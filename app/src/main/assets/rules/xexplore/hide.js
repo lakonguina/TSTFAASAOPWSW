@@ -1,21 +1,42 @@
-// Hides the Explore page's content column only on /explore (search, trends, "for you"),
-// leaving the rest of X readable. Path-scoped and language-independent; a <style> is
-// added/removed as the SPA changes the path (watched via MutationObserver).
-(function () {
-  var ID = "tst-x-explore";
-  var SEL = 'div[data-testid="primaryColumn"]';
-  function onTarget() { return location.pathname.indexOf("/explore") === 0; }
-  function apply() {
-    var el = document.getElementById(ID);
-    if (onTarget()) {
-      if (!el) {
-        el = document.createElement("style");
-        el.id = ID;
-        el.textContent = SEL + ' { display: none !important; }';
-        (document.head || document.documentElement).appendChild(el);
-      }
-    } else if (el) { el.remove(); }
+/**
+ * @fileoverview Toggles `:root[data-tst-xexplore="1"]` so the CSP-immune
+ * `hide.css` hides the X/Twitter Explore column only on `/explore`.
+ */
+(() => {
+  'use strict';
+
+  const ATTR = 'data-tst-xexplore';
+
+  function onTarget() {
+    const path = location.pathname || '/';
+    return path === '/explore' || path.startsWith('/explore/');
   }
+
+  function apply() {
+    const root = document.documentElement;
+    if (!root) {
+      return;
+    }
+    if (onTarget()) {
+      if (root.getAttribute(ATTR) !== '1') {
+        root.setAttribute(ATTR, '1');
+      }
+    } else if (root.hasAttribute(ATTR)) {
+      root.removeAttribute(ATTR);
+    }
+  }
+
   apply();
-  new MutationObserver(apply).observe(document.documentElement, { childList: true, subtree: true });
+  if (document.documentElement) {
+    new MutationObserver(apply).observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: [ATTR],
+      childList: true,
+      subtree: true,
+    });
+  }
+  window.addEventListener('popstate', apply);
+  window.addEventListener('hashchange', apply);
+  document.addEventListener('DOMContentLoaded', apply);
+  setInterval(apply, 400);
 })();

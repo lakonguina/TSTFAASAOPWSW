@@ -37,7 +37,7 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.view.WindowCompat
 import androidx.lifecycle.Lifecycle
@@ -162,15 +162,64 @@ internal fun Browser(
         snapshotFlow { tab.progress }.collectLatest { p -> if (p == 100) { delay(150); sampleTop() } }
     }
 
-    // Quota metering: while the app is in front and a page is shown, count one second against
-    // that page's web/feed quota, then block the page (or hide its feed, via a reload) the
-    // instant a per-rule daily limit is reached. App quotas are metered by the system instead.
+    // Reload open tabs whose site has an enabled cosmetic rule once cold-start extension install finishes.
+    LaunchedEffect(ElementHider.readyRevision) {
+        if (ElementHider.readyRevision <= 0L) return@LaunchedEffect
+        val activeSites = store.effectiveEnabledElements().map { it.substringBefore("|") }.toSet()
+        if (activeSites.isEmpty()) return@LaunchedEffect
+        for (t in tabs) {
+            if (t.blocked != null) continue
+            val h = UrlRules.host(t.url)
+            val hit = activeSites.any { site ->
+                UrlRules.matchesDomain(h, site) ||
+                    (site == "x.com" && UrlRules.matchesDomain(h, "twitter.com"))
+            }
+            if (hit) t.session.reload()
+        }
+    }
+
+    // Quota metering + live rule sync on resume: whenever the user returns from Settings/Lists,
+    // immediately enforce newly blocked URLs and reload open tabs whose cosmetic rules changed
+    // so hiding a feed takes effect right away without a manual refresh.
     var resumed by remember { mutableStateOf(true) }
+    var lastEnabledElements by remember { mutableStateOf(store.effectiveEnabledElements()) }
+    var lastRemoteCosmetics by remember { mutableStateOf(store.remoteCosmeticsEnabled) }
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
         val obs = LifecycleEventObserver { _, e ->
             when (e) {
-                Lifecycle.Event.ON_RESUME -> resumed = true
+                Lifecycle.Event.ON_RESUME -> {
+                    resumed = true
+                    val nowEnabled = store.effectiveEnabledElements()
+                    val nowRemote = store.remoteCosmeticsEnabled
+                    val nowBlockedWeb = store.effectiveBlockedWeb()
+                    val changedSites = ((nowEnabled - lastEnabledElements) + (lastEnabledElements - nowEnabled))
+                        .map { it.substringBefore("|") }
+                        .toSet()
+                    val remoteChanged = nowRemote != lastRemoteCosmetics
+                    lastEnabledElements = nowEnabled
+                    lastRemoteCosmetics = nowRemote
+
+                    for (t in tabs) {
+                        val hit = nowBlockedWeb.any { UrlRules.matchesUrl(t.url, it) } ||
+                            store.isUrlImportBlocked(t.url)
+                        if (hit) t.blocked = t.url
+                    }
+
+                    if (changedSites.isNotEmpty() || remoteChanged) {
+                        ElementHider.sync(store) {
+                            for (t in tabs) {
+                                if (t.blocked != null) continue
+                                val h = UrlRules.host(t.url)
+                                val hitSite = remoteChanged || changedSites.any { site ->
+                                    UrlRules.matchesDomain(h, site) ||
+                                        (site == "x.com" && UrlRules.matchesDomain(h, "twitter.com"))
+                                }
+                                if (hitSite) t.session.reload()
+                            }
+                        }
+                    }
+                }
                 Lifecycle.Event.ON_PAUSE -> resumed = false
                 else -> {}
             }
@@ -260,7 +309,7 @@ internal fun Browser(
             )
             if (tab.progress in 1..99) {
                 LinearProgressIndicator(
-                    progress = tab.progress / 100f,
+                    progress = { tab.progress / 100f },
                     modifier = Modifier.align(Alignment.TopCenter).padding(top = statusBarH).fillMaxWidth(),
                 )
             }

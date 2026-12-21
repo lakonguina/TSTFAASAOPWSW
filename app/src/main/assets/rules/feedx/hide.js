@@ -1,25 +1,43 @@
-// Hides the X home timeline, language-independent: targets data-testid (not localized
-// aria-label text) and only on the /home path, so threads and profiles stay readable.
-// A <style> is added/removed as the SPA changes the path (watched via MutationObserver).
-(function () {
-  var ID = "tst-hide-feed";
-  function onHome() {
-    var p = location.pathname;
-    return p === "/home" || p === "/";
+/**
+ * @fileoverview Toggles `:root[data-tst-home="1"]` so the CSP-immune `hide.css`
+ * hides the X/Twitter home feed only on `/home` or `/`, leaving profiles,
+ * threads, search, and DMs readable in any language.
+ */
+(() => {
+  'use strict';
+
+  const ATTR = 'data-tst-home';
+
+  function onTarget() {
+    const path = (location.pathname || '/').replace(/\/+$/, '') || '/';
+    return path === '/home' || path === '/';
   }
+
   function apply() {
-    var el = document.getElementById(ID);
-    if (onHome()) {
-      if (!el) {
-        el = document.createElement("style");
-        el.id = ID;
-        el.textContent = 'div[data-testid="primaryColumn"] section { display: none !important; }';
-        (document.head || document.documentElement).appendChild(el);
+    const root = document.documentElement;
+    if (!root) {
+      return;
+    }
+    if (onTarget()) {
+      if (root.getAttribute(ATTR) !== '1') {
+        root.setAttribute(ATTR, '1');
       }
-    } else if (el) {
-      el.remove();
+    } else if (root.hasAttribute(ATTR)) {
+      root.removeAttribute(ATTR);
     }
   }
+
   apply();
-  new MutationObserver(apply).observe(document.documentElement, { childList: true, subtree: true });
+  if (document.documentElement) {
+    new MutationObserver(apply).observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: [ATTR],
+      childList: true,
+      subtree: true,
+    });
+  }
+  window.addEventListener('popstate', apply);
+  window.addEventListener('hashchange', apply);
+  document.addEventListener('DOMContentLoaded', apply);
+  setInterval(apply, 400);
 })();

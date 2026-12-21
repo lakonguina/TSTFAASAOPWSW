@@ -24,8 +24,8 @@ android {
         minSdk = 24
         targetSdk = 34
         // En CI : ./gradlew assembleRelease -PversionCode=8 (dérivé du tag vN).
-        versionCode = (project.findProperty("versionCode") as String?)?.toIntOrNull() ?: 7
-        versionName = ((project.findProperty("versionCode") as String?)?.toIntOrNull() ?: 7).toString()
+        versionCode = (project.findProperty("versionCode") as String?)?.toIntOrNull() ?: 8
+        versionName = ((project.findProperty("versionCode") as String?)?.toIntOrNull() ?: 8).toString()
 
         // GeckoView embarque du natif par architecture. On ne garde que l'arm64 du
         // téléphone réel : l'APK release (téléchargé à chaque mise à jour) reste moitié
@@ -68,6 +68,12 @@ android {
     // quotas) tourne sur une SharedPreferences factice en mémoire : pas de device, rapide.
     testOptions {
         unitTests.isReturnDefaultValues = true
+        unitTests.all {
+            it.systemProperty(
+                "jna.library.path",
+                rootProject.file("target/debug").absolutePath,
+            )
+        }
     }
     // Le compilateur Compose vient maintenant du plugin org.jetbrains.kotlin.plugin.compose
     // (Kotlin 2.x) ; plus de kotlinCompilerExtensionVersion à épingler.
@@ -100,10 +106,9 @@ dependencies {
     // compileSdk 34. C'est la seule base Android qui laisse l'app filtrer la navigation.
     implementation("org.mozilla.geckoview:geckoview:135.0.20250216192613")
 
-    // Carte des zones géo : OpenStreetMap (osmdroid), lib pure Java sans Google Play Services,
-    // donc utilisable sur un téléphone Device Owner reset/sans compte Google. Tuiles via
-    // INTERNET, cache en stockage privé de l'app.
-    implementation("org.osmdroid:osmdroid-android:6.1.20")
+    // Shared Rust CORE bindings via UniFFI + JNA.
+    implementation("net.java.dev.jna:jna:5.15.0@aar")
 
     testImplementation("junit:junit:4.13.2")
+    testImplementation("net.java.dev.jna:jna:5.15.0")
 }

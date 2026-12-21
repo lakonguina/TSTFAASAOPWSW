@@ -11,18 +11,18 @@ use tst_core::{
     blocklist_presets as core_presets, default_services as core_services,
     element_catalog as core_elements, format_delay as core_format_delay,
     parse_blocklist as core_parse_blocklist, suffix_match as core_suffix_match, time, url_rules,
-    Bookmark, ElementRule, ReconcilePlan, RuleList, ServiceDef, Snapshot, Store, StoreState,
-    Window, DELAY_CHOICES_MINUTES,
+    Bookmark, ElementRule, PendingKind, ReconcilePlan, RuleList, ServiceDef, Snapshot, Store,
+    StoreState, Window, DELAY_CHOICES_MINUTES,
 };
 
 uniffi::setup_scaffolding!();
 
 #[derive(Debug, thiserror::Error, uniffi::Error)]
 pub enum CoreError {
-    #[error("I/O error: {message}")]
-    Io { message: String },
-    #[error("serialization error: {message}")]
-    Serialization { message: String },
+    #[error("I/O error: {detail}")]
+    Io { detail: String },
+    #[error("serialization error: {detail}")]
+    Serialization { detail: String },
     #[error("internal lock poisoned")]
     LockPoisoned,
 }
@@ -323,6 +323,11 @@ pub fn default_services() -> Vec<FfiServiceDef> {
 }
 
 #[uniffi::export]
+pub fn core_version() -> String {
+    tst_core::CORE_VERSION.to_string()
+}
+
+#[uniffi::export]
 pub fn delay_choices_minutes() -> Vec<i64> {
     DELAY_CHOICES_MINUTES.to_vec()
 }
@@ -348,7 +353,7 @@ impl CoreStore {
         let out = f(&mut guard);
         if let Some(ref path) = self.state_path {
             guard.save_to_file(path).map_err(|e| CoreError::Io {
-                message: e.to_string(),
+                detail: e.to_string(),
             })?;
         }
         Ok(out)
@@ -362,7 +367,7 @@ impl CoreStore {
     pub fn open(path: String) -> Result<Arc<Self>, CoreError> {
         let path_buf = PathBuf::from(path);
         let store = Store::load_from_file(&path_buf).map_err(|e| CoreError::Io {
-            message: e.to_string(),
+            detail: e.to_string(),
         })?;
         Ok(Arc::new(Self {
             inner: Mutex::new(store),
@@ -549,17 +554,166 @@ impl CoreStore {
         self.mutate(|s| s.save_tabs(urls, current as usize))
     }
 
+    pub fn repaired(&self) -> Result<bool, CoreError> {
+        self.with_store(|s| s.repaired())
+    }
+
+    pub fn mark_repaired(&self) -> Result<(), CoreError> {
+        self.mutate(|s| s.mark_repaired())
+    }
+
+    pub fn known_apps(&self) -> Result<Vec<String>, CoreError> {
+        self.with_store(|s| s.known_apps().iter().cloned().collect())
+    }
+
+    pub fn install_blocked(&self) -> Result<Vec<String>, CoreError> {
+        self.with_store(|s| s.install_blocked().iter().cloned().collect())
+    }
+
+    pub fn remove_user_rule(&self, pattern: String) -> Result<(), CoreError> {
+        self.mutate(|s| s.remove_user_rule(&pattern))
+    }
+
+    pub fn set_window_direct(
+        &self,
+        key: String,
+        window: Option<FfiWindow>,
+    ) -> Result<(), CoreError> {
+        self.mutate(|s| s.set_window(&key, window.map(Into::into)))
+    }
+
+    pub fn set_quota_direct(&self, key: String, minutes: Option<i32>) -> Result<(), CoreError> {
+        self.mutate(|s| s.set_quota(&key, minutes))
+    }
+
+    pub fn set_list_delay_direct(
+        &self,
+        list_id: String,
+        minutes: Option<i64>,
+    ) -> Result<(), CoreError> {
+        self.mutate(|s| s.set_list_delay(&list_id, minutes))
+    }
+
+    pub fn effective_delay_min(&self, list_id: String) -> Result<i64, CoreError> {
+        self.with_store(|s| s.effective_delay_min(&list_id))
+    }
+
+    pub fn effective_delay_for(&self, key: String) -> Result<i64, CoreError> {
+        self.with_store(|s| s.effective_delay_for(&key))
+    }
+
+    pub fn add_usage_seconds(&self, key: String, secs: i32) -> Result<(), CoreError> {
+        self.mutate(|s| s.add_usage_seconds(&key, secs))
+    }
+
+    pub fn used_seconds_today(&self, key: String) -> Result<i32, CoreError> {
+        self.with_store(|s| s.used_seconds_today(&key))
+    }
+
+    pub fn quota_remaining_seconds(&self, key: String) -> Result<Option<i32>, CoreError> {
+        self.with_store(|s| s.quota_remaining_seconds(&key))
+    }
+
+    pub fn quota_exhausted(&self, key: String) -> Result<bool, CoreError> {
+        self.with_store(|s| s.quota_exhausted(&key))
+    }
+
+    pub fn list_used_seconds(&self, list_id: String) -> Result<i32, CoreError> {
+        self.with_store(|s| s.list_used_seconds(&list_id))
+    }
+
+    pub fn list_quota_remaining_seconds(&self, list_id: String) -> Result<Option<i32>, CoreError> {
+        self.with_store(|s| s.list_quota_remaining_seconds(&list_id))
+    }
+
+    pub fn list_blocks_facet_at(
+        &self,
+        facet: String,
+        now_min: i32,
+        quota_counts: bool,
+    ) -> Result<bool, CoreError> {
+        self.with_store(|s| s.list_blocks_facet(&facet, now_min, quota_counts))
+    }
+
+    pub fn effective_blocked_apps_at(&self, now_min: i32) -> Result<Vec<String>, CoreError> {
+        self.with_store(|s| s.effective_blocked_apps(now_min).into_iter().collect())
+    }
+
+    pub fn effective_blocked_web_at(&self, now_min: i32) -> Result<Vec<String>, CoreError> {
+        self.with_store(|s| s.effective_blocked_web(now_min).into_iter().collect())
+    }
+
+    pub fn effective_enabled_elements_at(&self, now_min: i32) -> Result<Vec<String>, CoreError> {
+        self.with_store(|s| s.effective_enabled_elements(now_min).into_iter().collect())
+    }
+
+    pub fn controlled_domains(&self) -> Result<Vec<String>, CoreError> {
+        self.with_store(|s| s.controlled_domains().into_iter().collect())
+    }
+
+    pub fn next_window_boundary_ms(&self) -> Result<Option<i64>, CoreError> {
+        self.with_store(|s| s.next_window_boundary_ms())
+    }
+
+    pub fn import_domains(&self, list_id: String) -> Result<Vec<String>, CoreError> {
+        self.with_store(|s| s.import_domains(&list_id).into_iter().collect())
+    }
+
+    pub fn all_imported_domains(&self) -> Result<Vec<String>, CoreError> {
+        self.with_store(|s| s.all_imported_domains().iter().cloned().collect())
+    }
+
+    pub fn is_domain_import_blocked(&self, host: String) -> Result<bool, CoreError> {
+        self.with_store(|s| s.is_domain_import_blocked(&host))
+    }
+
+    pub fn is_url_import_blocked(&self, url: String) -> Result<bool, CoreError> {
+        self.with_store(|s| s.is_url_import_blocked(&url))
+    }
+
+    pub fn last_import_refresh(&self, list_id: String) -> Result<i64, CoreError> {
+        self.with_store(|s| s.last_import_refresh(&list_id))
+    }
+
+    pub fn mark_import_refreshed(&self, list_id: String) -> Result<(), CoreError> {
+        self.mutate(|s| s.mark_import_refreshed(&list_id, time::now_ms()))
+    }
+
+    pub fn add_pending_raw(
+        &self,
+        kind: String,
+        payload: String,
+        effective_ms: i64,
+    ) -> Result<(), CoreError> {
+        let parsed = match kind.as_str() {
+            "UB" => PendingKind::UnblockApp,
+            "DD" => PendingKind::LowerDelay,
+            "WR" => PendingKind::RemoveWeb,
+            "ED" => PendingKind::DisableElement,
+            "LR" => PendingKind::RemoveImportedList,
+            "LD" => PendingKind::LowerListDelay,
+            "WS" => PendingKind::WidenWindow,
+            "QS" => PendingKind::RaiseQuota,
+            _ => {
+                return Err(CoreError::Serialization {
+                    detail: format!("unknown pending kind: {kind}"),
+                })
+            }
+        };
+        self.mutate(|s| s.pending_mut().add(parsed, payload, effective_ms))
+    }
+
     pub fn export_json(&self) -> Result<String, CoreError> {
         self.with_store(|s| serde_json::to_string_pretty(s.state()))?
             .map_err(|e| CoreError::Serialization {
-                message: e.to_string(),
+                detail: e.to_string(),
             })
     }
 
     pub fn import_json(&self, raw: String) -> Result<(), CoreError> {
         let state: StoreState =
             serde_json::from_str(&raw).map_err(|e| CoreError::Serialization {
-                message: e.to_string(),
+                detail: e.to_string(),
             })?;
         self.mutate(|s| *s = Store::from_state(state))
     }

@@ -1,0 +1,9 @@
+/* CSP-immune, language-independent; active only while hide.js marks :root on /home. */
+:root[data-tst-home="1"] div[data-testid="primaryColumn"] section,
+:root[data-tst-home="1"] main section,
+:root[data-tst-home="1"] section[role="region"],
+:root[data-tst-home="1"] main div[data-testid="cellInnerDiv"],
+:root[data-tst-home="1"] article[data-testid="tweet"] {
+  display: none !important;
+  visibility: hidden !important;
+}

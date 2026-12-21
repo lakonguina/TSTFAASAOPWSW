@@ -2,7 +2,7 @@
   "version": 1,
   "_comment": "Remote cosmetic rules fetched live by the remotecosmetics extension. Edit and push to main; installs pick it up without an app release. host = page host or any subdomain; path = optional prefix; selectors[] -> display:none, or raw css.",
   "rules": [
-    { "host": "x.com", "path": "/explore", "selectors": ["div[aria-label='Timeline: Explore']"] },
+    { "host": "x.com", "path": "/explore", "selectors": ["div[data-testid='primaryColumn']"] },
     { "host": "youtube.com", "css": "ytd-rich-shelf-renderer[is-shorts], ytd-reel-shelf-renderer { display:none !important; }" },
     { "host": "reddit.com", "path": "/", "selectors": ["shreddit-popular-feed"] }
   ]

@@ -1,16 +1,24 @@
 package com.tstfaasaopwsw
 
 import android.content.SharedPreferences
+import com.tstfaasaopwsw.core.CoreStore
 
 /**
- * Queue of "pending" actions (deferred loosening, Pluckeye-style), stored in the same
- * SharedPreferences as [Store]. Each entry: "KIND\u001Fpayload\u001Fmillis".
+ * Queue of "pending" actions (deferred loosening, Pluckeye-style).
+ *
+ * When constructed by [Store], mutations delegate directly into the shared Rust [CoreStore]
+ * queue. When constructed standalone with a [SharedPreferences] (e.g. [PendingQueueTest]),
+ * it operates on that preference set directly.
  */
-class PendingQueue(private val sp: SharedPreferences) {
+class PendingQueue(
+    private val sp: SharedPreferences,
+    private val core: CoreStore? = null,
+) {
 
     private fun all(): MutableList<Triple<String, String, Long>> =
         sp.getStringSet(K_PENDING, emptySet())!!.mapNotNull { s ->
-            val p = s.split(SEP); if (p.size == 3) Triple(p[0], p[1], p[2].toLong()) else null
+            val p = s.split(SEP)
+            if (p.size == 3) Triple(p[0], p[1], p[2].toLong()) else null
         }.toMutableList()
 
     private fun save(list: List<Triple<String, String, Long>>) = sp.edit()
@@ -28,8 +36,13 @@ class PendingQueue(private val sp: SharedPreferences) {
     fun delay(): Pair<Long, Long>? =
         all().firstOrNull { it.first == DD }?.let { it.second.toLong() to it.third }
 
-    fun add(kind: String, payload: String, effectiveMillis: Long) =
-        save(all() + Triple(kind, payload, effectiveMillis))
+    fun add(kind: String, payload: String, effectiveMillis: Long) {
+        if (core != null) {
+            core.addPendingRaw(kind, payload, effectiveMillis)
+        } else {
+            save(all() + Triple(kind, payload, effectiveMillis))
+        }
+    }
 
     fun cancel(kind: String, payload: String) =
         save(all().filterNot { it.first == kind && it.second == payload })
@@ -54,6 +67,8 @@ class PendingQueue(private val sp: SharedPreferences) {
         const val WR = "WR" // remove a web rule       (payload = pattern)
         const val ED = "ED" // disable a hide rule     (payload = element id)
         const val LR = "LR" // remove an imported list (payload = list id)
-        const val ZR = "ZR" // remove a home zone      (payload = zone key)
+        const val LD = "LD" // lower a list's delay    (payload = list id + target minutes)
+        const val WS = "WS" // widen allowed hours     (payload = key + target window)
+        const val QS = "QS" // raise/clear daily limit (payload = key + target minutes)
     }
 }

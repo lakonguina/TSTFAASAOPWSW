@@ -1,0 +1,6 @@
+/* CSP-immune, language-independent; active only while hide.js marks :root on "/". */
+:root[data-tst-igfeed="1"] main article,
+:root[data-tst-igfeed="1"] main div[role="feed"] {
+  display: none !important;
+  visibility: hidden !important;
+}

@@ -30,7 +30,6 @@ object PolicyManager {
         }
         foldAppUsage(context, store) // measure app foreground time into the shared list-quota counters
         applyAppBlocks(dpm, admin, store, context, lines)
-        applyGeofence(dpm, admin, store, context, lines) // home-zone proximity + anti-tamper
         ElementHider.sync(store) // matured hide-rule disables take effect if the browser is live
         FirewallPolicy.apply(context, true, lockdown = store.firewallLockdown) // filter always on
         hardenAndDefaultBrowser(dpm, admin, pkg, lines)
@@ -93,39 +92,6 @@ object PolicyManager {
             }
         }
         lines += "Blocked apps: ${blocked.size}"
-    }
-
-    /**
-     * Home-zone enforcement. When a zone is set: self-grant location (Device Owner, no
-     * prompt), force location services on, and forbid the user turning location off — else a
-     * BLOCK_INSIDE zone is escaped by a single toggle. Then (re-)arm the OS proximity alert,
-     * which does not survive reboot. No zone: lift the restriction and clear the alert.
-     */
-    private fun applyGeofence(
-        dpm: DevicePolicyManager, admin: ComponentName, store: Store, context: Context, lines: MutableList<String>,
-    ) {
-        val hasZone = store.zones().isNotEmpty()
-        // Self-grant location always (no prompt), so the zone map's position dot works even
-        // before the first zone exists. Forcing location ON and locking the toggle stays
-        // zone-gated: only impose it while a zone actually needs it.
-        for (perm in arrayOf(
-            android.Manifest.permission.ACCESS_FINE_LOCATION,
-            android.Manifest.permission.ACCESS_COARSE_LOCATION,
-            android.Manifest.permission.ACCESS_BACKGROUND_LOCATION,
-        )) runCatching {
-            dpm.setPermissionGrantState(admin, context.packageName, perm, DevicePolicyManager.PERMISSION_GRANT_STATE_GRANTED)
-        }
-        if (hasZone) {
-            if (android.os.Build.VERSION.SDK_INT >= 30) runCatching { dpm.setLocationEnabled(admin, true) }
-            runCatching { dpm.addUserRestriction(admin, UserManager.DISALLOW_CONFIG_LOCATION) }
-        } else {
-            runCatching { dpm.clearUserRestriction(admin, UserManager.DISALLOW_CONFIG_LOCATION) }
-        }
-        GeofenceManager.sync(context)
-        if (hasZone) {
-            val blocking = store.zones().keys.count { store.zoneBlocksNow(it) }
-            lines += "Home zones: ${store.zones().size} armed ($blocking blocking)"
-        }
     }
 
     private fun hardenAndDefaultBrowser(

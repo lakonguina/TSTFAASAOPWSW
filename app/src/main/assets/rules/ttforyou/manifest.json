@@ -1,9 +1,15 @@
 {
   "manifest_version": 2,
   "name": "ttforyou",
-  "version": "1",
+  "version": "2",
   "browser_specific_settings": { "gecko": { "id": "ttforyou@tstfaasaopwsw" } },
   "content_scripts": [
-    { "matches": ["*://tiktok.com/*", "*://*.tiktok.com/*"], "js": ["hide.js"], "run_at": "document_start" }
+    {
+      "matches": ["*://tiktok.com/*", "*://*.tiktok.com/*"],
+      "css": ["hide.css"],
+      "js": ["hide.js"],
+      "all_frames": true,
+      "run_at": "document_start"
+    }
   ]
 }
