@@ -18,6 +18,9 @@ export type InternalPageKind = 'newtab' | 'settings';
 /** Tabs available inside the Chrome Side Panel / Mobile Bottom Sheet. */
 export type SidePanelSection = 'focus' | 'bookmarks' | 'history' | 'downloads';
 
+/** Sub-categories inside the Focus Side Panel to prevent visual crowding. */
+export type FocusSubTab = 'lists' | 'websites' | 'apps';
+
 /** Sections inside `tst://settings`. */
 export type SettingsSection =
   | 'commitment'
@@ -93,6 +96,7 @@ export interface DownloadEntry {
 export interface InstalledApp {
   readonly app_id: string;
   readonly label: string;
+  readonly icon_url?: string | null;
 }
 
 /** Static metadata returned once at startup by `get_meta`. */

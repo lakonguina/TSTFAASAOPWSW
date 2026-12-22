@@ -42,7 +42,8 @@ internal object InstalledApps {
             array.put(
                 JSONObject()
                     .put("app_id", pkg)
-                    .put("label", label),
+                    .put("label", label)
+                    .put("icon_url", "https://appassets.androidplatform.net/app-icon/$pkg"),
             )
         }
         return array.toString()

@@ -135,8 +135,8 @@ export function renderSitePopover(store: StoreController): TemplateResult {
 
       ${siteElements.length > 0
         ? html`
-            <div style="font-size:11.5px;font-weight:600;color:var(--cr-text-muted);margin:12px 2px 6px">
-              HIDE DISTRACTIONS ON ${domain.toUpperCase()}
+            <div class="cr-section-label" style="margin:14px 2px 6px">
+              Hide distractions on ${domain}
             </div>
             <div class="cr-card">
               ${siteElements.map((elem) => {

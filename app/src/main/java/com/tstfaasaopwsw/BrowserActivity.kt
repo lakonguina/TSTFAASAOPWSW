@@ -2,8 +2,13 @@ package com.tstfaasaopwsw
 
 import android.annotation.SuppressLint
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.Canvas
 import android.graphics.Color
 import android.os.Bundle
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
@@ -95,7 +100,17 @@ class BrowserActivity : ComponentActivity() {
                 override fun shouldInterceptRequest(
                     view: WebView,
                     request: WebResourceRequest,
-                ): WebResourceResponse? = assetLoader.shouldInterceptRequest(request.url)
+                ): WebResourceResponse? {
+                    val reqUrl = request.url
+                    if (
+                        reqUrl.host == "appassets.androidplatform.net" &&
+                        reqUrl.path?.startsWith("/app-icon/") == true
+                    ) {
+                        val pkg = reqUrl.path?.removePrefix("/app-icon/").orEmpty()
+                        return loadAndroidAppIconResponse(pkg)
+                    }
+                    return assetLoader.shouldInterceptRequest(reqUrl)
+                }
 
                 override fun onPageFinished(view: WebView, url: String?) {
                     uiPageLoaded = true
@@ -183,6 +198,33 @@ class BrowserActivity : ComponentActivity() {
         intent?.dataString?.trim()?.takeIf {
             it.startsWith("http://") || it.startsWith("https://")
         }
+
+    private fun loadAndroidAppIconResponse(pkg: String): WebResourceResponse? {
+        if (pkg.isBlank()) return null
+        return runCatching {
+            val ai = packageManager.getApplicationInfo(
+                pkg,
+                PackageManager.MATCH_UNINSTALLED_PACKAGES,
+            )
+            val drawable = packageManager.getApplicationIcon(ai)
+            val sizePx = 96
+            val bmp = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)
+            val canvas = Canvas(bmp)
+            drawable.setBounds(0, 0, sizePx, sizePx)
+            drawable.draw(canvas)
+            val out = ByteArrayOutputStream()
+            bmp.compress(Bitmap.CompressFormat.PNG, 100, out)
+            bmp.recycle()
+            WebResourceResponse(
+                "image/png",
+                null,
+                200,
+                "OK",
+                mapOf("Cache-Control" to "public, max-age=86400"),
+                ByteArrayInputStream(out.toByteArray()),
+            )
+        }.getOrNull()
+    }
 
     private fun toolbarHeightPx(): Int =
         (TOOLBAR_HEIGHT_DP * resources.displayMetrics.density).roundToInt()

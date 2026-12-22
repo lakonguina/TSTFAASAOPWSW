@@ -16,7 +16,7 @@ import {
   formatDelay,
   formatScheduleSummary,
 } from '../utils/format.ts';
-import {renderListSummaryRow} from './tst-side-panel.ts';
+import {renderAppIconTile, renderListSummaryRow} from './tst-side-panel.ts';
 
 export function renderSettingsPage(store: StoreController): TemplateResult {
   const snap = store.snapshot;
@@ -149,6 +149,18 @@ function renderAppsSettings(
           store.setSettingsSearchQuery((e.target as HTMLInputElement).value);
         }}
       />
+      ${store.settingsSearchQuery
+        ? html`
+            <button
+              type="button"
+              class="cr-search-clear"
+              title="Clear search"
+              @click=${() => store.setSettingsSearchQuery('')}
+            >
+              ${CHROME_ICONS.close}
+            </button>
+          `
+        : nothing}
     </div>
 
     <div class="cr-card">
@@ -160,16 +172,21 @@ function renderAppsSettings(
             const blocked = snap.blocked_apps.includes(app.app_id);
             const pendingAt = snap.pending_unblocks[app.app_id];
             const facet = `app:${app.app_id}`;
-            const schedule = formatScheduleSummary(
-              snap.windows[facet],
-              snap.quotas[facet],
-              snap.usage_seconds[facet] ?? 0,
-            );
+            const win = snap.windows[facet];
+            const quota = snap.quotas[facet];
+            const hasSchedule = win !== undefined || quota !== undefined;
+            const schedule = hasSchedule
+              ? formatScheduleSummary(
+                  win,
+                  quota,
+                  snap.usage_seconds[facet] ?? 0,
+                )
+              : blocked
+                ? 'Blocked'
+                : 'Allowed';
             return html`
               <div class="cr-row">
-                <span class="cr-avatar">
-                  ${(app.label[0] ?? 'A').toUpperCase()}
-                </span>
+                ${renderAppIconTile(app)}
                 <div class="cr-row-body">
                   <div class="cr-row-title">${app.label}</div>
                   <div class="cr-row-subtitle">
@@ -177,7 +194,7 @@ function renderAppsSettings(
                       ? html`<span class="cr-pending-chip">
                           Unblocks in ${formatCountdown(pendingAt, store.nowMs)}
                         </span>`
-                      : `${app.app_id} · ${schedule}`}
+                      : schedule}
                   </div>
                 </div>
                 <select

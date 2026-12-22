@@ -1,5 +1,5 @@
-//! Discovers installed launchable Linux desktop applications from XDG `.desktop` files,
-//! mirroring Android's `PackageManager.queryIntentActivities(CATEGORY_LAUNCHER)` in `Services.kt`.
+//! Discovers installed launchable Linux desktop applications and their XDG icons from `.desktop`
+//! entries, mirroring Android's `PackageManager` app & icon resolution.
 
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -13,6 +13,9 @@ pub struct InstalledApp {
     pub app_id: String,
     /// Human-readable display name from `Name=` in the `.desktop` entry.
     pub label: String,
+    /// Resolved absolute path to the application's PNG/SVG icon on disk, if found.
+    #[serde(default)]
+    pub icon_path: Option<String>,
 }
 
 const IGNORED_BINARIES: &[&str] = &[
@@ -32,14 +35,14 @@ const IGNORED_BINARIES: &[&str] = &[
     "dex",
 ];
 
-fn xdg_application_dirs() -> Vec<PathBuf> {
-    let mut dirs = Vec::new();
+fn xdg_data_roots() -> Vec<PathBuf> {
+    let mut roots = Vec::new();
     if let Ok(data_home) = env::var("XDG_DATA_HOME") {
         if !data_home.trim().is_empty() {
-            dirs.push(PathBuf::from(data_home).join("applications"));
+            roots.push(PathBuf::from(data_home));
         }
     } else if let Ok(home) = env::var("HOME") {
-        dirs.push(PathBuf::from(home).join(".local/share/applications"));
+        roots.push(PathBuf::from(home).join(".local/share"));
     }
 
     let data_dirs = env::var("XDG_DATA_DIRS").unwrap_or_else(|_| {
@@ -49,10 +52,134 @@ fn xdg_application_dirs() -> Vec<PathBuf> {
     for part in data_dirs.split(':') {
         let trimmed = part.trim();
         if !trimmed.is_empty() {
-            dirs.push(PathBuf::from(trimmed).join("applications"));
+            roots.push(PathBuf::from(trimmed));
         }
     }
+    roots
+}
+
+fn xdg_application_dirs() -> Vec<PathBuf> {
+    xdg_data_roots()
+        .into_iter()
+        .map(|root| root.join("applications"))
+        .collect()
+}
+
+fn build_icon_search_dirs() -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    let themes = ["hicolor", "Papirus", "Adwaita", "breeze", "Yaru", "gnome"];
+    let sizes = [
+        "128x128",
+        "64x64",
+        "48x48",
+        "256x256",
+        "192x192",
+        "512x512",
+        "1024x1024",
+        "scalable",
+        "96x96",
+        "32x32",
+        "symbolic",
+    ];
+    let contexts = [
+        "apps",
+        "categories",
+        "devices",
+        "places",
+        "status",
+        "legacy",
+    ];
+    for root in xdg_data_roots() {
+        let icons_root = root.join("icons");
+        for theme in themes {
+            for size in sizes {
+                for ctx in contexts {
+                    let candidate = icons_root.join(theme).join(size).join(ctx);
+                    if candidate.is_dir() {
+                        dirs.push(candidate);
+                    }
+                }
+            }
+            let flat_apps = icons_root.join(theme).join("apps").join("48");
+            if flat_apps.is_dir() {
+                dirs.push(flat_apps);
+            }
+        }
+        if icons_root.is_dir() {
+            dirs.push(icons_root);
+        }
+        let pixmaps = root.join("pixmaps");
+        if pixmaps.is_dir() {
+            dirs.push(pixmaps);
+        }
+    }
+    let usr_pixmaps = PathBuf::from("/usr/share/pixmaps");
+    if usr_pixmaps.is_dir() && !dirs.contains(&usr_pixmaps) {
+        dirs.push(usr_pixmaps);
+    }
     dirs
+}
+
+fn is_supported_icon_file(path: &Path) -> bool {
+    if !path.is_file() {
+        return false;
+    }
+    matches!(
+        path.extension()
+            .and_then(|e| e.to_str())
+            .map(|e| e.to_ascii_lowercase())
+            .as_deref(),
+        Some("png" | "svg" | "webp" | "ico")
+    )
+}
+
+/// Resolves a `.desktop` `Icon=` value (either an absolute path or an XDG theme icon name)
+/// to an existing `.png` / `.svg` / `.webp` / `.ico` file on disk.
+pub fn resolve_desktop_icon(icon_raw: &str, search_dirs: &[PathBuf]) -> Option<String> {
+    let trimmed = icon_raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let direct = Path::new(trimmed);
+    if direct.is_absolute() {
+        if is_supported_icon_file(direct) {
+            return Some(trimmed.to_string());
+        }
+        return None;
+    }
+
+    let has_image_ext = matches!(
+        direct
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|e| e.to_ascii_lowercase())
+            .as_deref(),
+        Some("png" | "svg" | "webp" | "ico")
+    );
+    for dir in search_dirs {
+        if has_image_ext {
+            let candidate = dir.join(trimmed);
+            if is_supported_icon_file(&candidate) {
+                return candidate.to_str().map(str::to_string);
+            }
+        } else {
+            for ext in ["png", "svg", "webp", "ico"] {
+                let candidate = dir.join(format!("{trimmed}.{ext}"));
+                if candidate.is_file() {
+                    return candidate.to_str().map(str::to_string);
+                }
+            }
+        }
+    }
+    if !has_image_ext && !trimmed.ends_with("-symbolic") {
+        for dir in search_dirs {
+            let sym = dir.join(format!("{trimmed}-symbolic.svg"));
+            if sym.is_file() {
+                return sym.to_str().map(str::to_string);
+            }
+        }
+    }
+    None
 }
 
 /// Extracts the target executable basename from a `.desktop` `Exec=` line.
@@ -118,7 +245,6 @@ pub fn parse_exec_binary(exec_raw: &str) -> Option<String> {
                     }
                 }
             }
-            // Fallback to the last segment of the Flatpak app ID (e.g. `com.discordapp.Discord` -> `discord`).
             if let Some(app_ref) = tokens[idx + 1..]
                 .iter()
                 .rfind(|a| !a.starts_with('-') && !a.starts_with('%') && a.contains('.'))
@@ -148,13 +274,14 @@ pub fn parse_exec_binary(exec_raw: &str) -> Option<String> {
 }
 
 /// Parses a single `.desktop` file's `[Desktop Entry]` group.
-pub fn parse_desktop_entry(contents: &str) -> Option<InstalledApp> {
+pub fn parse_desktop_entry(contents: &str) -> Option<(InstalledApp, Option<String>)> {
     let mut in_entry = false;
     let mut entry_type: Option<&str> = None;
     let mut no_display = false;
     let mut hidden = false;
     let mut name: Option<String> = None;
     let mut exec: Option<String> = None;
+    let mut icon: Option<String> = None;
 
     for raw_line in contents.lines() {
         let line = raw_line.trim();
@@ -189,6 +316,9 @@ pub fn parse_desktop_entry(contents: &str) -> Option<InstalledApp> {
             "Exec" if exec.is_none() && !val.is_empty() => {
                 exec = Some(val.to_string());
             }
+            "Icon" if icon.is_none() && !val.is_empty() => {
+                icon = Some(val.to_string());
+            }
             _ => {}
         }
     }
@@ -203,11 +333,19 @@ pub fn parse_desktop_entry(contents: &str) -> Option<InstalledApp> {
     }
     let label = name?;
     let app_id = parse_exec_binary(&exec?)?;
-    Some(InstalledApp { app_id, label })
+    Some((
+        InstalledApp {
+            app_id,
+            label,
+            icon_path: None,
+        },
+        icon,
+    ))
 }
 
 /// Scans standard XDG application folders and returns launchable apps sorted by label.
 pub fn discover_installed_apps() -> Vec<InstalledApp> {
+    let icon_dirs = build_icon_search_dirs();
     let mut by_id: BTreeMap<String, InstalledApp> = BTreeMap::new();
     for dir in xdg_application_dirs() {
         let Ok(entries) = fs::read_dir(&dir) else {
@@ -221,8 +359,14 @@ pub fn discover_installed_apps() -> Vec<InstalledApp> {
             let Ok(contents) = fs::read_to_string(&path) else {
                 continue;
             };
-            if let Some(app) = parse_desktop_entry(&contents) {
-                by_id.entry(app.app_id.clone()).or_insert(app);
+            if let Some((mut app, raw_icon)) = parse_desktop_entry(&contents) {
+                if by_id.contains_key(&app.app_id) {
+                    continue;
+                }
+                if let Some(icon_name) = raw_icon {
+                    app.icon_path = resolve_desktop_icon(&icon_name, &icon_dirs);
+                }
+                by_id.insert(app.app_id.clone(), app);
             }
         }
     }
@@ -241,14 +385,19 @@ mod tests {
 [Desktop Entry]
 Name=Discord
 Exec=/usr/share/discord/Discord --no-sandbox %U
+Icon=discord
 Type=Application
 ";
         assert_eq!(
             parse_desktop_entry(discord),
-            Some(InstalledApp {
-                app_id: "discord".into(),
-                label: "Discord".into(),
-            })
+            Some((
+                InstalledApp {
+                    app_id: "discord".into(),
+                    label: "Discord".into(),
+                    icon_path: None,
+                },
+                Some("discord".into()),
+            ))
         );
 
         let flatpak = "\
@@ -259,10 +408,14 @@ Type=Application
 ";
         assert_eq!(
             parse_desktop_entry(flatpak),
-            Some(InstalledApp {
-                app_id: "telegram-desktop".into(),
-                label: "Telegram Desktop".into(),
-            })
+            Some((
+                InstalledApp {
+                    app_id: "telegram-desktop".into(),
+                    label: "Telegram Desktop".into(),
+                    icon_path: None,
+                },
+                None,
+            ))
         );
 
         let hidden = "\

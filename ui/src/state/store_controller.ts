@@ -12,6 +12,7 @@ import type {HostBridge, NativeTabEvent} from '../bridge/host_bridge.ts';
 import type {
   BrowserTab,
   CoreMeta,
+  FocusSubTab,
   HostInfo,
   InstalledApp,
   ModalDialogState,
@@ -91,6 +92,7 @@ export class StoreController {
   appMenuOpen = false;
   sidePanelOpen = false;
   sidePanelSection: SidePanelSection = 'focus';
+  focusSubTab: FocusSubTab = 'lists';
   openedListId: string | null = null;
   focusSearchQuery = '';
   expandedServiceIds = new Set<string>();
@@ -904,6 +906,13 @@ export class StoreController {
 
   setFocusSearchQuery(query: string): void {
     this.focusSearchQuery = query;
+    this.notify();
+  }
+
+  setFocusSubTab(subTab: FocusSubTab): void {
+    this.focusSubTab = subTab;
+    this.openedListId = null;
+    this.focusSearchQuery = '';
     this.notify();
   }
 

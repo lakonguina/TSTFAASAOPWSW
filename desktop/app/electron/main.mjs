@@ -658,9 +658,50 @@ function registerIpcHandlers() {
       blocklist_presets: meta.blocklist_presets,
     };
   });
+  const iconDataUriCache = new Map();
+  const iconMimeByExt = new Map([
+    ['.png', 'image/png'],
+    ['.svg', 'image/svg+xml'],
+    ['.webp', 'image/webp'],
+    ['.ico', 'image/x-icon'],
+  ]);
+
+  function resolveIconDataUri(iconPath) {
+    if (!iconPath || typeof iconPath !== 'string') return null;
+    if (iconDataUriCache.has(iconPath)) {
+      return iconDataUriCache.get(iconPath);
+    }
+    const ext = path.extname(iconPath).toLowerCase();
+    const mime = iconMimeByExt.get(ext);
+    if (!mime || !path.isAbsolute(iconPath)) {
+      iconDataUriCache.set(iconPath, null);
+      return null;
+    }
+    try {
+      const stat = fs.statSync(iconPath);
+      if (!stat.isFile() || stat.size > 512 * 1024) {
+        iconDataUriCache.set(iconPath, null);
+        return null;
+      }
+      const b64 = fs.readFileSync(iconPath).toString('base64');
+      const suffix = iconPath.endsWith('-symbolic.svg') ? '#symbolic' : '';
+      const uri = `data:${mime};base64,${b64}${suffix}`;
+      iconDataUriCache.set(iconPath, uri);
+      return uri;
+    } catch {
+      iconDataUriCache.set(iconPath, null);
+      return null;
+    }
+  }
+
   ipcMain.handle('tst:get_installed_apps', async () => {
     const meta = await dispatchDaemon({ op: 'get_desktop_meta' });
-    return meta.installed_apps || [];
+    const list = meta.installed_apps || [];
+    return list.map((item) => ({
+      app_id: item.app_id,
+      label: item.label,
+      icon_url: resolveIconDataUri(item.icon_path),
+    }));
   });
 
   ipcMain.handle('tst:get_snapshot', () =>
@@ -847,8 +888,36 @@ function registerIpcHandlers() {
 
 function registerBundleProtocol() {
   const distDir = path.resolve(__dirname, '../dist');
+  const iconMimeTypes = new Map([
+    ['.png', 'image/png'],
+    ['.svg', 'image/svg+xml'],
+    ['.webp', 'image/webp'],
+    ['.ico', 'image/x-icon'],
+  ]);
+
   protocol.handle('app', (request) => {
     const u = new URL(request.url);
+    if (u.hostname === 'app-icon') {
+      const iconPath = u.searchParams.get('path') || '';
+      const ext = path.extname(iconPath).toLowerCase();
+      const mime = iconMimeTypes.get(ext);
+      if (!path.isAbsolute(iconPath) || !mime || !fs.existsSync(iconPath)) {
+        return new Response('Not Found', { status: 404 });
+      }
+      try {
+        const data = fs.readFileSync(iconPath);
+        return new Response(data, {
+          status: 200,
+          headers: {
+            'Content-Type': mime,
+            'Cache-Control': 'public, max-age=86400',
+          },
+        });
+      } catch {
+        return new Response('Not Found', { status: 404 });
+      }
+    }
+
     let relPath = decodeURIComponent(u.pathname || '/');
     if (relPath === '/' || relPath === '') {
       relPath = '/index.html';
