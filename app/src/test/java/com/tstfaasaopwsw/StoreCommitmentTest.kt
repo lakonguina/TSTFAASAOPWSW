@@ -22,13 +22,16 @@ class StoreCommitmentTest {
         assertNull(s.pendingUnblockAt("com.app"))
     }
 
-    @Test fun quick_block_then_unblock_within_grace_cancels_outright() {
+    @Test fun quick_block_then_unblock_always_respects_reflection_delay() {
         val s = store()
         s.requestDelay(20)                 // raise = immediate
         assertEquals(20L, s.delayMinutes)
-        s.block("com.app")                 // stamps the grace window
-        s.unblock("com.app")               // still inside grace -> undo, not defer
-        assertFalse("com.app" in s.blocked)
+        s.block("com.app")
+        s.unblock("com.app")               // strictly deferred by the 20-min delay
+        assertTrue("com.app" in s.blocked)
+        assertNotNull(s.pendingUnblockAt("com.app"))
+
+        s.block("com.app")                 // re-locking cancels the pending unblock
         assertNull(s.pendingUnblockAt("com.app"))
     }
 

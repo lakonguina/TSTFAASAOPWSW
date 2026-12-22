@@ -21,14 +21,29 @@ fn block_then_unblock_with_no_delay_is_immediate() {
 }
 
 #[test]
-fn quick_block_then_unblock_within_grace_cancels_outright() {
+fn quick_toggle_and_untoggle_always_respects_reflection_delay() {
     let mut s = Store::new();
     s.request_delay(20);
     assert_eq!(s.delay_minutes(), 20);
     s.block_app_at("com.app", 1_000);
-    s.unblock_app_at("com.app", 5_000); // within 8s grace -> immediate undo
-    assert!(!s.blocked_apps().contains("com.app"));
+    s.unblock_app_at("com.app", 1_500); // even 500ms later, reflection delay is strictly enforced
+    assert!(s.blocked_apps().contains("com.app"));
+    assert_eq!(s.pending_unblock_at("com.app"), Some(1_500 + 20 * 60_000));
+
+    // Re-toggling ON cancels the pending unlock immediately.
+    s.block_app_at("com.app", 2_000);
     assert_eq!(s.pending_unblock_at("com.app"), None);
+
+    // Same strict commitment for cosmetic elements (e.g. x.com|Feed) inheriting global delay.
+    s.enable_element_at("x.com|Feed", 3_000);
+    s.disable_element_at("x.com|Feed", 3_200);
+    assert!(s.enabled_elements().contains("x.com|Feed"));
+    assert_eq!(
+        s.pending_element_at("x.com|Feed"),
+        Some(3_200 + 20 * 60_000)
+    );
+    s.enable_element_at("x.com|Feed", 3_500);
+    assert_eq!(s.pending_element_at("x.com|Feed"), None);
 }
 
 #[test]

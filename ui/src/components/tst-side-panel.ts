@@ -1,8 +1,7 @@
 /**
  * @fileoverview Tier 2 Google Chrome Side Panel (Desktop right drawer /
- * Android sliding bottom sheet) hosting Focus & Lists, Bookmarks, History,
- * and Downloads with spacious Material 3 hierarchy, real OS app icons, and
- * smooth independent scrolling.
+ * Android sliding bottom sheet) hosting Blocking (Lists, Websites, Apps),
+ * Bookmarks, History, and Downloads with an inline searchable rule picker.
  */
 
 import {html, nothing, type TemplateResult} from 'lit';
@@ -27,12 +26,13 @@ import {
   type UnifiedServiceItem,
 } from '../utils/format.ts';
 import {faviconUrl} from '../utils/url.ts';
+import {renderCommitmentSwitch} from './tst-switch.ts';
 
 /** Renders a 36x36 rounded icon frame for an installed OS app with clean fallback. */
 export function renderAppIconTile(app: InstalledApp): TemplateResult {
   if (app.icon_url) {
     return html`
-      <span class="cr-icon-tile surface">
+      <span class="cr-icon-tile surface ${app.icon_symbolic ? 'is-symbolic' : ''}">
         <img
           src=${app.icon_url}
           alt=""
@@ -75,7 +75,7 @@ export function renderWebsiteIconTile(domain: string | null): TemplateResult {
 }
 
 /** Renders a Material 3 Search Field with proper spacing and clear button. */
-function renderMaterialSearchField(
+export function renderMaterialSearchField(
   placeholder: string,
   value: string,
   onInput: (next: string) => void,
@@ -124,7 +124,7 @@ export function renderSidePanel(store: StoreController): TemplateResult {
           }}
         >
           <option value="focus" ?selected=${store.sidePanelSection === 'focus'}>
-            Focus &amp; Lists
+            Blocking
           </option>
           <option
             value="bookmarks"
@@ -149,7 +149,7 @@ export function renderSidePanel(store: StoreController): TemplateResult {
         <button
           type="button"
           class="cr-icon-btn"
-          title="Open full Settings"
+          title="Open Settings"
           @click=${() => store.openSettingsTab('commitment')}
         >
           ${CHROME_ICONS.settings}
@@ -157,7 +157,7 @@ export function renderSidePanel(store: StoreController): TemplateResult {
         <button
           type="button"
           class="cr-icon-btn"
-          title="Close side panel"
+          title="Close panel"
           @click=${() => store.closeSidePanel()}
         >
           ${CHROME_ICONS.close}
@@ -166,7 +166,7 @@ export function renderSidePanel(store: StoreController): TemplateResult {
 
       <div class="cr-side-body">
         ${store.sidePanelSection === 'focus'
-          ? renderFocusSection(store, snap)
+          ? renderBlockingSection(store, snap)
           : store.sidePanelSection === 'bookmarks'
             ? renderBookmarksSection(store, snap)
             : store.sidePanelSection === 'history'
@@ -177,7 +177,7 @@ export function renderSidePanel(store: StoreController): TemplateResult {
   `;
 }
 
-function renderFocusSection(
+function renderBlockingSection(
   store: StoreController,
   snap: Snapshot,
 ): TemplateResult {
@@ -191,7 +191,7 @@ function renderFocusSection(
   const sub = store.focusSubTab;
 
   return html`
-    <div class="cr-segmented" role="tablist" aria-label="Focus categories">
+    <div class="cr-segmented" role="tablist" aria-label="Blocking categories">
       <button
         type="button"
         role="tab"
@@ -277,7 +277,7 @@ function renderListsSubTab(
             <div class="cr-row">
               <div class="cr-row-body">
                 <div class="cr-row-subtitle">
-                  Import a hosts list (e.g. No porn, No gambling) to block thousands of domains across DNS &amp; browser.
+                  Import a hosts list (e.g. No porn, No gambling) to block domains across DNS &amp; browser.
                 </div>
               </div>
             </div>
@@ -347,9 +347,7 @@ function renderAppsSubTab(
     )}
 
     <div class="cr-section-bar">
-      <span class="cr-section-label">
-        Installed apps (${apps.length})
-      </span>
+      <span class="cr-section-label">Installed apps (${apps.length})</span>
     </div>
 
     <div class="cr-card">
@@ -380,15 +378,9 @@ function renderAppsSubTab(
                 ${renderAppIconTile(app)}
                 <div class="cr-row-body">
                   <div class="cr-row-title">${app.label}</div>
-                  ${pendingAt !== undefined
-                    ? html`<div class="cr-row-subtitle">
-                        <span class="cr-pending-chip">
-                          Unblocks in ${formatCountdown(pendingAt, store.nowMs)}
-                        </span>
-                      </div>`
-                    : statusSubtitle
-                      ? html`<div class="cr-row-subtitle">${statusSubtitle}</div>`
-                      : nothing}
+                  ${statusSubtitle
+                    ? html`<div class="cr-row-subtitle">${statusSubtitle}</div>`
+                    : nothing}
                 </div>
                 <button
                   type="button"
@@ -403,14 +395,15 @@ function renderAppsSubTab(
                 >
                   ${CHROME_ICONS.schedule}
                 </button>
-                <button
-                  type="button"
-                  class="md-switch"
-                  role="switch"
-                  aria-label=${`Block ${app.label}`}
-                  aria-checked=${String(blocked)}
-                  @click=${() => void store.setAppBlocked(app.app_id, !blocked)}
-                ></button>
+                ${renderCommitmentSwitch({
+                  locked: blocked,
+                  pendingAt,
+                  busy: store.isRuleBusy(facet),
+                  nowMs: store.nowMs,
+                  ariaLabel: `Block ${app.label}`,
+                  onLock: () => void store.setAppBlocked(app.app_id, true),
+                  onUnlock: () => void store.setAppBlocked(app.app_id, false),
+                })}
               </div>
             `;
           })}
@@ -467,7 +460,6 @@ export function renderListSummaryRow(
     <div
       class="cr-row clickable"
       @click=${() => {
-        store.openedListId = list.id;
         store.openSidePanel('focus', list.id);
       }}
     >
@@ -522,10 +514,7 @@ function renderListDetail(
         type="button"
         class="cr-icon-btn"
         title="Back to lists"
-        @click=${() => {
-          store.openedListId = null;
-          store.openSidePanel('focus');
-        }}
+        @click=${() => store.closeOpenedList()}
       >
         ${CHROME_ICONS.back}
       </button>
@@ -645,68 +634,261 @@ function renderListDetail(
             </span>
             <button
               type="button"
-              style="font-size:12.5px;color:var(--cr-primary);font-weight:600"
-              @click=${() =>
-                store.openDialog({kind: 'add-list-rules', listId: list.id})}
+              class="cr-btn ${store.listRulePickerOpen
+                ? 'cr-btn-primary'
+                : 'cr-btn-tonal'}"
+              style="height:30px;padding:0 12px;font-size:12px"
+              @click=${() => store.toggleListRulePicker()}
             >
-              + Add rules
+              ${store.listRulePickerOpen ? CHROME_ICONS.check : CHROME_ICONS.add}
+              <span>${store.listRulePickerOpen ? 'Done' : 'Add rules'}</span>
             </button>
           </div>
+
+          ${store.listRulePickerOpen
+            ? renderInlineListRulePicker(store, snap, list.id)
+            : nothing}
 
           <div class="cr-card">
             ${members.length === 0
               ? html`<div class="cr-row">
-                  <span class="cr-row-subtitle">No rules assigned yet.</span>
+                  <span class="cr-row-subtitle">
+                    No rules assigned yet — click "Add rules" above to search and pick websites, feeds, or apps.
+                  </span>
                 </div>`
-              : members.map((facet) => {
-                  const info = formatFacetLabel(
-                    facet,
-                    snap,
-                    store.installedApps,
-                  );
-                  const active = isFacetActive(facet, snap);
-                  return html`
-                    <div class="cr-row">
-                      <div class="cr-row-body">
-                        <div class="cr-row-title">${info.label}</div>
-                        <div class="cr-row-subtitle">${info.kind}</div>
-                      </div>
-                      <button
-                        type="button"
-                        class="md-switch"
-                        role="switch"
-                        aria-checked=${String(active)}
-                        @click=${() => {
-                          if (facet.startsWith('app:')) {
-                            void store.setAppBlocked(facet.slice(4), !active);
-                          } else if (facet.startsWith('web:')) {
-                            void store.setWebBlocked(facet.slice(4), !active);
-                          } else if (facet.startsWith('elem:')) {
-                            void store.setElementEnabled(
-                              facet.slice(5),
-                              !active,
-                            );
-                          }
-                        }}
-                      ></button>
-                      ${!list.is_default
-                        ? html`
-                            <button
-                              type="button"
-                              class="cr-icon-btn"
-                              title="Move back to Default"
-                              @click=${() =>
-                                void store.assignFacetToList(facet, 'default')}
-                            >
-                              ${CHROME_ICONS.close}
-                            </button>
-                          `
-                        : nothing}
-                    </div>
-                  `;
-                })}
+              : members.map((facet) =>
+                  renderListMemberRow(store, snap, list, facet),
+                )}
           </div>
         `}
+  `;
+}
+
+function renderListMemberRow(
+  store: StoreController,
+  snap: Snapshot,
+  list: RuleList,
+  facet: string,
+): TemplateResult {
+  const info = formatFacetLabel(facet, snap, store.installedApps);
+  const active = isFacetActive(facet, snap);
+  let pendingAt: number | undefined;
+  if (facet.startsWith('app:')) {
+    pendingAt = snap.pending_unblocks[facet.slice(4)];
+  } else if (facet.startsWith('web:')) {
+    pendingAt = snap.pending_web_removals[facet.slice(4)];
+  } else if (facet.startsWith('elem:')) {
+    pendingAt = snap.pending_elements[facet.slice(5)];
+  }
+
+  const toggle = (on: boolean): void => {
+    if (facet.startsWith('app:')) {
+      void store.setAppBlocked(facet.slice(4), on);
+    } else if (facet.startsWith('web:')) {
+      void store.setWebBlocked(facet.slice(4), on);
+    } else if (facet.startsWith('elem:')) {
+      void store.setElementEnabled(facet.slice(5), on);
+    }
+  };
+
+  let leadingTile: TemplateResult;
+  if (facet.startsWith('app:')) {
+    const appId = facet.slice(4);
+    const foundApp = store.installedApps.find((a) => a.app_id === appId);
+    leadingTile = foundApp
+      ? renderAppIconTile(foundApp)
+      : html`<span class="cr-icon-tile surface">${CHROME_ICONS.apps}</span>`;
+  } else if (facet.startsWith('web:')) {
+    leadingTile = renderWebsiteIconTile(facet.slice(4));
+  } else if (facet.startsWith('elem:')) {
+    const elemSite = facet.slice(5).split('|')[0] || null;
+    leadingTile = renderWebsiteIconTile(elemSite);
+  } else {
+    leadingTile = html`<span class="cr-icon-tile surface">${CHROME_ICONS.globe}</span>`;
+  }
+
+  return html`
+    <div class="cr-row">
+      ${leadingTile}
+      <div class="cr-row-body">
+        <div class="cr-row-title">${info.label}</div>
+        <div class="cr-row-subtitle">${info.kind}</div>
+      </div>
+      ${renderCommitmentSwitch({
+        locked: active,
+        pendingAt,
+        busy: store.isRuleBusy(facet),
+        nowMs: store.nowMs,
+        ariaLabel: info.label,
+        onLock: () => toggle(true),
+        onUnlock: () => toggle(false),
+      })}
+      ${!list.is_default
+        ? html`
+            <button
+              type="button"
+              class="cr-icon-btn"
+              title="Move back to Default"
+              @click=${() => void store.assignFacetToList(facet, 'default')}
+            >
+              ${CHROME_ICONS.close}
+            </button>
+          `
+        : nothing}
+    </div>
+  `;
+}
+
+/**
+ * Reusable inline Google Material 3 Searchable Rule Picker inside List Detail.
+ * Replaces the old unsearchable modal popup by reusing our segmented pills,
+ * Material 3 Search Field, and real Website / OS App icon tiles.
+ */
+function renderInlineListRulePicker(
+  store: StoreController,
+  snap: Snapshot,
+  listId: string,
+): TemplateResult {
+  const currentMembers = new Set(snap.list_members[listId] ?? []);
+  const tab = store.listRulePickerTab;
+  const q = store.listRulePickerQuery;
+
+  const webServices = buildUnifiedServices(
+    snap,
+    store.installedApps,
+    store.hostInfo.platform,
+    q,
+  ).filter((s) => s.domain !== null);
+
+  const qLower = q.trim().toLowerCase();
+  const filteredApps = store.installedApps.filter(
+    (a) =>
+      !qLower ||
+      a.label.toLowerCase().includes(qLower) ||
+      a.app_id.toLowerCase().includes(qLower),
+  );
+
+  return html`
+    <div
+      class="cr-card"
+      style="padding:12px;display:flex;flex-direction:column;gap:10px;border-color:var(--cr-primary)"
+    >
+      ${renderMaterialSearchField(
+        tab === 'websites'
+          ? 'Search websites or feeds to add…'
+          : 'Search installed apps to add…',
+        q,
+        (next) => store.setListRulePickerQuery(next),
+      )}
+
+      <div class="cr-segmented two-cols">
+        <button
+          type="button"
+          class="cr-seg-btn ${tab === 'websites' ? 'active' : ''}"
+          @click=${() => store.setListRulePickerTab('websites')}
+        >
+          ${CHROME_ICONS.globe}
+          <span>Websites &amp; feeds</span>
+        </button>
+        <button
+          type="button"
+          class="cr-seg-btn ${tab === 'apps' ? 'active' : ''}"
+          @click=${() => store.setListRulePickerTab('apps')}
+        >
+          ${CHROME_ICONS.apps}
+          <span>Apps</span>
+        </button>
+      </div>
+
+      <div
+        class="cr-card"
+        style="max-height:280px;overflow-y:auto;box-shadow:none"
+      >
+        ${tab === 'websites'
+          ? webServices.length === 0
+            ? html`<div class="cr-row">
+                <span class="cr-row-subtitle">No matching website.</span>
+              </div>`
+            : webServices.map((svc) => {
+                const domain = svc.domain!;
+                const webFacet = `web:${domain}`;
+                const webIn = currentMembers.has(webFacet);
+                const elems = store.meta.element_catalog.filter(
+                  (e) => e.site === domain,
+                );
+                return html`
+                  <div class="cr-row" style="flex-wrap:wrap;gap:10px">
+                    ${renderWebsiteIconTile(domain)}
+                    <div class="cr-row-body">
+                      <div class="cr-row-title">${svc.label}</div>
+                      <div class="cr-row-subtitle">${domain}</div>
+                    </div>
+                    <button
+                      type="button"
+                      class="cr-choice-chip ${webIn ? 'selected' : ''}"
+                      @click=${() =>
+                        void store.toggleFacetInList(webFacet, listId, webIn)}
+                    >
+                      ${webIn ? '✓ Site' : '+ Site'}
+                    </button>
+                    ${elems.length > 0
+                      ? html`
+                          <div class="cr-chip-grid" style="width:100%;padding-left:50px">
+                            ${elems.map((e) => {
+                              const ef = `elem:${e.site}|${e.name}`;
+                              const inList = currentMembers.has(ef);
+                              return html`
+                                <button
+                                  type="button"
+                                  class="cr-choice-chip ${inList
+                                    ? 'selected'
+                                    : ''}"
+                                  style="height:26px;font-size:11.5px;padding:0 10px"
+                                  @click=${() =>
+                                    void store.toggleFacetInList(
+                                      ef,
+                                      listId,
+                                      inList,
+                                    )}
+                                >
+                                  ${inList ? '✓ ' : '+ '}${e.name}
+                                </button>
+                              `;
+                            })}
+                          </div>
+                        `
+                      : nothing}
+                  </div>
+                `;
+              })
+          : filteredApps.length === 0
+            ? html`<div class="cr-row">
+                <span class="cr-row-subtitle">No matching apps.</span>
+              </div>`
+            : filteredApps.map((app) => {
+                const af = `app:${app.app_id}`;
+                const inList = currentMembers.has(af);
+                return html`
+                  <div
+                    class="cr-row clickable"
+                    @click=${() =>
+                      void store.toggleFacetInList(af, listId, inList)}
+                  >
+                    ${renderAppIconTile(app)}
+                    <div class="cr-row-body">
+                      <div class="cr-row-title">${app.label}</div>
+                    </div>
+                    <span
+                      class="cr-choice-chip ${inList ? 'selected' : ''}"
+                      style="display:inline-flex;align-items:center"
+                    >
+                      ${inList ? '✓ Added' : '+ Add'}
+                    </span>
+                  </div>
+                `;
+              })}
+      </div>
+    </div>
   `;
 }
 
@@ -739,6 +921,7 @@ function renderWebsiteServiceRow(
   }
 
   const editableLists = snap.rule_lists.filter((l) => l.source_url === null);
+  const webFacet = `web:${domain}`;
 
   return html`
     <div>
@@ -760,27 +943,29 @@ function renderWebsiteServiceRow(
         ? html`
             <div class="cr-subpanel">
               <div class="cr-subrow">
-                <div class="cr-row-body">
-                  <div style="font-weight:500">Block entire ${domain}</div>
-                  ${snap.pending_web_removals[domain] !== undefined
-                    ? html`<div style="margin-top:3px">
-                        <span class="cr-pending-chip">
-                          Unblocks in
-                          ${formatCountdown(
-                            snap.pending_web_removals[domain],
-                            store.nowMs,
-                          )}
-                        </span>
-                      </div>`
-                    : nothing}
-                </div>
+                <span class="cr-subrow-label">Block website</span>
+                ${renderCommitmentSwitch({
+                  locked: webBlocked,
+                  pendingAt: snap.pending_web_removals[domain],
+                  busy: store.isRuleBusy(webFacet),
+                  nowMs: store.nowMs,
+                  ariaLabel: `Block ${domain}`,
+                  onLock: () => void store.setWebBlocked(domain, true),
+                  onUnlock: () => void store.setWebBlocked(domain, false),
+                })}
+              </div>
+
+              <div class="cr-subrow">
+                <span class="cr-row-subtitle" style="margin:0">
+                  List &amp; schedule
+                </span>
                 <div style="display:flex;align-items:center;gap:6px">
                   <select
                     class="cr-side-select"
-                    style="width:104px;height:28px;font-size:12px;flex:0 0 auto"
+                    style="width:124px;height:28px;font-size:12px;flex:0 0 auto"
                     @change=${(e: Event) =>
                       void store.assignFacetToList(
-                        `web:${domain}`,
+                        webFacet,
                         (e.target as HTMLSelectElement).value,
                       )}
                   >
@@ -789,10 +974,10 @@ function renderWebsiteServiceRow(
                         <option
                           value=${l.id}
                           ?selected=${l.id ===
-                          assignedListForFacet(`web:${domain}`, snap)}
+                          assignedListForFacet(webFacet, snap)}
                         >
                           ${l.is_default && l.name.toLowerCase() === 'my rules'
-                            ? 'Default'
+                            ? 'Default rules'
                             : l.name}
                         </option>
                       `,
@@ -801,46 +986,34 @@ function renderWebsiteServiceRow(
                   <button
                     type="button"
                     class="cr-icon-btn"
-                    title="Hours & daily quota"
+                    title="Allowed hours & daily quota"
                     @click=${() =>
                       store.openDialog({
                         kind: 'schedule',
-                        key: `web:${domain}`,
+                        key: webFacet,
                         title: `Schedule · ${domain}`,
                       })}
                   >
                     ${CHROME_ICONS.schedule}
                   </button>
-                  <button
-                    type="button"
-                    class="md-switch"
-                    role="switch"
-                    aria-checked=${String(webBlocked)}
-                    @click=${() => void store.setWebBlocked(domain, !webBlocked)}
-                  ></button>
                 </div>
               </div>
 
               ${svc.appIds.map((appId) => {
                 const blocked = snap.blocked_apps.includes(appId);
-                const pendingAt = snap.pending_unblocks[appId];
+                const appFacet = `app:${appId}`;
                 return html`
                   <div class="cr-subrow">
-                    <div class="cr-row-body">
-                      <div style="font-weight:500">Block companion app</div>
-                      ${pendingAt !== undefined
-                        ? html`<span class="cr-pending-chip">
-                            Unblocks in ${formatCountdown(pendingAt, store.nowMs)}
-                          </span>`
-                        : nothing}
-                    </div>
-                    <button
-                      type="button"
-                      class="md-switch"
-                      role="switch"
-                      aria-checked=${String(blocked)}
-                      @click=${() => void store.setAppBlocked(appId, !blocked)}
-                    ></button>
+                    <span class="cr-subrow-label">Block companion app</span>
+                    ${renderCommitmentSwitch({
+                      locked: blocked,
+                      pendingAt: snap.pending_unblocks[appId],
+                      busy: store.isRuleBusy(appFacet),
+                      nowMs: store.nowMs,
+                      ariaLabel: `Block ${svc.label} app`,
+                      onLock: () => void store.setAppBlocked(appId, true),
+                      onUnlock: () => void store.setAppBlocked(appId, false),
+                    })}
                   </div>
                 `;
               })}
@@ -848,25 +1021,19 @@ function renderWebsiteServiceRow(
               ${elements.map((elem) => {
                 const elemId = `${elem.site}|${elem.name}`;
                 const enabled = snap.enabled_elements.includes(elemId);
-                const pendingAt = snap.pending_elements[elemId];
                 return html`
                   <div class="cr-subrow">
-                    <div class="cr-row-body">
-                      <div>Hide ${elem.name}</div>
-                      ${pendingAt !== undefined
-                        ? html`<span class="cr-pending-chip">
-                            Unhides in ${formatCountdown(pendingAt, store.nowMs)}
-                          </span>`
-                        : nothing}
-                    </div>
-                    <button
-                      type="button"
-                      class="md-switch"
-                      role="switch"
-                      aria-checked=${String(enabled)}
-                      @click=${() =>
-                        void store.setElementEnabled(elemId, !enabled)}
-                    ></button>
+                    <span class="cr-subrow-label">Hide ${elem.name}</span>
+                    ${renderCommitmentSwitch({
+                      locked: enabled,
+                      pendingAt: snap.pending_elements[elemId],
+                      busy: store.isRuleBusy(`elem:${elemId}`),
+                      nowMs: store.nowMs,
+                      ariaLabel: `Hide ${elem.name}`,
+                      onLock: () => void store.setElementEnabled(elemId, true),
+                      onUnlock: () =>
+                        void store.setElementEnabled(elemId, false),
+                    })}
                   </div>
                 `;
               })}
@@ -875,17 +1042,21 @@ function renderWebsiteServiceRow(
                 const active = snap.blocked_web.includes(rule);
                 return html`
                   <div class="cr-subrow">
-                    <div style="font-family:monospace;font-size:12px;flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis">
+                    <div
+                      style="font-family:monospace;font-size:12px;flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap"
+                    >
                       ${rule}
                     </div>
                     <div style="display:flex;align-items:center;gap:4px">
-                      <button
-                        type="button"
-                        class="md-switch"
-                        role="switch"
-                        aria-checked=${String(active)}
-                        @click=${() => void store.setWebBlocked(rule, !active)}
-                      ></button>
+                      ${renderCommitmentSwitch({
+                        locked: active,
+                        pendingAt: snap.pending_web_removals[rule],
+                        busy: store.isRuleBusy(`web:${rule}`),
+                        nowMs: store.nowMs,
+                        ariaLabel: `Block ${rule}`,
+                        onLock: () => void store.setWebBlocked(rule, true),
+                        onUnlock: () => void store.setWebBlocked(rule, false),
+                      })}
                       <button
                         type="button"
                         class="cr-icon-btn"

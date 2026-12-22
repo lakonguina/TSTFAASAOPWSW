@@ -75,33 +75,41 @@ export function renderNewTabPage(store: StoreController): TemplateResult {
           class="cr-card"
           style="width:100%;max-width:560px;padding:12px 16px;display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap"
         >
-          <div style="display:flex;align-items:center;gap:10px">
-            <span style="color:var(--cr-primary)">${CHROME_ICONS.shield}</span>
+          <div style="display:flex;align-items:center;gap:12px">
+            <span class="cr-icon-tile blue">${CHROME_ICONS.shieldCheck}</span>
             <div>
               <div style="font-weight:600;font-size:13px">
-                Focus protection · Delay ${delayLabel}
+                Blocking · Delay ${delayLabel}
               </div>
               <div class="cr-row-subtitle">
                 ${blockedCount} active rules · ${snap.rule_lists.length} lists
               </div>
             </div>
           </div>
-          <div style="display:flex;gap:8px">
+          <div style="display:flex;gap:8px;align-items:center">
             <button
               type="button"
               class="cr-btn cr-btn-tonal"
               @click=${() => store.openSidePanel('focus')}
             >
-              ${CHROME_ICONS.lists}
-              <span>Lists</span>
+              ${CHROME_ICONS.shield}
+              <span>Blocking</span>
             </button>
             <button
               type="button"
-              class="cr-btn cr-btn-outline"
+              class="cr-icon-btn"
+              title="Customize theme & appearance"
+              @click=${() => store.openSettingsTab('appearance')}
+            >
+              ${CHROME_ICONS.palette}
+            </button>
+            <button
+              type="button"
+              class="cr-icon-btn"
+              title="Settings"
               @click=${() => store.openSettingsTab('commitment')}
             >
               ${CHROME_ICONS.settings}
-              <span>Settings</span>
             </button>
           </div>
         </div>

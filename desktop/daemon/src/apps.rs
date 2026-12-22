@@ -65,51 +65,117 @@ fn xdg_application_dirs() -> Vec<PathBuf> {
         .collect()
 }
 
+fn rank_icon_subdir(name: &str) -> u8 {
+    let lower = name.to_ascii_lowercase();
+    if lower == "scalable" {
+        0
+    } else if lower.starts_with("256") {
+        1
+    } else if lower.starts_with("192") {
+        2
+    } else if lower.starts_with("128") {
+        3
+    } else if lower.starts_with("512") {
+        4
+    } else if lower.starts_with("96") {
+        5
+    } else if lower.starts_with("64") {
+        6
+    } else if lower.starts_with("48") {
+        7
+    } else if lower == "0x0" || lower.starts_with("1024") {
+        8
+    } else if lower.starts_with("36") || lower.starts_with("32") {
+        9
+    } else if lower.starts_with("24") || lower.starts_with("22") {
+        10
+    } else if lower.starts_with("16") {
+        11
+    } else if lower.contains("symbolic") {
+        30
+    } else {
+        15
+    }
+}
+
+fn rank_theme_name(name: &str) -> u8 {
+    match name.to_ascii_lowercase().as_str() {
+        "hicolor" => 0,
+        "papirus" | "papirus-dark" => 1,
+        "adwaita" => 2,
+        "breeze" | "yaru" => 3,
+        _ => 5,
+    }
+}
+
+fn sorted_subdirs(dir: &Path, rank_fn: fn(&str) -> u8) -> Vec<String> {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut names: Vec<String> = entries
+        .flatten()
+        .filter_map(|e| {
+            let p = e.path();
+            if !p.is_dir() {
+                return None;
+            }
+            let name = e.file_name().to_str()?.to_string();
+            if name == "cursors" {
+                return None;
+            }
+            Some(name)
+        })
+        .collect();
+    names.sort_by_key(|n| (rank_fn(n), n.clone()));
+    names
+}
+
 fn build_icon_search_dirs() -> Vec<PathBuf> {
+    let roots = xdg_data_roots();
+    let mut icon_roots = Vec::new();
+    if let Ok(home) = env::var("HOME") {
+        let legacy_icons = PathBuf::from(home).join(".icons");
+        if legacy_icons.is_dir() {
+            icon_roots.push(legacy_icons);
+        }
+    }
+    for root in &roots {
+        let ir = root.join("icons");
+        if ir.is_dir() && !icon_roots.contains(&ir) {
+            icon_roots.push(ir);
+        }
+    }
+
     let mut dirs = Vec::new();
-    let themes = ["hicolor", "Papirus", "Adwaita", "breeze", "Yaru", "gnome"];
-    let sizes = [
-        "128x128",
-        "64x64",
-        "48x48",
-        "256x256",
-        "192x192",
-        "512x512",
-        "1024x1024",
-        "scalable",
-        "96x96",
-        "32x32",
-        "symbolic",
-    ];
-    let contexts = [
-        "apps",
-        "categories",
-        "devices",
-        "places",
-        "status",
-        "legacy",
-    ];
-    for root in xdg_data_roots() {
-        let icons_root = root.join("icons");
-        for theme in themes {
-            for size in sizes {
-                for ctx in contexts {
-                    let candidate = icons_root.join(theme).join(size).join(ctx);
-                    if candidate.is_dir() {
-                        dirs.push(candidate);
+    let mut symbolic_dirs = Vec::new();
+
+    for icons_root in icon_roots {
+        for theme in sorted_subdirs(&icons_root, rank_theme_name) {
+            let tp = icons_root.join(&theme);
+            for sub1 in sorted_subdirs(&tp, rank_icon_subdir) {
+                let p1 = tp.join(&sub1);
+                let is_sym1 = sub1.to_ascii_lowercase().contains("symbolic");
+                for sub2 in sorted_subdirs(&p1, rank_icon_subdir) {
+                    let p2 = p1.join(&sub2);
+                    if is_sym1 || sub2.to_ascii_lowercase().contains("symbolic") {
+                        symbolic_dirs.push(p2);
+                    } else {
+                        dirs.push(p2);
                     }
                 }
-            }
-            let flat_apps = icons_root.join(theme).join("apps").join("48");
-            if flat_apps.is_dir() {
-                dirs.push(flat_apps);
+                if is_sym1 {
+                    symbolic_dirs.push(p1);
+                } else {
+                    dirs.push(p1);
+                }
             }
         }
-        if icons_root.is_dir() {
-            dirs.push(icons_root);
-        }
+        dirs.push(icons_root);
+    }
+
+    for root in &roots {
         let pixmaps = root.join("pixmaps");
-        if pixmaps.is_dir() {
+        if pixmaps.is_dir() && !dirs.contains(&pixmaps) {
             dirs.push(pixmaps);
         }
     }
@@ -117,6 +183,7 @@ fn build_icon_search_dirs() -> Vec<PathBuf> {
     if usr_pixmaps.is_dir() && !dirs.contains(&usr_pixmaps) {
         dirs.push(usr_pixmaps);
     }
+    dirs.extend(symbolic_dirs);
     dirs
 }
 
@@ -142,7 +209,7 @@ pub fn resolve_desktop_icon(icon_raw: &str, search_dirs: &[PathBuf]) -> Option<S
     }
     let direct = Path::new(trimmed);
     if direct.is_absolute() {
-        if is_supported_icon_file(direct) {
+        if direct.is_file() {
             return Some(trimmed.to_string());
         }
         return None;

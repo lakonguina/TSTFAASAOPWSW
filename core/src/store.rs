@@ -16,7 +16,6 @@ use crate::pending::{at_slice, by_kind_slice, delay_slice, PendingQueue};
 use crate::time;
 use crate::url_rules;
 
-const GRACE_MS: i64 = 8_000;
 const SCHED_SEP: char = '\u{001E}';
 
 /// Persistent state + self-commitment rules (Pluckeye-style):
@@ -358,22 +357,6 @@ impl Store {
         now_ms + self.delay_unit_to_ms(self.state.delay_minutes)
     }
 
-    fn record_tighten(&mut self, key: String, now_ms: i64) {
-        self.state.tighten_at.insert(key, now_ms);
-    }
-
-    fn in_grace(&self, key: &str, now_ms: i64) -> bool {
-        self.state
-            .tighten_at
-            .get(key)
-            .map(|&t| now_ms - t < GRACE_MS)
-            .unwrap_or(false)
-    }
-
-    fn clear_tighten(&mut self, key: &str) {
-        self.state.tighten_at.remove(key);
-    }
-
     pub fn list_delay_minutes(&self, list_id: &str) -> Option<i64> {
         self.state.list_delays.get(list_id).copied()
     }
@@ -447,7 +430,7 @@ impl Store {
         self.block_app_at(pkg, time::now_ms());
     }
 
-    pub fn block_app_at(&mut self, pkg: &str, now_ms: i64) {
+    pub fn block_app_at(&mut self, pkg: &str, _now_ms: i64) {
         let lower = pkg.trim().to_ascii_lowercase();
         if matches!(
             lower.as_str(),
@@ -465,7 +448,6 @@ impl Store {
         self.state.blocked_apps.insert(pkg.to_string());
         self.state.install_blocked.insert(pkg.to_string());
         self.state.known_apps.insert(pkg.to_string());
-        self.record_tighten(ScheduleKeys::app(pkg), now_ms);
     }
 
     pub fn unblock_app(&mut self, pkg: &str) {
@@ -474,10 +456,9 @@ impl Store {
 
     pub fn unblock_app_at(&mut self, pkg: &str, now_ms: i64) {
         let key = ScheduleKeys::app(pkg);
-        if self.effective_delay_for(&key) <= 0 || self.in_grace(&key, now_ms) {
+        if self.effective_delay_for(&key) <= 0 {
             self.state.blocked_apps.remove(pkg);
             self.state.install_blocked.remove(pkg);
-            self.clear_tighten(&key);
         } else if self.pending_unblock_at(pkg).is_none() && self.state.blocked_apps.contains(pkg) {
             let eff = self.effective_instant_for(&key, now_ms);
             self.pending_mut().add(PendingKind::UnblockApp, pkg, eff);
@@ -488,10 +469,9 @@ impl Store {
         self.block_web_at(pattern, time::now_ms());
     }
 
-    pub fn block_web_at(&mut self, pattern: &str, now_ms: i64) {
+    pub fn block_web_at(&mut self, pattern: &str, _now_ms: i64) {
         self.pending_mut().cancel(PendingKind::RemoveWeb, pattern);
         self.state.blocked_web.insert(pattern.to_string());
-        self.record_tighten(ScheduleKeys::web(pattern), now_ms);
     }
 
     pub fn unblock_web(&mut self, pattern: &str) {
@@ -500,9 +480,8 @@ impl Store {
 
     pub fn unblock_web_at(&mut self, pattern: &str, now_ms: i64) {
         let key = ScheduleKeys::web(pattern);
-        if self.effective_delay_for(&key) <= 0 || self.in_grace(&key, now_ms) {
+        if self.effective_delay_for(&key) <= 0 {
             self.state.blocked_web.remove(pattern);
-            self.clear_tighten(&key);
         } else if self.pending_web_removal_at(pattern).is_none()
             && self.state.blocked_web.contains(pattern)
         {
@@ -515,10 +494,9 @@ impl Store {
         self.enable_element_at(id, time::now_ms());
     }
 
-    pub fn enable_element_at(&mut self, id: &str, now_ms: i64) {
+    pub fn enable_element_at(&mut self, id: &str, _now_ms: i64) {
         self.pending_mut().cancel(PendingKind::DisableElement, id);
         self.state.enabled_elements.insert(id.to_string());
-        self.record_tighten(ScheduleKeys::elem(id), now_ms);
     }
 
     pub fn disable_element(&mut self, id: &str) {
@@ -527,9 +505,8 @@ impl Store {
 
     pub fn disable_element_at(&mut self, id: &str, now_ms: i64) {
         let key = ScheduleKeys::elem(id);
-        if self.effective_delay_for(&key) <= 0 || self.in_grace(&key, now_ms) {
+        if self.effective_delay_for(&key) <= 0 {
             self.state.enabled_elements.remove(id);
-            self.clear_tighten(&key);
         } else if self.pending_element_at(id).is_none() && self.state.enabled_elements.contains(id)
         {
             let eff = self.effective_instant_for(&key, now_ms);
@@ -662,7 +639,7 @@ impl Store {
 
     pub fn delete_user_rule_at(&mut self, pattern: &str, now_ms: i64) {
         let key = ScheduleKeys::web(pattern);
-        if self.effective_delay_for(&key) <= 0 || self.in_grace(&key, now_ms) {
+        if self.effective_delay_for(&key) <= 0 {
             self.remove_user_rule(pattern);
         } else {
             self.unblock_web_at(pattern, now_ms);

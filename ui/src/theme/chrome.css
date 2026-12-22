@@ -1,6 +1,8 @@
 /**
- * Google Chrome Refresh (Material 3 / GM3) Design System.
- * Adaptive Light & Dark themes matching Chrome Desktop & Chrome Android.
+ * Google Chrome Refresh + Material You Tonal Design System.
+ * Default signature palette: Calming Sage / Emerald (Google Digital Wellbeing),
+ * with user-selectable Material You seeds (Sage, Cobalt, Lavender, Terracotta)
+ * and Light / Dark / System appearance modes.
  */
 
 @font-face {
@@ -10,78 +12,194 @@
   font-display: swap;
 }
 
-:root {
+/* ============================================================================
+ * 1. Material You Tonal Palettes (Light & Dark)
+ * ========================================================================== */
+
+:root,
+html[data-resolved-scheme='light'][data-theme-seed='sage'],
+html[data-resolved-scheme='light'] {
   --font-sans: 'InterVar', system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
   --tst-top-inset: env(safe-area-inset-top, 0px);
   --tst-bottom-inset: env(safe-area-inset-bottom, 0px);
 
-  /* Chrome Refresh Light Palette (GM3) */
-  --cr-tabstrip-bg: #dee1e6;
-  --cr-toolbar-bg: #ffffff;
-  --cr-omnibox-bg: #edf2fa;
-  --cr-omnibox-hover: #e2e9f5;
+  /* Sage / Emerald Calm (Light — Google Digital Wellbeing) */
+  --cr-tabstrip-bg: #d7e3dc;
+  --cr-toolbar-bg: #f9fcfa;
+  --cr-omnibox-bg: #e7f0ea;
+  --cr-omnibox-hover: #dde9e2;
   --cr-omnibox-focus-bg: #ffffff;
-  --cr-surface: #f8fafd;
+  --cr-surface: #f2f7f4;
   --cr-card-bg: #ffffff;
-  --cr-card-hover: #f1f5fb;
+  --cr-card-hover: #edf5f0;
   --cr-elevated-bg: #ffffff;
-  --cr-border: #dadce0;
-  --cr-divider: #e8eaed;
-  --cr-text-primary: #1f1f1f;
-  --cr-text-secondary: #444746;
-  --cr-text-muted: #747775;
+  --cr-border: #cddbd2;
+  --cr-divider: #dfe9e2;
+  --cr-text-primary: #18201c;
+  --cr-text-secondary: #414d46;
+  --cr-text-muted: #6c7a72;
+  --cr-primary: #146c43;
+  --cr-primary-hover: #0e5534;
+  --cr-on-primary: #ffffff;
+  --cr-primary-tonal: #c6e7d3;
+  --cr-on-primary-tonal: #072716;
+  --cr-danger: #b3261e;
+  --cr-danger-tonal: #f9dedc;
+  --cr-success: #146c43;
+  --cr-success-tonal: #c6e7d3;
+  --cr-warning-tonal: #fdecc8;
+  --cr-on-warning: #6e3d00;
+  --cr-icon-hover: rgba(20, 44, 32, 0.08);
+  --cr-icon-active: rgba(20, 44, 32, 0.14);
+  --cr-scrim: rgba(14, 24, 19, 0.36);
+  --cr-shadow-menu: 0 6px 20px rgba(15, 32, 24, 0.14), 0 1px 3px rgba(15, 32, 24, 0.08);
+  --cr-shadow-card: 0 1px 2px rgba(15, 32, 24, 0.06), 0 1px 3px 1px rgba(15, 32, 24, 0.03);
+}
+
+html[data-resolved-scheme='dark'][data-theme-seed='sage'],
+html[data-resolved-scheme='dark'] {
+  /* Sage / Emerald Calm (Dark — Google Digital Wellbeing) */
+  --cr-tabstrip-bg: #141a17;
+  --cr-toolbar-bg: #1f2723;
+  --cr-omnibox-bg: #161d19;
+  --cr-omnibox-hover: #1c2520;
+  --cr-omnibox-focus-bg: #161d19;
+  --cr-surface: #171e1a;
+  --cr-card-bg: #212a25;
+  --cr-card-hover: #28332d;
+  --cr-elevated-bg: #232d27;
+  --cr-border: #35433b;
+  --cr-divider: #2b3730;
+  --cr-text-primary: #e1e8e4;
+  --cr-text-secondary: #bfc9c3;
+  --cr-text-muted: #88958e;
+  --cr-primary: #80d6a3;
+  --cr-primary-hover: #9be2b8;
+  --cr-on-primary: #05381e;
+  --cr-primary-tonal: #164e32;
+  --cr-on-primary-tonal: #c6e7d3;
+  --cr-danger: #f2b8b5;
+  --cr-danger-tonal: #601410;
+  --cr-success: #80d6a3;
+  --cr-success-tonal: #164e32;
+  --cr-warning-tonal: #4d3506;
+  --cr-on-warning: #ffdf9e;
+  --cr-icon-hover: rgba(225, 232, 228, 0.08);
+  --cr-icon-active: rgba(225, 232, 228, 0.14);
+  --cr-scrim: rgba(0, 0, 0, 0.56);
+  --cr-shadow-menu: 0 8px 24px rgba(0, 0, 0, 0.48), 0 0 0 1px rgba(255, 255, 255, 0.06);
+  --cr-shadow-card: 0 1px 3px rgba(0, 0, 0, 0.3);
+}
+
+/* Cobalt / Indigo Chrome Refresh Seed */
+html[data-resolved-scheme='light'][data-theme-seed='cobalt'] {
+  --cr-tabstrip-bg: #d8e2f3;
+  --cr-toolbar-bg: #f9fbff;
+  --cr-omnibox-bg: #e9effa;
+  --cr-omnibox-hover: #dfe8f6;
+  --cr-surface: #f4f7fc;
+  --cr-card-bg: #ffffff;
+  --cr-card-hover: #eef3fb;
+  --cr-border: #ced7e6;
+  --cr-divider: #e1e7f2;
   --cr-primary: #0b57d0;
   --cr-primary-hover: #0842a0;
   --cr-on-primary: #ffffff;
   --cr-primary-tonal: #d3e3fd;
   --cr-on-primary-tonal: #041e49;
-  --cr-danger: #b3261e;
-  --cr-danger-tonal: #f9dedc;
-  --cr-success: #146c2e;
-  --cr-success-tonal: #c4eed0;
-  --cr-warning-tonal: #fef7e0;
-  --cr-on-warning: #754200;
-  --cr-icon-hover: rgba(31, 31, 31, 0.08);
-  --cr-icon-active: rgba(31, 31, 31, 0.14);
-  --cr-scrim: rgba(0, 0, 0, 0.36);
-  --cr-shadow-menu: 0 4px 16px rgba(0, 0, 0, 0.16), 0 1px 3px rgba(0, 0, 0, 0.08);
-  --cr-shadow-card: 0 1px 2px rgba(0, 0, 0, 0.08), 0 1px 3px 1px rgba(0, 0, 0, 0.04);
 }
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    /* Chrome Refresh Dark Palette (GM3) */
-    --cr-tabstrip-bg: #1e1f22;
-    --cr-toolbar-bg: #2b2d30;
-    --cr-omnibox-bg: #1e1f22;
-    --cr-omnibox-hover: #24262a;
-    --cr-omnibox-focus-bg: #1e1f22;
-    --cr-surface: #1f1f1f;
-    --cr-card-bg: #292a2d;
-    --cr-card-hover: #323438;
-    --cr-elevated-bg: #2d2e31;
-    --cr-border: #3c4043;
-    --cr-divider: #35373a;
-    --cr-text-primary: #e3e3e3;
-    --cr-text-secondary: #c4c7c5;
-    --cr-text-muted: #8e918f;
-    --cr-primary: #a8c7fa;
-    --cr-primary-hover: #c2d7fc;
-    --cr-on-primary: #062e6f;
-    --cr-primary-tonal: #0842a0;
-    --cr-on-primary-tonal: #d3e3fd;
-    --cr-danger: #f2b8b5;
-    --cr-danger-tonal: #601410;
-    --cr-success: #6dd58c;
-    --cr-success-tonal: #0f5223;
-    --cr-warning-tonal: #4a3300;
-    --cr-on-warning: #ffdf99;
-    --cr-icon-hover: rgba(232, 234, 237, 0.08);
-    --cr-icon-active: rgba(232, 234, 237, 0.14);
-    --cr-scrim: rgba(0, 0, 0, 0.54);
-    --cr-shadow-menu: 0 8px 24px rgba(0, 0, 0, 0.48), 0 0 0 1px rgba(255, 255, 255, 0.06);
-    --cr-shadow-card: 0 1px 3px rgba(0, 0, 0, 0.32);
-  }
+html[data-resolved-scheme='dark'][data-theme-seed='cobalt'] {
+  --cr-tabstrip-bg: #161920;
+  --cr-toolbar-bg: #222630;
+  --cr-omnibox-bg: #181b23;
+  --cr-omnibox-hover: #1f232d;
+  --cr-omnibox-focus-bg: #181b23;
+  --cr-surface: #181b22;
+  --cr-card-bg: #232731;
+  --cr-card-hover: #2b303c;
+  --cr-elevated-bg: #252a34;
+  --cr-border: #373d4b;
+  --cr-divider: #2d323e;
+  --cr-primary: #a8c7fa;
+  --cr-primary-hover: #c2d7fc;
+  --cr-on-primary: #062e6f;
+  --cr-primary-tonal: #0842a0;
+  --cr-on-primary-tonal: #d3e3fd;
+}
+
+/* Lavender / Violet Material 3 Seed */
+html[data-resolved-scheme='light'][data-theme-seed='lavender'] {
+  --cr-tabstrip-bg: #e4ddf0;
+  --cr-toolbar-bg: #fcfaff;
+  --cr-omnibox-bg: #efeaf8;
+  --cr-omnibox-hover: #e6dff3;
+  --cr-surface: #f7f4fc;
+  --cr-card-bg: #ffffff;
+  --cr-card-hover: #f3effa;
+  --cr-border: #d8d0e6;
+  --cr-divider: #e7e1f2;
+  --cr-primary: #6750a4;
+  --cr-primary-hover: #4f378b;
+  --cr-on-primary: #ffffff;
+  --cr-primary-tonal: #eaddff;
+  --cr-on-primary-tonal: #21005d;
+}
+
+html[data-resolved-scheme='dark'][data-theme-seed='lavender'] {
+  --cr-tabstrip-bg: #1a1720;
+  --cr-toolbar-bg: #262230;
+  --cr-omnibox-bg: #1c1923;
+  --cr-omnibox-hover: #231f2c;
+  --cr-omnibox-focus-bg: #1c1923;
+  --cr-surface: #1b1821;
+  --cr-card-bg: #272330;
+  --cr-card-hover: #302b3b;
+  --cr-elevated-bg: #292533;
+  --cr-border: #403a4c;
+  --cr-divider: #332e3e;
+  --cr-primary: #d0bcff;
+  --cr-primary-hover: #e8ddff;
+  --cr-on-primary: #381e72;
+  --cr-primary-tonal: #4f378b;
+  --cr-on-primary-tonal: #eaddff;
+}
+
+/* Warm Slate / Terracotta Seed */
+html[data-resolved-scheme='light'][data-theme-seed='terracotta'] {
+  --cr-tabstrip-bg: #eaded8;
+  --cr-toolbar-bg: #fffaf8;
+  --cr-omnibox-bg: #f5ebe6;
+  --cr-omnibox-hover: #ede0da;
+  --cr-surface: #faf5f2;
+  --cr-card-bg: #ffffff;
+  --cr-card-hover: #f7efe9;
+  --cr-border: #e0d1ca;
+  --cr-divider: #eee3dd;
+  --cr-primary: #9c4327;
+  --cr-primary-hover: #7d321a;
+  --cr-on-primary: #ffffff;
+  --cr-primary-tonal: #ffdbd0;
+  --cr-on-primary-tonal: #390c00;
+}
+
+html[data-resolved-scheme='dark'][data-theme-seed='terracotta'] {
+  --cr-tabstrip-bg: #1e1816;
+  --cr-toolbar-bg: #2b2320;
+  --cr-omnibox-bg: #211a18;
+  --cr-omnibox-hover: #29201e;
+  --cr-omnibox-focus-bg: #211a18;
+  --cr-surface: #201a18;
+  --cr-card-bg: #2c2421;
+  --cr-card-hover: #362c28;
+  --cr-elevated-bg: #2e2623;
+  --cr-border: #473b36;
+  --cr-divider: #392f2b;
+  --cr-primary: #ffb59e;
+  --cr-primary-hover: #ffcfc0;
+  --cr-on-primary: #5c1904;
+  --cr-primary-tonal: #7b2e15;
+  --cr-on-primary-tonal: #ffdbd0;
 }
 
 *,
@@ -140,7 +258,7 @@ svg {
 }
 
 /* ============================================================================
- * Root App Shell
+ * Root App Shell & Desktop Chrome Tab Strip
  * ========================================================================== */
 
 tst-app {
@@ -162,10 +280,6 @@ tst-app {
   background: var(--cr-toolbar-bg);
   flex-shrink: 0;
 }
-
-/* ============================================================================
- * Desktop Chrome Tab Strip (38px)
- * ========================================================================== */
 
 .cr-tabstrip {
   display: flex;
@@ -348,7 +462,7 @@ tst-app {
 }
 
 /* ============================================================================
- * Chrome Toolbar & Pill Omnibox (Desktop 46px / Mobile 56px)
+ * Chrome Toolbar & Pill Omnibox
  * ========================================================================== */
 
 .cr-toolbar {
@@ -419,7 +533,7 @@ tst-app {
 .cr-omnibox.focused {
   background: var(--cr-omnibox-focus-bg);
   border-color: var(--cr-primary);
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.12);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.1);
 }
 
 .cr-tune-btn {
@@ -430,7 +544,7 @@ tst-app {
   place-items: center;
   color: var(--cr-text-secondary);
   background: var(--cr-toolbar-bg);
-  margin-right: 6px;
+  margin-right: 8px;
   position: relative;
   flex-shrink: 0;
 }
@@ -515,7 +629,6 @@ tst-app {
   place-items: center;
 }
 
-/* Loading bar at bottom edge of toolbar */
 .cr-loading-bar {
   position: absolute;
   left: 0;
@@ -635,7 +748,6 @@ html[data-android-transparent='true'] .cr-viewport {
   z-index: -1;
 }
 
-/* Click-away transparent backdrop when popovers or mobile sheets are open */
 .cr-click-away {
   position: fixed;
   inset: 0;
@@ -643,7 +755,6 @@ html[data-android-transparent='true'] .cr-viewport {
   background: transparent;
 }
 
-/* Link hover URL preview (Chrome bottom-left status bubble) */
 .cr-hover-url {
   position: absolute;
   left: 0;
@@ -663,7 +774,6 @@ html[data-android-transparent='true'] .cr-viewport {
   z-index: 30;
 }
 
-/* Chrome Floating Find-in-page Bar */
 .cr-find-bar {
   position: absolute;
   top: 8px;
@@ -714,8 +824,8 @@ html[data-android-transparent='true'] .cr-viewport {
 .cr-site-popover {
   top: 88px;
   left: 96px;
-  width: min(360px, calc(100vw - 24px));
-  padding: 14px;
+  width: min(364px, calc(100vw - 24px));
+  padding: 16px;
 }
 
 .chrome-shell.is-mobile .cr-site-popover {
@@ -783,7 +893,7 @@ html[data-android-transparent='true'] .cr-viewport {
  * ========================================================================== */
 
 .cr-side-panel {
-  width: 392px;
+  width: 396px;
   flex-shrink: 0;
   background: var(--cr-surface);
   border-left: 1px solid var(--cr-divider);
@@ -874,7 +984,6 @@ html[data-android-transparent='true'] .cr-viewport {
   background: rgba(128, 134, 139, 0.55);
 }
 
-/* Material 3 Segmented Pill Switcher */
 .cr-segmented {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -883,6 +992,10 @@ html[data-android-transparent='true'] .cr-viewport {
   border-radius: 999px;
   background: var(--cr-omnibox-bg);
   flex-shrink: 0;
+}
+
+.cr-segmented.two-cols {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
 }
 
 .cr-seg-btn {
@@ -931,7 +1044,7 @@ html[data-android-transparent='true'] .cr-viewport {
 }
 
 /* ============================================================================
- * Material 3 Switches, Buttons, Inputs, Cards & Lists
+ * Material 3 Switches, Buttons, Inputs, Cards & Icon Tiles
  * ========================================================================== */
 
 .cr-card {
@@ -993,17 +1106,25 @@ html[data-android-transparent='true'] .cr-viewport {
   color: var(--cr-on-warning);
   font-size: 11px;
   font-weight: 600;
+  white-space: nowrap;
 }
 
-/* Authentic Material 3 Switch */
+.cr-switch-cluster {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+/* Authentic 3-State Material 3 Commitment Switch */
 .md-switch {
-  width: 42px;
+  width: 44px;
   height: 24px;
   border-radius: 999px;
   background: var(--cr-omnibox-bg);
   border: 1.5px solid var(--cr-text-muted);
   position: relative;
-  transition: background 140ms ease, border-color 140ms ease;
+  transition: background 150ms ease, border-color 150ms ease, opacity 120ms ease;
   flex-shrink: 0;
 }
 
@@ -1016,7 +1137,7 @@ html[data-android-transparent='true'] .cr-viewport {
   height: 14px;
   border-radius: 50%;
   background: var(--cr-text-secondary);
-  transition: transform 140ms ease, background 140ms ease, width 140ms ease, height 140ms ease;
+  transition: transform 150ms cubic-bezier(0.2, 0, 0, 1), background 150ms ease, width 150ms ease, height 150ms ease;
 }
 
 .md-switch[aria-checked='true'] {
@@ -1025,11 +1146,29 @@ html[data-android-transparent='true'] .cr-viewport {
 }
 
 .md-switch[aria-checked='true']::after {
-  transform: translateX(17px);
+  transform: translateX(18px);
   background: var(--cr-on-primary);
   width: 16px;
   height: 16px;
   top: 2.5px;
+}
+
+.md-switch.is-pending {
+  background: var(--cr-warning-tonal);
+  border-color: var(--cr-on-warning);
+}
+
+.md-switch.is-pending::after {
+  transform: translateX(10px);
+  background: var(--cr-on-warning);
+  width: 15px;
+  height: 15px;
+  top: 3px;
+}
+
+.md-switch.is-busy {
+  opacity: 0.55;
+  pointer-events: none;
 }
 
 .cr-btn {
@@ -1042,6 +1181,7 @@ html[data-android-transparent='true'] .cr-viewport {
   border-radius: 999px;
   font-size: 12.5px;
   font-weight: 600;
+  white-space: nowrap;
   transition: background 120ms ease;
 }
 
@@ -1154,12 +1294,12 @@ html[data-android-transparent='true'] .cr-viewport {
 }
 
 .cr-choice-chip {
-  height: 30px;
+  height: 32px;
   padding: 0 12px;
-  border-radius: 8px;
+  border-radius: 10px;
   border: 1px solid var(--cr-border);
   background: var(--cr-card-bg);
-  font-size: 12px;
+  font-size: 12.5px;
   font-weight: 500;
 }
 
@@ -1168,6 +1308,122 @@ html[data-android-transparent='true'] .cr-viewport {
   color: var(--cr-on-primary-tonal);
   border-color: transparent;
   font-weight: 600;
+}
+
+.cr-icon-tile {
+  width: 36px;
+  height: 36px;
+  border-radius: 10px;
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+}
+
+.cr-icon-tile svg {
+  width: 19px;
+  height: 19px;
+}
+
+.cr-icon-tile.blue {
+  background: var(--cr-primary-tonal);
+  color: var(--cr-on-primary-tonal);
+}
+
+.cr-icon-tile.emerald {
+  background: var(--cr-success-tonal);
+  color: var(--cr-success);
+}
+
+.cr-icon-tile.indigo {
+  background: rgba(103, 80, 164, 0.14);
+  color: #6750a4;
+}
+
+html[data-resolved-scheme='dark'] .cr-icon-tile.indigo {
+  background: rgba(208, 188, 255, 0.18);
+  color: #eaddff;
+}
+
+.cr-icon-tile.surface {
+  background: var(--cr-omnibox-bg);
+  border: 1px solid var(--cr-divider);
+  color: var(--cr-text-secondary);
+}
+
+.cr-icon-tile img {
+  width: 22px;
+  height: 22px;
+  border-radius: 5px;
+  object-fit: contain;
+}
+
+html[data-resolved-scheme='dark'] .cr-icon-tile.is-symbolic img {
+  filter: brightness(2.5);
+}
+
+.cr-subpanel {
+  background: var(--cr-omnibox-bg);
+  border-top: 1px solid var(--cr-divider);
+  padding: 4px 0;
+}
+
+.cr-subrow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 46px;
+  padding: 8px 16px 8px 20px;
+}
+
+.cr-subrow + .cr-subrow {
+  border-top: 1px solid var(--cr-divider);
+}
+
+.cr-subrow-label {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--cr-text-primary);
+  white-space: nowrap;
+}
+
+/* Material You Customize Chrome Theme Swatches */
+.cr-theme-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(132px, 1fr));
+  gap: 10px;
+  padding: 14px 16px;
+}
+
+.cr-theme-card {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 14px;
+  border: 1.5px solid var(--cr-divider);
+  background: var(--cr-omnibox-bg);
+  text-align: left;
+  transition: border-color 140ms ease, background 140ms ease;
+}
+
+.cr-theme-card:hover {
+  background: var(--cr-omnibox-hover);
+}
+
+.cr-theme-card.selected {
+  border-color: var(--cr-primary);
+  background: var(--cr-card-bg);
+}
+
+.cr-swatch-circle {
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  border: 1px solid rgba(0, 0, 0, 0.12);
+  position: relative;
+  overflow: hidden;
 }
 
 /* ============================================================================
@@ -1182,7 +1438,6 @@ html[data-android-transparent='true'] .cr-viewport {
   z-index: 10;
 }
 
-/* Chrome New Tab Page */
 .cr-ntp {
   max-width: 680px;
   margin: 0 auto;
@@ -1212,6 +1467,10 @@ html[data-android-transparent='true'] .cr-viewport {
   align-items: center;
   padding: 0 16px;
   gap: 12px;
+}
+
+.cr-ntp-search:focus-within {
+  border-color: var(--cr-primary);
 }
 
 .cr-ntp-search input {
@@ -1267,7 +1526,6 @@ html[data-android-transparent='true'] .cr-viewport {
   text-overflow: ellipsis;
 }
 
-/* `chrome://settings` Layout */
 .cr-settings-layout {
   display: flex;
   min-height: 100%;
@@ -1325,17 +1583,20 @@ html[data-android-transparent='true'] .cr-viewport {
   width: 100%;
   display: flex;
   flex-direction: column;
-  gap: 20px;
+  gap: 18px;
+}
+
+.cr-settings-main > * {
+  flex-shrink: 0;
 }
 
 .cr-section-header {
   font-size: 14px;
   font-weight: 600;
   color: var(--cr-primary);
-  margin: 4px 0 -8px 4px;
+  margin: 4px 0 -6px 4px;
 }
 
-/* Blocked Page */
 .cr-blocked-page {
   position: absolute;
   inset: 0;
@@ -1371,7 +1632,6 @@ html[data-android-transparent='true'] .cr-viewport {
   height: 28px;
 }
 
-/* Mobile Chrome Tab Grid */
 .cr-mobile-tabs-overlay {
   position: fixed;
   inset: 0;
@@ -1408,7 +1668,6 @@ html[data-android-transparent='true'] .cr-viewport {
   border-color: var(--cr-primary);
 }
 
-/* Modal Dialog & Toast */
 .cr-dialog-scrim {
   position: fixed;
   inset: 0;
@@ -1460,78 +1719,4 @@ html[data-android-transparent='true'] .cr-viewport {
   box-shadow: var(--cr-shadow-menu);
   z-index: 120;
   pointer-events: none;
-}
-
-.cr-icon-tile {
-  width: 36px;
-  height: 36px;
-  border-radius: 10px;
-  display: grid;
-  place-items: center;
-  flex-shrink: 0;
-}
-
-.cr-icon-tile svg {
-  width: 19px;
-  height: 19px;
-}
-
-.cr-icon-tile.blue {
-  background: var(--cr-primary-tonal);
-  color: var(--cr-on-primary-tonal);
-}
-
-.cr-icon-tile.emerald {
-  background: var(--cr-success-tonal);
-  color: var(--cr-success);
-}
-
-.cr-icon-tile.indigo {
-  background: rgba(124, 77, 255, 0.14);
-  color: #651fff;
-}
-
-@media (prefers-color-scheme: dark) {
-  .cr-icon-tile.indigo {
-    background: rgba(179, 136, 255, 0.18);
-    color: #d1c4e9;
-  }
-}
-
-.cr-icon-tile.surface {
-  background: var(--cr-omnibox-bg);
-  border: 1px solid var(--cr-divider);
-  color: var(--cr-text-secondary);
-}
-
-.cr-icon-tile img {
-  width: 22px;
-  height: 22px;
-  border-radius: 5px;
-  object-fit: contain;
-}
-
-@media (prefers-color-scheme: dark) {
-  .cr-icon-tile img[src$='#symbolic'] {
-    filter: brightness(2.4);
-  }
-}
-
-.cr-subpanel {
-  background: var(--cr-omnibox-bg);
-  border-top: 1px solid var(--cr-divider);
-  padding: 6px 0;
-}
-
-.cr-subrow {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  min-height: 46px;
-  padding: 8px 16px 8px 20px;
-}
-
-.cr-subrow + .cr-subrow {
-  border-top: 1px solid var(--cr-divider);
 }

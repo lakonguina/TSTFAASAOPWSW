@@ -8,12 +8,9 @@ import {html, nothing, type TemplateResult} from 'lit';
 
 import {CHROME_ICONS} from '../icons/chrome_icons.ts';
 import type {StoreController} from '../state/store_controller.ts';
-import {
-  assignedListForFacet,
-  formatCountdown,
-  formatScheduleSummary,
-} from '../utils/format.ts';
+import {assignedListForFacet, formatScheduleSummary} from '../utils/format.ts';
 import {hostOf, isHttpUrl, matchesDomain, pathOf} from '../utils/url.ts';
+import {renderCommitmentSwitch} from './tst-switch.ts';
 
 export function renderSitePopover(store: StoreController): TemplateResult {
   const snap = store.snapshot;
@@ -37,14 +34,13 @@ export function renderSitePopover(store: StoreController): TemplateResult {
           @click=${() => store.openSidePanel('focus')}
         >
           ${CHROME_ICONS.lists}
-          <span>Open Focus &amp; Lists panel</span>
+          <span>Open Blocking</span>
         </button>
       </div>
     `;
   }
 
   const isSiteBlocked = snap.blocked_web.includes(domain);
-  const pendingSiteUnblock = snap.pending_web_removals[domain];
   const currentPath = pathOf(tab.url);
   const pathPattern = currentPath ? `${domain}${currentPath}` : '';
   const isPathBlocked =
@@ -64,14 +60,16 @@ export function renderSitePopover(store: StoreController): TemplateResult {
 
   return html`
     <div class="cr-popover cr-site-popover" role="dialog" aria-label="Site controls">
-      <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:10px">
-        <div>
-          <div style="font-size:14.5px;font-weight:600">${domain}</div>
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:12px">
+        <div style="min-width:0">
+          <div style="font-size:14.5px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">
+            ${domain}
+          </div>
           <div class="cr-row-subtitle">${scheduleSummary}</div>
         </div>
         <select
           class="cr-side-select"
-          style="flex:0 0 auto;width:auto;max-width:130px;height:28px;font-size:12px"
+          style="flex:0 0 auto;width:auto;max-width:136px;height:30px;font-size:12px"
           title="Assigned list"
           @change=${(e: Event) => {
             const val = (e.target as HTMLSelectElement).value;
@@ -81,7 +79,9 @@ export function renderSitePopover(store: StoreController): TemplateResult {
           ${editableLists.map(
             (list) => html`
               <option value=${list.id} ?selected=${list.id === currentListId}>
-                ${list.name}
+                ${list.is_default && list.name.toLowerCase() === 'my rules'
+                  ? 'Default rules'
+                  : list.name}
               </option>
             `,
           )}
@@ -91,23 +91,18 @@ export function renderSitePopover(store: StoreController): TemplateResult {
       <div class="cr-card">
         <div class="cr-row">
           <div class="cr-row-body">
-            <div class="cr-row-title">Block ${domain}</div>
-            <div class="cr-row-subtitle">
-              ${pendingSiteUnblock !== undefined
-                ? html`<span class="cr-pending-chip">
-                    Unblocks in ${formatCountdown(pendingSiteUnblock, store.nowMs)}
-                  </span>`
-                : 'Blocks entire domain across browser & DNS'}
-            </div>
+            <div class="cr-row-title">Block website</div>
+            <div class="cr-row-subtitle">Blocks ${domain} across browser &amp; DNS</div>
           </div>
-          <button
-            type="button"
-            class="md-switch"
-            role="switch"
-            aria-label="Block entire domain"
-            aria-checked=${String(isSiteBlocked)}
-            @click=${() => void store.setWebBlocked(domain, !isSiteBlocked)}
-          ></button>
+          ${renderCommitmentSwitch({
+            locked: isSiteBlocked,
+            pendingAt: snap.pending_web_removals[domain],
+            busy: store.isRuleBusy(webFacet),
+            nowMs: store.nowMs,
+            ariaLabel: `Block ${domain}`,
+            onLock: () => void store.setWebBlocked(domain, true),
+            onUnlock: () => void store.setWebBlocked(domain, false),
+          })}
         </div>
 
         ${pathPattern
@@ -115,19 +110,17 @@ export function renderSitePopover(store: StoreController): TemplateResult {
               <div class="cr-row">
                 <div class="cr-row-body">
                   <div class="cr-row-title">Block path ${currentPath}</div>
-                  <div class="cr-row-subtitle">Only lock this section of ${domain}</div>
+                  <div class="cr-row-subtitle">Only lock this section</div>
                 </div>
-                <button
-                  type="button"
-                  class="md-switch"
-                  role="switch"
-                  aria-label="Block current path"
-                  aria-checked=${String(isPathBlocked)}
-                  @click=${() =>
-                    isPathBlocked
-                      ? void store.deletePathRule(pathPattern)
-                      : void store.addPathRule(pathPattern)}
-                ></button>
+                ${renderCommitmentSwitch({
+                  locked: isPathBlocked,
+                  pendingAt: snap.pending_web_removals[pathPattern],
+                  busy: store.isRuleBusy(`web:${pathPattern}`),
+                  nowMs: store.nowMs,
+                  ariaLabel: `Block ${pathPattern}`,
+                  onLock: () => void store.addPathRule(pathPattern),
+                  onUnlock: () => void store.deletePathRule(pathPattern),
+                })}
               </div>
             `
           : nothing}
@@ -142,28 +135,21 @@ export function renderSitePopover(store: StoreController): TemplateResult {
               ${siteElements.map((elem) => {
                 const elemId = `${elem.site}|${elem.name}`;
                 const enabled = snap.enabled_elements.includes(elemId);
-                const pendingAt = snap.pending_elements[elemId];
                 return html`
                   <div class="cr-row">
                     <div class="cr-row-body">
                       <div class="cr-row-title">${elem.name}</div>
-                      ${pendingAt !== undefined
-                        ? html`<div class="cr-row-subtitle">
-                            <span class="cr-pending-chip">
-                              Unhides in ${formatCountdown(pendingAt, store.nowMs)}
-                            </span>
-                          </div>`
-                        : nothing}
                     </div>
-                    <button
-                      type="button"
-                      class="md-switch"
-                      role="switch"
-                      aria-label=${`Hide ${elem.name}`}
-                      aria-checked=${String(enabled)}
-                      @click=${() =>
-                        void store.setElementEnabled(elemId, !enabled)}
-                    ></button>
+                    ${renderCommitmentSwitch({
+                      locked: enabled,
+                      pendingAt: snap.pending_elements[elemId],
+                      busy: store.isRuleBusy(`elem:${elemId}`),
+                      nowMs: store.nowMs,
+                      ariaLabel: `Hide ${elem.name}`,
+                      onLock: () => void store.setElementEnabled(elemId, true),
+                      onUnlock: () =>
+                        void store.setElementEnabled(elemId, false),
+                    })}
                   </div>
                 `;
               })}
@@ -171,7 +157,7 @@ export function renderSitePopover(store: StoreController): TemplateResult {
           `
         : nothing}
 
-      <div style="display:flex;gap:8px;margin-top:12px">
+      <div style="display:flex;gap:8px;margin-top:14px">
         <button
           type="button"
           class="cr-btn cr-btn-outline"
@@ -193,7 +179,7 @@ export function renderSitePopover(store: StoreController): TemplateResult {
           @click=${() => store.openSidePanel('focus')}
         >
           ${CHROME_ICONS.sidePanel}
-          <span>All Lists</span>
+          <span>Blocking</span>
         </button>
       </div>
     </div>

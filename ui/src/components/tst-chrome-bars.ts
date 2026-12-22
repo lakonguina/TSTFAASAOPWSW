@@ -300,7 +300,7 @@ export function renderChromeToolbar(store: StoreController): TemplateResult {
             <button
               type="button"
               class="cr-icon-btn ${store.sidePanelOpen ? 'active' : ''}"
-              title="Toggle Focus & Lists side panel"
+              title="Toggle Blocking side panel"
               @click=${() => store.toggleSidePanel('focus')}
             >
               ${CHROME_ICONS.sidePanel}
@@ -465,8 +465,8 @@ export function renderAppMenu(store: StoreController): TemplateResult {
         class="cr-menu-item"
         @click=${() => store.openSidePanel('focus')}
       >
-        ${CHROME_ICONS.lists}
-        <span>Focus &amp; Rule Lists</span>
+        ${CHROME_ICONS.shield}
+        <span>Blocking</span>
       </button>
       <button
         type="button"

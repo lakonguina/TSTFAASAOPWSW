@@ -1,14 +1,19 @@
 /**
  * @fileoverview Tier 3 Google Chrome Settings internal page (`tst://settings`),
- * modeled directly after `chrome://settings` with a left navigation rail,
- * centered 680px Material 3 cards, installed OS applications manager, DNS/VPN
- * controls, auto-updater, and isolated DEV sandbox tools.
+ * modeled after `chrome://settings` with Commitment, Material You Appearance
+ * ("Customize Chrome"), Applications, Lists & Blocklists, Network & DNS,
+ * About & Updates, and isolated DEV sandbox tools.
  */
 
 import {html, nothing, type TemplateResult} from 'lit';
 
 import {CHROME_ICONS} from '../icons/chrome_icons.ts';
-import type {SettingsSection, Snapshot} from '../model/types.ts';
+import type {
+  ColorMode,
+  SettingsSection,
+  Snapshot,
+  ThemeSeed,
+} from '../model/types.ts';
 import type {StoreController} from '../state/store_controller.ts';
 import {
   assignedListForFacet,
@@ -17,6 +22,7 @@ import {
   formatScheduleSummary,
 } from '../utils/format.ts';
 import {renderAppIconTile, renderListSummaryRow} from './tst-side-panel.ts';
+import {renderCommitmentSwitch} from './tst-switch.ts';
 
 export function renderSettingsPage(store: StoreController): TemplateResult {
   const snap = store.snapshot;
@@ -30,6 +36,7 @@ export function renderSettingsPage(store: StoreController): TemplateResult {
     icon: TemplateResult | unknown;
   }> = [
     {id: 'commitment', label: 'Commitment', icon: CHROME_ICONS.schedule},
+    {id: 'appearance', label: 'Appearance', icon: CHROME_ICONS.palette},
     {id: 'apps', label: 'Applications', icon: CHROME_ICONS.apps},
     {id: 'lists', label: 'Lists & Blocklists', icon: CHROME_ICONS.lists},
     {id: 'network', label: 'Network & DNS', icon: CHROME_ICONS.shield},
@@ -53,9 +60,7 @@ export function renderSettingsPage(store: StoreController): TemplateResult {
                 class="cr-rail-item ${store.settingsSection === item.id
                   ? 'selected'
                   : ''}"
-                @click=${() => {
-                  store.setSettingsSection(item.id);
-                }}
+                @click=${() => store.setSettingsSection(item.id)}
               >
                 ${item.icon}
                 <span>${item.label}</span>
@@ -67,15 +72,17 @@ export function renderSettingsPage(store: StoreController): TemplateResult {
         <main class="cr-settings-main">
           ${store.settingsSection === 'commitment'
             ? renderCommitmentSettings(store, snap)
-            : store.settingsSection === 'apps'
-              ? renderAppsSettings(store, snap)
-              : store.settingsSection === 'lists'
-                ? renderListsSettings(store, snap)
-                : store.settingsSection === 'network'
-                  ? renderNetworkSettings(store, snap)
-                  : store.settingsSection === 'dev' && store.hostInfo.isDev
-                    ? renderDevSettings(store)
-                    : renderAboutSettings(store)}
+            : store.settingsSection === 'appearance'
+              ? renderAppearanceSettings(store)
+              : store.settingsSection === 'apps'
+                ? renderAppsSettings(store, snap)
+                : store.settingsSection === 'lists'
+                  ? renderListsSettings(store, snap)
+                  : store.settingsSection === 'network'
+                    ? renderNetworkSettings(store, snap)
+                    : store.settingsSection === 'dev' && store.hostInfo.isDev
+                      ? renderDevSettings(store)
+                      : renderAboutSettings(store)}
         </main>
       </div>
     </div>
@@ -99,10 +106,11 @@ function renderCommitmentSettings(
             title: 'Global reflection delay',
           })}
       >
+        <span class="cr-icon-tile blue">${CHROME_ICONS.schedule}</span>
         <div class="cr-row-body">
           <div class="cr-row-title">Global reflection delay</div>
           <div class="cr-row-subtitle">
-            Tightening rules is immediate. Loosening waits out this cooldown.
+            Tightening rules is immediate. Loosening always waits out this cooldown.
           </div>
           ${pendingDelay !== null
             ? html`<div style="margin-top:6px">
@@ -117,6 +125,109 @@ function renderCommitmentSettings(
           ${formatDelay(snap.delay_minutes, store.isDevSandbox)}
         </span>
         ${CHROME_ICONS.chevronRight}
+      </div>
+    </div>
+  `;
+}
+
+function renderAppearanceSettings(store: StoreController): TemplateResult {
+  const modes: Array<{id: ColorMode; label: string}> = [
+    {id: 'system', label: 'Device default'},
+    {id: 'light', label: 'Light'},
+    {id: 'dark', label: 'Dark'},
+  ];
+
+  const seeds: Array<{
+    id: ThemeSeed;
+    name: string;
+    subtitle: string;
+    topColor: string;
+    bottomColor: string;
+  }> = [
+    {
+      id: 'sage',
+      name: 'Sage',
+      subtitle: 'Calm emerald',
+      topColor: '#146c43',
+      bottomColor: '#c6e7d3',
+    },
+    {
+      id: 'cobalt',
+      name: 'Cobalt',
+      subtitle: 'Chrome blue',
+      topColor: '#0b57d0',
+      bottomColor: '#d3e3fd',
+    },
+    {
+      id: 'lavender',
+      name: 'Lavender',
+      subtitle: 'Material violet',
+      topColor: '#6750a4',
+      bottomColor: '#eaddff',
+    },
+    {
+      id: 'terracotta',
+      name: 'Terracotta',
+      subtitle: 'Warm slate',
+      topColor: '#9c4327',
+      bottomColor: '#ffdbd0',
+    },
+  ];
+
+  return html`
+    <div class="cr-section-header">Appearance &amp; Material You</div>
+    <div class="cr-card">
+      <div class="cr-row" style="flex-wrap:wrap">
+        <div class="cr-row-body">
+          <div class="cr-row-title">Mode</div>
+          <div class="cr-row-subtitle">
+            Choose Light, Dark, or follow your system theme automatically
+          </div>
+        </div>
+        <div class="cr-segmented" style="min-width:260px">
+          ${modes.map(
+            (m) => html`
+              <button
+                type="button"
+                class="cr-seg-btn ${store.colorMode === m.id ? 'active' : ''}"
+                @click=${() => store.setColorMode(m.id)}
+              >
+                ${m.label}
+              </button>
+            `,
+          )}
+        </div>
+      </div>
+
+      <div style="border-top:1px solid var(--cr-divider)">
+        <div style="padding:14px 16px 2px">
+          <div class="cr-row-title">Browser theme color</div>
+          <div class="cr-row-subtitle">
+            Tints tabs, address bar, cards, and switches using Material You tonal surfaces
+          </div>
+        </div>
+        <div class="cr-theme-grid">
+          ${seeds.map(
+            (seed) => html`
+              <button
+                type="button"
+                class="cr-theme-card ${store.themeSeed === seed.id
+                  ? 'selected'
+                  : ''}"
+                @click=${() => store.setThemeSeed(seed.id)}
+              >
+                <span
+                  class="cr-swatch-circle"
+                  style=${`background:linear-gradient(135deg, ${seed.topColor} 50%, ${seed.bottomColor} 50%)`}
+                ></span>
+                <div style="min-width:0">
+                  <div class="cr-row-title">${seed.name}</div>
+                  <div class="cr-row-subtitle">${seed.subtitle}</div>
+                </div>
+              </button>
+            `,
+          )}
+        </div>
       </div>
     </div>
   `;
@@ -189,17 +300,11 @@ function renderAppsSettings(
                 ${renderAppIconTile(app)}
                 <div class="cr-row-body">
                   <div class="cr-row-title">${app.label}</div>
-                  <div class="cr-row-subtitle">
-                    ${pendingAt !== undefined
-                      ? html`<span class="cr-pending-chip">
-                          Unblocks in ${formatCountdown(pendingAt, store.nowMs)}
-                        </span>`
-                      : schedule}
-                  </div>
+                  <div class="cr-row-subtitle">${schedule}</div>
                 </div>
                 <select
                   class="cr-side-select"
-                  style="width:110px;height:28px;font-size:12px;flex:0 0 auto"
+                  style="width:118px;height:30px;font-size:12px;flex:0 0 auto"
                   @change=${(e: Event) =>
                     void store.assignFacetToList(
                       facet,
@@ -212,7 +317,9 @@ function renderAppsSettings(
                         value=${l.id}
                         ?selected=${l.id === assignedListForFacet(facet, snap)}
                       >
-                        ${l.name}
+                        ${l.is_default && l.name.toLowerCase() === 'my rules'
+                          ? 'Default rules'
+                          : l.name}
                       </option>
                     `,
                   )}
@@ -230,13 +337,15 @@ function renderAppsSettings(
                 >
                   ${CHROME_ICONS.schedule}
                 </button>
-                <button
-                  type="button"
-                  class="md-switch"
-                  role="switch"
-                  aria-checked=${String(blocked)}
-                  @click=${() => void store.setAppBlocked(app.app_id, !blocked)}
-                ></button>
+                ${renderCommitmentSwitch({
+                  locked: blocked,
+                  pendingAt,
+                  busy: store.isRuleBusy(facet),
+                  nowMs: store.nowMs,
+                  ariaLabel: `Block ${app.label}`,
+                  onLock: () => void store.setAppBlocked(app.app_id, true),
+                  onUnlock: () => void store.setAppBlocked(app.app_id, false),
+                })}
               </div>
             `;
           })}
@@ -281,12 +390,16 @@ function renderNetworkSettings(
   snap: Snapshot,
 ): TemplateResult {
   const host = store.hostInfo;
+  const cleanSummary = host.enforcementSummary.replace(/\s+/g, ' ').trim();
+
   return html`
     <div class="cr-section-header">System Enforcement &amp; DNS Firewall</div>
     <div class="cr-card">
       <div class="cr-row">
-        <span style="color:${host.enforcementActive ? 'var(--cr-success)' : 'var(--cr-danger)'}">
-          ${CHROME_ICONS.shield}
+        <span
+          class="cr-icon-tile ${host.enforcementActive ? 'emerald' : 'surface'}"
+        >
+          ${CHROME_ICONS.shieldCheck}
         </span>
         <div class="cr-row-body">
           <div class="cr-row-title">
@@ -294,9 +407,7 @@ function renderNetworkSettings(
               ? 'System-wide protection active'
               : 'System enforcement inactive'}
           </div>
-          <div class="cr-row-subtitle" style="white-space:pre-line">
-            ${host.enforcementSummary}
-          </div>
+          <div class="cr-row-subtitle">${cleanSummary}</div>
         </div>
       </div>
 

@@ -1,6 +1,6 @@
 /**
- * @fileoverview Immutable domain, browser, and host-capability types shared
- * across Desktop (Electron) and Android (Chromium WebView).
+ * @fileoverview Immutable domain, browser, theme, and host-capability types
+ * shared across Desktop (Electron) and Android (Chromium WebView).
  *
  * Follows the Google TypeScript Style Guide: named exports only, readonly
  * data structures, and strict nullability.
@@ -9,8 +9,11 @@
 /** Host platform running the unified Chrome WebUI. */
 export type HostPlatform = 'desktop' | 'android';
 
-/** Execution mode of the underlying enforcement engine. */
-export type BackendMode = 'daemon' | 'local' | 'device_owner' | 'unprivileged';
+/** Material You tonal seed palettes ("Customize Chrome" style). */
+export type ThemeSeed = 'sage' | 'cobalt' | 'lavender' | 'terracotta';
+
+/** Light / Dark appearance preference. */
+export type ColorMode = 'system' | 'light' | 'dark';
 
 /** Internal `tst://` browser pages (analogous to `chrome://`). */
 export type InternalPageKind = 'newtab' | 'settings';
@@ -18,12 +21,13 @@ export type InternalPageKind = 'newtab' | 'settings';
 /** Tabs available inside the Chrome Side Panel / Mobile Bottom Sheet. */
 export type SidePanelSection = 'focus' | 'bookmarks' | 'history' | 'downloads';
 
-/** Sub-categories inside the Focus Side Panel to prevent visual crowding. */
+/** Sub-categories inside the Blocking Side Panel to prevent visual crowding. */
 export type FocusSubTab = 'lists' | 'websites' | 'apps';
 
 /** Sections inside `tst://settings`. */
 export type SettingsSection =
   | 'commitment'
+  | 'appearance'
   | 'apps'
   | 'lists'
   | 'network'
@@ -97,6 +101,7 @@ export interface InstalledApp {
   readonly app_id: string;
   readonly label: string;
   readonly icon_url?: string | null;
+  readonly icon_symbolic?: boolean;
 }
 
 /** Static metadata returned once at startup by `get_meta`. */
@@ -192,10 +197,6 @@ export type ModalDialogState =
       readonly currentName: string;
     }
   | {readonly kind: 'import-blocklist'}
-  | {
-      readonly kind: 'add-list-rules';
-      readonly listId: string;
-    }
   | {
       readonly kind: 'add-path-rule';
       readonly initialDomain: string;

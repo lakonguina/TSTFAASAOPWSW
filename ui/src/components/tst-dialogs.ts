@@ -9,11 +9,9 @@ import {html, nothing, type TemplateResult} from 'lit';
 import {CHROME_ICONS} from '../icons/chrome_icons.ts';
 import type {StoreController} from '../state/store_controller.ts';
 import {
-  buildUnifiedServices,
   formatCountdown,
   formatDelay,
   hhMmToMinutes,
-  isFacetActive,
   minutesToHhMm,
 } from '../utils/format.ts';
 
@@ -408,86 +406,6 @@ export function renderModalDialog(store: StoreController): TemplateResult {
             <button type="submit" class="cr-btn cr-btn-primary">Block</button>
           </div>
         </form>
-      </div>
-    `;
-  }
-
-  if (dialog.kind === 'add-list-rules') {
-    const currentMembers = new Set(snap.list_members[dialog.listId] ?? []);
-    const services = buildUnifiedServices(
-      snap,
-      store.installedApps,
-      store.hostInfo.platform,
-    );
-    const candidates: Array<{facet: string; label: string}> = [];
-    for (const svc of services) {
-      if (svc.domain) {
-        candidates.push({
-          facet: `web:${svc.domain}`,
-          label: `${svc.label} · Website (${svc.domain})`,
-        });
-        for (const elem of store.meta.element_catalog) {
-          if (elem.site === svc.domain) {
-            candidates.push({
-              facet: `elem:${elem.site}|${elem.name}`,
-              label: `${svc.label} · Hide ${elem.name}`,
-            });
-          }
-        }
-      }
-      for (const appId of svc.appIds) {
-        candidates.push({
-          facet: `app:${appId}`,
-          label: `${svc.label} · App`,
-        });
-      }
-    }
-
-    return html`
-      <div class="cr-dialog-scrim" @click=${onBackdropClick}>
-        <div class="cr-dialog">
-          <h2 class="cr-dialog-title">Add rules to list</h2>
-          <div class="cr-card" style="max-height:320px;overflow-y:auto">
-            ${candidates.map((c) => {
-              const inList = currentMembers.has(c.facet);
-              return html`
-                <div
-                  class="cr-row clickable"
-                  @click=${() => {
-                    if (inList) {
-                      void store.assignFacetToList(c.facet, 'default');
-                    } else {
-                      void store.assignFacetToList(c.facet, dialog.listId);
-                      if (!isFacetActive(c.facet, snap)) {
-                        if (c.facet.startsWith('web:')) {
-                          void store.setWebBlocked(c.facet.slice(4), true);
-                        } else if (c.facet.startsWith('elem:')) {
-                          void store.setElementEnabled(c.facet.slice(5), true);
-                        } else if (c.facet.startsWith('app:')) {
-                          void store.setAppBlocked(c.facet.slice(4), true);
-                        }
-                      }
-                    }
-                  }}
-                >
-                  <div class="cr-row-body">
-                    <div class="cr-row-title">${c.label}</div>
-                  </div>
-                  ${inList ? CHROME_ICONS.check : CHROME_ICONS.add}
-                </div>
-              `;
-            })}
-          </div>
-          <div class="cr-dialog-actions">
-            <button
-              type="button"
-              class="cr-btn cr-btn-primary"
-              @click=${() => store.closeDialog()}
-            >
-              Done
-            </button>
-          </div>
-        </div>
       </div>
     `;
   }
