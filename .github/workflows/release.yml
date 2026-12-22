@@ -60,7 +60,13 @@ jobs:
           KS_PASS: ${{ secrets.STORE_PASSWORD }}
         run: |
           if [ -n "${KS_B64}" ]; then
-            printf '%s' "${KS_B64}" | tr -d '[:space:]' | base64 -d > release.keystore || rm -f release.keystore
+            printf '%s' "${KS_B64}" | tr -d '[:space:]"'\''' | base64 --ignore-garbage -d > release.keystore 2>/dev/null || rm -f release.keystore
+            if [ -s release.keystore ] && ! keytool -list -keystore release.keystore -storepass "${KS_PASS}" >/dev/null 2>&1; then
+              if base64 --ignore-garbage -d release.keystore > release.keystore.inner 2>/dev/null && [ -s release.keystore.inner ]; then
+                mv release.keystore.inner release.keystore
+              fi
+            fi
+            rm -f release.keystore.inner
             if [ -s release.keystore ] && ! keytool -list -keystore release.keystore -storepass "${KS_PASS}" >/dev/null 2>&1; then
               echo "::warning::KEYSTORE_BASE64 or STORE_PASSWORD failed keytool validation; falling back to default signing."
               rm -f release.keystore

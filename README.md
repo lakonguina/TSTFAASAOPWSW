@@ -22,9 +22,9 @@ built on a single shared Rust domain engine and a single shared Google `Lit` + M
   across PC and Android:
   - **Site Controls (`tune` icon in Omnibox)** for 1-click site/path blocking & feed hiding.
   - **Chrome Side Panel** (right drawer on PC / sliding bottom sheet on Android) for live
-    *Focus & Lists*, *Bookmarks*, *History*, and *Downloads* alongside the open page.
+    *Blocking* (`Lists`, `Websites`, `Apps`), *Bookmarks*, *History*, and *Downloads* alongside the open page.
   - **`tst://newtab` & `tst://settings`** (`chrome://settings` layout) for global commitment,
-    installed applications, DNS firewall lockdown, and auto-updates.
+    Material You *Appearance* (*Sage* default), installed applications, DNS firewall lockdown, and auto-updates.
 - **`rules/` & `cosmetics.json`** — Shared CSP-immune `document_start` CSS/JS rules hiding
   feeds, Shorts, Reels, comments, thumbnails, and sidebars.
 - **Thin Native Enforcement Hosts (Zero UI logic)**:
