@@ -10,43 +10,50 @@ underestimate them, because they have no physical body — they're purely digita
 
 So don't fight them every day. Commit your devices *for* you, once.
 
-## What it does
+## Architecture (1 Rust Core + 1 Unified Chrome Material 3 UI)
 
-A cross-platform self-discipline browser & blocker (**Android** + **Linux PC**) powered by a
-single shared Rust **`CORE`** and shared cosmetic rule packs:
+A cross-platform self-discipline Chromium browser & system blocker (**Android** + **Linux PC**)
+built on a single shared Rust domain engine and a single shared Google `Lit` + Material 3 WebUI:
 
-- **One-way commitment**: tightening (blocking an app/site, hiding a feed, narrowing hours,
-  lowering a quota, raising the delay) is immediate; loosening always waits for the
-  reflection delay (global or per-list) while staying locked with a live countdown.
-- **Lists & schedules**: organize rules into Spotify-style lists (or imported hosts
-  blocklists), each with optional **allowed hours**, **daily minutes quotas** (shared across
-  web, feeds, and apps), and its own **reflection delay**.
-- **Embedded distraction-free browser**: blocks domains and specific URL paths (e.g.
-  `x.com/explore`), and hides feeds, Shorts, Reels, comments, thumbnails, and sidebars using
-  CSP-immune, language-independent rules shared across Android and PC.
-- **System-level enforcement**:
-  - **Android**: Device Owner (freeze apps, block reinstalls) + always-on local DNS VPN +
-    embedded Chromium `WebView` browser.
-  - **Linux PC**: standalone Chromium (`Electron` + `WebContentsView`) browser + privileged
-    `systemd` daemon (`tst_daemon`) packaged for 1-click `.deb` / `.AppImage` installation.
+- **`core/` & `core-ffi/` (Rust)** — Shared domain engine (`Store`, one-way reflection delay,
+  schedules, daily quotas, rule lists, imported hosts blocklists, URL matching, `document_start`
+  cosmetic script builder, and canonical JSON RPC dispatcher).
+- **`ui/` (`Lit 3` + TypeScript + Material 3)** — Single Chrome Refresh interface shared 100%
+  across PC and Android:
+  - **Site Controls (`tune` icon in Omnibox)** for 1-click site/path blocking & feed hiding.
+  - **Chrome Side Panel** (right drawer on PC / sliding bottom sheet on Android) for live
+    *Focus & Lists*, *Bookmarks*, *History*, and *Downloads* alongside the open page.
+  - **`tst://newtab` & `tst://settings`** (`chrome://settings` layout) for global commitment,
+    installed applications, DNS firewall lockdown, and auto-updates.
+- **`rules/` & `cosmetics.json`** — Shared CSP-immune `document_start` CSS/JS rules hiding
+  feeds, Shorts, Reels, comments, thumbnails, and sidebars.
+- **Thin Native Enforcement Hosts (Zero UI logic)**:
+  - **`app/` (Android)** — Device Owner (`DevicePolicyManager` app freeze + default browser
+    lock) + Always-On local DNS `VpnService` + native 120Hz Chromium `WebView` tab pool.
+  - **`desktop/` (Linux PC)** — Privileged `systemd` daemon (`tst_daemon`: `nftables` DNS
+    redirect + `/etc/hosts` + process enforcer) + Electron Chromium `<webview>` host, packaged
+    for 1-click `.deb` / `.AppImage` installation.
 
-## Project layout
+## Build & Run
 
-- `core/` — Shared Rust domain engine (`Store`, reflection delay, schedules, quotas, lists,
-  blocklists, URL matching, `document_start` cosmetic script builder, reconcile plans).
-- `core-ffi/` — UniFFI bridge exposing `core/` to Android Kotlin (`com.tstfaasaopwsw.core`).
-- `app/` — Android app (Jetpack Compose + Chromium `WebView` + Device Owner + DNS VPN).
-- `desktop/app/` — Linux PC app (Electron Chromium + TypeScript + embedded multi-tab browser).
-- `desktop/daemon/` — Privileged Linux `systemd` enforcement daemon (`tst_daemon`).
-- `rules/` & `cosmetics.json` — Shared cosmetic rules embedded in `core/` for both Android and PC.
+### Shared UI & Rust Core Tests
+```bash
+cargo test --workspace
+./scripts/build-ui.sh
+```
 
-## Build & install
+### Linux PC (Local DEV Mode — isolated `≤30s` delay sandbox)
+```bash
+pnpm --dir ui install
+pnpm --dir desktop/app install
+pnpm --dir desktop/app dev
+```
 
 ### Android
-Requires JDK 17, Rust (`aarch64-linux-android`, `x86_64-linux-android`), `cargo-ndk`, and the
+Requires JDK 17+, Rust (`aarch64-linux-android`, `x86_64-linux-android`), `cargo-ndk`, and
 Android NDK:
-
 ```bash
+pnpm --dir ui install
 ./scripts/build-android-core.sh
 ./gradlew test assembleDebug
 adb install -r app/build/outputs/apk/debug/app-debug.apk
@@ -56,12 +63,3 @@ Device Owner on a freshly reset phone (no Google account):
 `adb shell dpm set-device-owner com.tstfaasaopwsw/.AdminReceiver`
 Escape hatch:
 `adb shell dpm remove-active-admin com.tstfaasaopwsw/.AdminReceiver`
-
-### Linux PC
-1-click `.deb` / `.AppImage` builds are published on GitHub Releases (`desktop-v*`).
-To run locally in dev mode:
-
-```bash
-pnpm --dir desktop/app install
-pnpm --dir desktop/app dev
-```

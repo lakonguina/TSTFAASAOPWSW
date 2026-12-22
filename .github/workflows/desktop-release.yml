@@ -1,9 +1,9 @@
 name: desktop-linux
 
 # Builds the 1-click Linux packages (.deb with auto-enabled systemd daemon + .AppImage)
-# powered by Electron (Chromium) + shared Rust core/daemon:
+# powered by Electron (Chromium) + shared Lit Material 3 UI + shared Rust core/daemon:
 # - Manually via "Run workflow" (workflow_dispatch)
-# - Automatically on pushes to main or feat/* touching core/, rules/, or desktop/
+# - Automatically on pushes to main or feat/* touching core/, rules/, ui/, or desktop/
 # - Automatically on tags v* or desktop-v* (attaches .deb and .AppImage to the GitHub Release)
 on:
   workflow_dispatch:
@@ -14,6 +14,7 @@ on:
       - 'Cargo.lock'
       - 'core/**'
       - 'rules/**'
+      - 'ui/**'
       - 'desktop/**'
       - '.github/workflows/desktop-release.yml'
   workflow_call:
@@ -48,9 +49,15 @@ jobs:
           cargo clippy --workspace --all-targets -- -D warnings
           cargo test --workspace
 
-      - name: Install desktop dependencies
+      - name: Install and test shared Lit Chrome UI
+        working-directory: ui
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm test
+
+      - name: Install Electron desktop host dependencies
         working-directory: desktop/app
-        run: pnpm install
+        run: pnpm install --frozen-lockfile
 
       - name: Build Electron (Chromium) .deb and .AppImage (bundles tst_daemon + systemd unit)
         working-directory: desktop/app

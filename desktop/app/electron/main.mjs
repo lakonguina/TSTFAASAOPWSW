@@ -1,20 +1,21 @@
 /**
  * Electron (Chromium) main process for TSTFAASAOPWSW.
  *
- * - Renders the frameless Liquid Glass UI (`index.html`) in a `BrowserWindow`.
- * - Hosts each browser tab in a real Chromium `WebContentsView` with `document_start`
- *   cosmetic CSS/JS injection, top-level + SPA (`did-navigate-in-page`) URL blocking,
- *   new-tab popup handoff (`target="_blank"`), downloads into `~/Downloads`, zoom,
- *   find-in-page, and mobile/desktop User-Agent switching.
- * - Talks to the Rust `tst_daemon` over Unix domain socket (`/run/tstfaasaopwsw/daemon.sock`
- *   in packaged `.deb` mode, or an isolated auto-spawned local `tst_daemon` sidecar in
- *   DEV mode / portable `.AppImage` mode).
+ * Thin native desktop host (~400 lines, zero UI logic):
+ * - Loads the shared `@tst/ui` Google Chrome Material 3 WebUI (`Lit` + TypeScript).
+ * - Secures inline `<webview>` guest tabs (`will-attach-webview`, `sandbox: true`,
+ *   `contextIsolation: true`, synchronous `document_start` cosmetic script preload,
+ *   top-level + redirect URL blocking, native Chrome right-click context menu,
+ *   `target="_blank"` new-tab handoff, and `~/Downloads` capture).
+ * - Maintains a persistent newline-delimited JSON Unix socket connection to `tst_daemon`
+ *   (`/run/tstfaasaopwsw/daemon.sock` in production `.deb`, or an isolated auto-spawned
+ *   `tst_daemon` sidecar in local DEV / standalone `.AppImage` mode).
  */
 
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
-import https from 'node:https';
 import http from 'node:http';
+import https from 'node:https';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
@@ -22,12 +23,13 @@ import { fileURLToPath } from 'node:url';
 import {
   app,
   BrowserWindow,
+  clipboard,
   ipcMain,
+  Menu,
   net as electronNet,
   protocol,
   session,
   shell,
-  WebContentsView,
 } from 'electron';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -36,8 +38,9 @@ const __dirname = path.dirname(__filename);
 const isDev = !app.isPackaged && process.env.TST_FORCE_PROD !== '1';
 const APP_VERSION = app.getVersion();
 const SYSTEM_SOCKET = '/run/tstfaasaopwsw/daemon.sock';
-const MOBILE_USER_AGENT =
-  'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36';
+const WEBVIEW_PARTITION = isDev
+  ? 'persist:tst-chromium-dev'
+  : 'persist:tst-chromium';
 
 // Isolate Chromium profile in DEV mode so `pnpm dev` and the installed `.deb` run side-by-side.
 if (isDev) {
@@ -65,7 +68,7 @@ protocol.registerSchemesAsPrivileged([
 ]);
 
 // -----------------------------------------------------------------------------
-// Rust `tst_daemon` Unix-socket client & local sidecar manager
+// Persistent Unix-socket client & local `tst_daemon` sidecar manager
 // -----------------------------------------------------------------------------
 
 let devUseSystemDaemon =
@@ -76,6 +79,104 @@ let devUseSystemDaemon =
 let localDaemonProc = null;
 let localSocketPath = null;
 let cachedCosmeticScript = '';
+
+class PersistentUnixClient {
+  constructor() {
+    this.socketPath = null;
+    this.socket = null;
+    this.buffer = '';
+    this.queue = [];
+    this.connecting = null;
+  }
+
+  reset() {
+    if (this.socket) {
+      try {
+        this.socket.destroy();
+      } catch {}
+    }
+    this.socket = null;
+    this.socketPath = null;
+    this.buffer = '';
+    this.connecting = null;
+    while (this.queue.length > 0) {
+      const item = this.queue.shift();
+      clearTimeout(item.timer);
+      item.reject(new Error('daemon connection reset'));
+    }
+  }
+
+  async ensureConnected(targetPath) {
+    if (this.socket && !this.socket.destroyed && this.socketPath === targetPath) {
+      return;
+    }
+    if (this.connecting && this.socketPath === targetPath) {
+      await this.connecting;
+      return;
+    }
+    this.reset();
+    this.socketPath = targetPath;
+    this.connecting = new Promise((resolve, reject) => {
+      if (!targetPath || !fs.existsSync(targetPath)) {
+        this.connecting = null;
+        reject(new Error(`socket not found: ${targetPath}`));
+        return;
+      }
+      const sock = net.createConnection(targetPath);
+      const onConnectError = (err) => {
+        this.connecting = null;
+        reject(err);
+      };
+      sock.once('error', onConnectError);
+      sock.once('connect', () => {
+        sock.removeListener('error', onConnectError);
+        this.socket = sock;
+        this.connecting = null;
+        sock.on('data', (chunk) => this.onData(chunk));
+        sock.on('error', () => this.reset());
+        sock.on('close', () => this.reset());
+        resolve();
+      });
+    });
+    await this.connecting;
+  }
+
+  onData(chunk) {
+    this.buffer += chunk.toString('utf8');
+    let nl = this.buffer.indexOf('\n');
+    while (nl !== -1) {
+      const line = this.buffer.slice(0, nl);
+      this.buffer = this.buffer.slice(nl + 1);
+      const pending = this.queue.shift();
+      if (pending) {
+        clearTimeout(pending.timer);
+        try {
+          pending.resolve(JSON.parse(line));
+        } catch (err) {
+          pending.reject(err);
+        }
+      }
+      nl = this.buffer.indexOf('\n');
+    }
+  }
+
+  async request(targetPath, reqObj, timeoutMs = 3000) {
+    await this.ensureConnected(targetPath);
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        const idx = this.queue.findIndex((q) => q.timer === timer);
+        if (idx !== -1) {
+          this.queue.splice(idx, 1);
+        }
+        reject(new Error('daemon socket timeout'));
+      }, timeoutMs);
+      this.queue.push({ resolve, reject, timer });
+      this.socket.write(`${JSON.stringify(reqObj)}\n`);
+    });
+  }
+}
+
+const daemonClient = new PersistentUnixClient();
 
 function downloadsDir() {
   if (process.env.XDG_DOWNLOAD_DIR && process.env.XDG_DOWNLOAD_DIR.trim()) {
@@ -100,65 +201,41 @@ function resolveDaemonBinary() {
   return null;
 }
 
-function sendSocketRequest(socketPath, reqObj, timeoutMs = 3000) {
-  return new Promise((resolve, reject) => {
+async function probeSocketOnce(socketPath, reqObj = { op: 'ping' }, timeoutMs = 600) {
+  return new Promise((resolve) => {
     if (!socketPath || !fs.existsSync(socketPath)) {
-      reject(new Error(`socket not found: ${socketPath}`));
+      resolve(null);
       return;
     }
     const client = net.createConnection(socketPath);
-    let buffer = '';
-    let settled = false;
-
+    let buf = '';
     const timer = setTimeout(() => {
-      if (!settled) {
-        settled = true;
-        client.destroy();
-        reject(new Error('daemon socket timeout'));
-      }
+      client.destroy();
+      resolve(null);
     }, timeoutMs);
-
-    client.on('connect', () => {
-      client.write(`${JSON.stringify(reqObj)}\n`);
-    });
-
-    client.on('data', (chunk) => {
-      buffer += chunk.toString('utf8');
-      const nl = buffer.indexOf('\n');
-      if (nl !== -1 && !settled) {
-        settled = true;
+    client.on('connect', () => client.write(`${JSON.stringify(reqObj)}\n`));
+    client.on('data', (c) => {
+      buf += c.toString('utf8');
+      const nl = buf.indexOf('\n');
+      if (nl !== -1) {
         clearTimeout(timer);
-        const line = buffer.slice(0, nl);
         client.end();
         try {
-          resolve(JSON.parse(line));
-        } catch (err) {
-          reject(err);
+          resolve(JSON.parse(buf.slice(0, nl)));
+        } catch {
+          resolve(null);
         }
       }
     });
-
-    client.on('error', (err) => {
-      if (!settled) {
-        settled = true;
-        clearTimeout(timer);
-        reject(err);
-      }
+    client.on('error', () => {
+      clearTimeout(timer);
+      resolve(null);
     });
   });
 }
 
-async function isSocketAlive(socketPath) {
-  try {
-    const resp = await sendSocketRequest(socketPath, { op: 'ping' }, 800);
-    return resp && resp.status === 'pong';
-  } catch {
-    return false;
-  }
-}
-
 async function ensureLocalSidecar() {
-  if (localSocketPath && (await isSocketAlive(localSocketPath))) {
+  if (localSocketPath && fs.existsSync(localSocketPath) && localDaemonProc) {
     return localSocketPath;
   }
   const bin = resolveDaemonBinary();
@@ -195,46 +272,55 @@ async function ensureLocalSidecar() {
     stdio: ['ignore', 'ignore', 'pipe'],
   });
   localDaemonProc.stderr?.on('data', () => {});
+  localDaemonProc.on('exit', () => {
+    localDaemonProc = null;
+  });
   localSocketPath = sock;
 
   for (let i = 0; i < 40; i++) {
-    if (await isSocketAlive(sock)) {
+    const pong = await probeSocketOnce(sock);
+    if (pong && pong.status === 'pong') {
       return sock;
     }
-    await new Promise((r) => setTimeout(r, 50));
+    await new Promise((r) => setTimeout(r, 40));
   }
   throw new Error('local tst_daemon sidecar failed to start');
 }
 
 function systemCandidateSockets() {
-  const out = [];
   if (process.env.TST_SOCKET_PATH) {
-    out.push(process.env.TST_SOCKET_PATH);
-    return out;
+    return [process.env.TST_SOCKET_PATH];
   }
-  out.push(SYSTEM_SOCKET);
+  const out = [SYSTEM_SOCKET];
   if (process.env.XDG_RUNTIME_DIR) {
     out.push(path.join(process.env.XDG_RUNTIME_DIR, 'tstfaasaopwsw.sock'));
   }
   return out;
 }
 
-async function resolveActiveSocket() {
+let cachedActiveTarget = null;
+
+async function resolveActiveSocket(forceProbe = false) {
+  if (cachedActiveTarget && !forceProbe && fs.existsSync(cachedActiveTarget.socket)) {
+    return cachedActiveTarget;
+  }
   const wantSystem = !isDev || devUseSystemDaemon;
   if (wantSystem) {
     for (const sock of systemCandidateSockets()) {
-      if (await isSocketAlive(sock)) {
-        return { socket: sock, mode: 'daemon' };
+      const pong = await probeSocketOnce(sock);
+      if (pong && pong.status === 'pong') {
+        cachedActiveTarget = { socket: sock, mode: 'daemon' };
+        return cachedActiveTarget;
       }
     }
   }
   const localSock = await ensureLocalSidecar();
-  return { socket: localSock, mode: 'local' };
+  cachedActiveTarget = { socket: localSock, mode: 'local' };
+  return cachedActiveTarget;
 }
 
 async function dispatchDaemon(reqObj) {
   let effectiveReq = reqObj;
-  // In DEV mode connected to the real system daemon, clamp any delay change to 0s.
   if (isDev && devUseSystemDaemon) {
     if (reqObj.op === 'request_delay') {
       effectiveReq = { op: 'request_delay', minutes: 0 };
@@ -247,21 +333,18 @@ async function dispatchDaemon(reqObj) {
     }
   }
 
-  const { socket } = await resolveActiveSocket();
-  const resp = await sendSocketRequest(socket, effectiveReq);
+  let target = await resolveActiveSocket(false);
+  let resp;
+  try {
+    resp = await daemonClient.request(target.socket, effectiveReq);
+  } catch {
+    target = await resolveActiveSocket(true);
+    resp = await daemonClient.request(target.socket, effectiveReq);
+  }
   if (resp.status === 'error') {
     throw new Error(resp.message || 'daemon error');
   }
   return resp;
-}
-
-async function snapshotFrom(reqObj) {
-  const resp = await dispatchDaemon(reqObj);
-  await refreshCosmeticScriptCache();
-  if (resp.status === 'snapshot' || resp.status === 'created_list') {
-    return resp.snapshot;
-  }
-  throw new Error(`unexpected daemon response: ${JSON.stringify(resp)}`);
 }
 
 async function refreshCosmeticScriptCache() {
@@ -273,20 +356,16 @@ async function refreshCosmeticScriptCache() {
   } catch {}
 }
 
-async function queryHostDaemonProxyUrl() {
-  for (const sock of systemCandidateSockets()) {
-    try {
-      const resp = await sendSocketRequest(
-        sock,
-        { op: 'get_proxy_info' },
-        800,
-      );
-      if (resp && resp.status === 'proxy_info' && resp.proxy_url) {
-        return resp.proxy_url;
-      }
-    } catch {}
+async function snapshotFrom(reqObj, updatesCosmetics = false) {
+  const resp = await dispatchDaemon(reqObj);
+  if (updatesCosmetics) {
+    await refreshCosmeticScriptCache();
+    emitUiEvent('browser:cosmetics-updated', undefined);
   }
-  return null;
+  if (resp.status === 'snapshot' || resp.status === 'created_list') {
+    return resp.snapshot;
+  }
+  throw new Error(`unexpected daemon response: ${JSON.stringify(resp)}`);
 }
 
 async function checkUrlBlocked(urlStr) {
@@ -298,14 +377,14 @@ async function checkUrlBlocked(urlStr) {
   }
 }
 
-function fetchUrlText(targetUrl) {
+function fetchUrlText(targetUrl, timeoutMs = 15000) {
   return new Promise((resolve, reject) => {
     const client = targetUrl.startsWith('https://') ? https : http;
     const req = client.get(
       targetUrl,
       {
-        timeout: 20000,
-        headers: { 'User-Agent': 'TSTFAASAOPWSW-Desktop' },
+        timeout: timeoutMs,
+        headers: { 'User-Agent': 'Mozilla/5.0 Chrome/135.0.0.0' },
       },
       (res) => {
         if (
@@ -314,13 +393,16 @@ function fetchUrlText(targetUrl) {
           res.statusCode < 400 &&
           res.headers.location
         ) {
-          fetchUrlText(new URL(res.headers.location, targetUrl).toString())
+          fetchUrlText(
+            new URL(res.headers.location, targetUrl).toString(),
+            timeoutMs,
+          )
             .then(resolve)
             .catch(reject);
           return;
         }
         if (res.statusCode !== 200) {
-          reject(new Error("Couldn't download blocklist URL"));
+          reject(new Error(`HTTP ${res.statusCode}`));
           return;
         }
         const chunks = [];
@@ -330,22 +412,17 @@ function fetchUrlText(targetUrl) {
     );
     req.on('timeout', () => {
       req.destroy();
-      reject(new Error('Download timed out'));
+      reject(new Error('Request timed out'));
     });
     req.on('error', reject);
   });
 }
 
 // -----------------------------------------------------------------------------
-// Chromium multi-tab manager (`WebContentsView`)
+// Chromium session, inline `<webview>` hardening & native Chrome context menu
 // -----------------------------------------------------------------------------
 
 let mainWindow = null;
-const tabViews = new Map(); // tabId -> WebContentsView
-const mobileTabs = new Set(); // tabIds using mobile Chromium UA
-const lastFindQueries = new Map(); // tabId -> string
-let activeTabId = null;
-let browserPartitionSession = null;
 
 function emitUiEvent(name, payload) {
   if (mainWindow && !mainWindow.isDestroyed()) {
@@ -353,35 +430,21 @@ function emitUiEvent(name, payload) {
   }
 }
 
-function hideAllTabViews(exceptTabId = null) {
-  if (!mainWindow || mainWindow.isDestroyed()) {
-    return;
-  }
-  for (const [id, view] of tabViews.entries()) {
-    if (id === exceptTabId) {
-      continue;
-    }
-    view.setVisible(false);
-  }
-}
-
 async function configureBrowserSession() {
-  const partition = isDev
-    ? 'persist:tst-chromium-dev'
-    : 'persist:tst-chromium';
-  browserPartitionSession = session.fromPartition(partition);
+  const browserSession = session.fromPartition(WEBVIEW_PARTITION);
 
-  // Route Chromium tabs through the root daemon's exempt proxy when running so
-  // host-level `nftables` DNS sinkholes on feed-controlled sites don't NXDOMAIN us.
-  const proxyUrl = await queryHostDaemonProxyUrl();
-  if (proxyUrl) {
-    await browserPartitionSession.setProxy({
-      proxyRules: proxyUrl,
-      proxyBypassRules: 'localhost,127.0.0.1,::1',
-    });
+  for (const sock of systemCandidateSockets()) {
+    const resp = await probeSocketOnce(sock, { op: 'get_proxy_info' }, 600);
+    if (resp && resp.status === 'proxy_info' && resp.proxy_url) {
+      await browserSession.setProxy({
+        proxyRules: resp.proxy_url,
+        proxyBypassRules: 'localhost,127.0.0.1,::1',
+      });
+      break;
+    }
   }
 
-  browserPartitionSession.on('will-download', (_event, item) => {
+  browserSession.on('will-download', (_event, item) => {
     const dir = downloadsDir();
     fs.mkdirSync(dir, { recursive: true });
     const fileName = item.getFilename() || 'download';
@@ -396,125 +459,181 @@ async function configureBrowserSession() {
   });
 }
 
-function createTabView(tabId) {
-  const existing = tabViews.get(tabId);
-  if (existing) {
-    try {
-      mainWindow?.contentView.removeChildView(existing);
-      existing.webContents.close();
-    } catch {}
-    tabViews.delete(tabId);
-  }
+function attachGuestWebContentsHandlers() {
+  app.on('web-contents-created', (_event, contents) => {
+    if (contents.getType() !== 'webview') {
+      return;
+    }
 
-  const view = new WebContentsView({
-    webPreferences: {
-      session: browserPartitionSession,
-      preload: path.join(__dirname, 'tab_preload.cjs'),
-      contextIsolation: true,
-      nodeIntegration: false,
-      sandbox: true,
-    },
-  });
-
-  const wc = view.webContents;
-  if (mobileTabs.has(tabId)) {
-    wc.setUserAgent(MOBILE_USER_AGENT);
-  }
-
-  const handleCandidateNav = async (navEvent, targetUrl) => {
-    if (!targetUrl.startsWith('http://') && !targetUrl.startsWith('https://')) {
-      if (!targetUrl.startsWith('about:')) {
+    const guardNavigation = async (navEvent, targetUrl) => {
+      if (
+        !targetUrl.startsWith('http://') &&
+        !targetUrl.startsWith('https://')
+      ) {
+        if (!targetUrl.startsWith('about:')) {
+          navEvent.preventDefault();
+        }
+        return;
+      }
+      if (await checkUrlBlocked(targetUrl)) {
         navEvent.preventDefault();
       }
-      return;
-    }
-    const blocked = await checkUrlBlocked(targetUrl);
-    if (blocked) {
-      navEvent.preventDefault();
-      view.setVisible(false);
-      emitUiEvent('browser:blocked', { tab_id: tabId, url: targetUrl });
-    }
-  };
+    };
 
-  wc.on('will-navigate', (event, targetUrl) => {
-    void handleCandidateNav(event, targetUrl);
-  });
+    contents.on('will-navigate', (ev, url) => {
+      void guardNavigation(ev, url);
+    });
+    contents.on('will-redirect', (ev, url) => {
+      void guardNavigation(ev, url);
+    });
 
-  wc.on('will-redirect', (event, targetUrl) => {
-    void handleCandidateNav(event, targetUrl);
-  });
+    contents.setWindowOpenHandler(({ url }) => {
+      if (url.startsWith('http://') || url.startsWith('https://')) {
+        emitUiEvent('browser:new-tab', { url });
+      }
+      return { action: 'deny' };
+    });
 
-  const handleCommittedUrl = async (visitedUrl) => {
-    if (
-      !visitedUrl ||
-      (!visitedUrl.startsWith('http://') && !visitedUrl.startsWith('https://'))
-    ) {
-      return;
-    }
-    const blocked = await checkUrlBlocked(visitedUrl);
-    if (blocked) {
-      wc.stop();
-      view.setVisible(false);
-      emitUiEvent('browser:blocked', { tab_id: tabId, url: visitedUrl });
-      return;
-    }
-    void dispatchDaemon({ op: 'add_history', url: visitedUrl }).catch(() => {});
-    emitUiEvent('browser:url', { tab_id: tabId, url: visitedUrl });
-  };
+    // Native Google Chrome right-click context menu on every web tab.
+    contents.on('context-menu', (_ev, params) => {
+      const template = [];
 
-  wc.on('did-navigate', (_event, visitedUrl) => {
-    void handleCommittedUrl(visitedUrl);
-  });
+      if (
+        params.linkURL &&
+        (params.linkURL.startsWith('http://') ||
+          params.linkURL.startsWith('https://'))
+      ) {
+        template.push(
+          {
+            label: 'Open link in new tab',
+            click: () => emitUiEvent('browser:new-tab', { url: params.linkURL }),
+          },
+          {
+            label: 'Copy link address',
+            click: () => clipboard.writeText(params.linkURL),
+          },
+          { type: 'separator' },
+        );
+      }
 
-  // Native Chromium SPA `history.pushState` / `replaceState` / `popstate` hook.
-  wc.on('did-navigate-in-page', (_event, visitedUrl, isMainFrame) => {
-    if (isMainFrame) {
-      void handleCommittedUrl(visitedUrl);
-    }
-  });
+      if (params.mediaType === 'image' && params.srcURL) {
+        template.push(
+          {
+            label: 'Open image in new tab',
+            click: () => emitUiEvent('browser:new-tab', { url: params.srcURL }),
+          },
+          {
+            label: 'Save image',
+            click: () => contents.downloadURL(params.srcURL),
+          },
+          {
+            label: 'Copy image',
+            click: () => contents.copyImageAt(params.x, params.y),
+          },
+          {
+            label: 'Copy image address',
+            click: () => clipboard.writeText(params.srcURL),
+          },
+          { type: 'separator' },
+        );
+      }
 
-  wc.on('page-title-updated', (_event, title) => {
-    const trimmed = (title || '').trim();
-    if (trimmed && trimmed !== 'about:blank') {
-      emitUiEvent('browser:title', { tab_id: tabId, title: trimmed });
-    }
-  });
+      if (params.isEditable) {
+        template.push(
+          { role: 'undo' },
+          { role: 'redo' },
+          { type: 'separator' },
+          { role: 'cut' },
+          { role: 'copy' },
+          { role: 'paste' },
+          { role: 'selectAll' },
+        );
+      } else if (params.selectionText && params.selectionText.trim()) {
+        const text = params.selectionText.trim();
+        const preview = text.length > 28 ? `${text.slice(0, 28)}…` : text;
+        template.push(
+          { role: 'copy' },
+          {
+            label: `Search Google for “${preview}”`,
+            click: () =>
+              emitUiEvent('browser:new-tab', {
+                url: `https://www.google.com/search?q=${encodeURIComponent(text)}`,
+              }),
+          },
+          { type: 'separator' },
+        );
+      }
 
-  wc.setWindowOpenHandler(({ url }) => {
-    if (url.startsWith('http://') || url.startsWith('https://')) {
-      emitUiEvent('browser:new-tab', { url });
-    }
-    return { action: 'deny' };
-  });
+      if (!params.isEditable) {
+        template.push(
+          {
+            label: 'Back',
+            enabled: contents.navigationHistory.canGoBack(),
+            click: () => contents.navigationHistory.goBack(),
+          },
+          {
+            label: 'Forward',
+            enabled: contents.navigationHistory.canGoForward(),
+            click: () => contents.navigationHistory.goForward(),
+          },
+          {
+            label: 'Reload',
+            click: () => contents.reload(),
+          },
+        );
+      }
 
-  mainWindow.contentView.addChildView(view);
-  tabViews.set(tabId, view);
-  return view;
-}
+      if (isDev) {
+        template.push(
+          { type: 'separator' },
+          {
+            label: 'Inspect',
+            click: () => contents.inspectElement(params.x, params.y),
+          },
+        );
+      }
 
-function applyBounds(view, rect) {
-  view.setBounds({
-    x: Math.round(rect.x),
-    y: Math.round(rect.y),
-    width: Math.max(100, Math.round(rect.width)),
-    height: Math.max(100, Math.round(rect.height)),
+      if (template.length > 0) {
+        Menu.buildFromTemplate(template).popup({ window: mainWindow });
+      }
+    });
   });
 }
 
 // -----------------------------------------------------------------------------
-// IPC command handlers matching `desktop/app/src/api.ts`
+// IPC handlers matching `@tst/ui` `HostBridge`
 // -----------------------------------------------------------------------------
+
+async function buildHostInfo() {
+  const [{ mode }, meta] = await Promise.all([
+    resolveActiveSocket(false),
+    dispatchDaemon({ op: 'get_desktop_meta' }),
+  ]);
+  const summary =
+    mode === 'daemon'
+      ? 'Systemd tst_daemon active · nftables DNS filter + app blocker enforced.'
+      : isDev
+        ? 'Local DEV sandbox active · isolated dev-state.json (max 30s delay).'
+        : 'Standalone local sidecar active · install .deb package for root DNS firewall.';
+  return {
+    platform: 'desktop',
+    inlineWebview: true,
+    appVersion: APP_VERSION,
+    coreVersion: meta.core_version,
+    isDev,
+    devSystemDaemon: isDev && devUseSystemDaemon,
+    enforcementActive: mode === 'daemon' || isDev,
+    enforcementSummary: summary,
+    webviewPartition: WEBVIEW_PARTITION,
+  };
+}
 
 function registerIpcHandlers() {
   ipcMain.on('tst:sync-cosmetic-script', (event) => {
     event.returnValue = cachedCosmeticScript;
   });
 
-  // Window controls
-  ipcMain.handle('tst:window_start_dragging', () => {});
-  ipcMain.handle('tst:window_minimize', () => {
-    mainWindow?.minimize();
-  });
+  ipcMain.handle('tst:window_minimize', () => mainWindow?.minimize());
   ipcMain.handle('tst:window_toggle_maximize', () => {
     if (!mainWindow) return false;
     if (mainWindow.isMaximized()) {
@@ -524,70 +643,49 @@ function registerIpcHandlers() {
     mainWindow.maximize();
     return true;
   });
-  ipcMain.handle('tst:window_close', () => {
-    mainWindow?.close();
+  ipcMain.handle('tst:window_close', () => mainWindow?.close());
+  ipcMain.handle('tst:copy_text', (_e, { text }) => {
+    clipboard.writeText(String(text ?? ''));
   });
 
-  // Metadata & backend state
-  ipcMain.handle('tst:get_app_info', async () => {
+  ipcMain.handle('tst:get_host_info', () => buildHostInfo());
+  ipcMain.handle('tst:get_meta', async () => {
     const meta = await dispatchDaemon({ op: 'get_desktop_meta' });
     return {
-      app_version: APP_VERSION,
       core_version: meta.core_version,
-      is_dev: isDev,
-      dev_system_daemon: isDev && devUseSystemDaemon,
+      element_catalog: meta.element_catalog,
+      delay_choices: isDev && devUseSystemDaemon ? [0] : meta.delay_choices,
+      blocklist_presets: meta.blocklist_presets,
     };
   });
-
-  ipcMain.handle('tst:get_backend_mode', async () => {
-    const { mode } = await resolveActiveSocket();
-    return mode;
-  });
-
-  ipcMain.handle('tst:check_for_updates', async () => {
-    const { mode } = await resolveActiveSocket();
-    const op = mode === 'daemon' ? 'check_update' : 'check_standalone_update';
-    const resp = await dispatchDaemon({ op });
-    const o = resp.outcome;
-    if (o.kind === 'up_to_date') return `Up to date (v${o.current_version})`;
-    if (o.kind === 'installing') {
-      return `Installing update v${o.target_version} in background…`;
-    }
-    if (o.kind === 'app_image_updated') {
-      return `Updated to v${o.target_version} — restart app to apply`;
-    }
-    if (o.kind === 'available') {
-      return `Update v${o.target_version} available on GitHub Releases`;
-    }
-    return `Update check failed: ${o.message || 'unknown error'}`;
+  ipcMain.handle('tst:get_installed_apps', async () => {
+    const meta = await dispatchDaemon({ op: 'get_desktop_meta' });
+    return meta.installed_apps || [];
   });
 
   ipcMain.handle('tst:get_snapshot', () =>
     snapshotFrom({ op: 'get_snapshot' }),
   );
-  ipcMain.handle('tst:get_element_catalog', async () => {
-    const meta = await dispatchDaemon({ op: 'get_desktop_meta' });
-    return meta.element_catalog;
-  });
-  ipcMain.handle('tst:get_delay_choices', async () => {
-    if (isDev && devUseSystemDaemon) {
-      return [0];
+  ipcMain.handle('tst:check_url', (_e, { url }) => checkUrlBlocked(url));
+  ipcMain.handle('tst:tick_usage', async (_e, { url, seconds }) => {
+    const resp = await dispatchDaemon({ op: 'tick_usage', url, seconds });
+    if (resp.newly_hidden_elements && resp.newly_hidden_elements.length > 0) {
+      await refreshCosmeticScriptCache();
     }
-    const meta = await dispatchDaemon({ op: 'get_desktop_meta' });
-    return meta.delay_choices;
-  });
-  ipcMain.handle('tst:get_blocklist_presets', async () => {
-    const meta = await dispatchDaemon({ op: 'get_desktop_meta' });
-    return meta.blocklist_presets;
-  });
-  ipcMain.handle('tst:get_installed_apps', async () => {
-    const meta = await dispatchDaemon({ op: 'get_desktop_meta' });
-    return meta.installed_apps;
+    return {
+      newly_hidden_elements: resp.newly_hidden_elements || [],
+      url_now_blocked: Boolean(resp.url_now_blocked),
+    };
   });
 
-  // Rules, schedules, lists, blocklists
   ipcMain.handle('tst:request_delay', (_e, { minutes }) =>
     snapshotFrom({ op: 'request_delay', minutes }),
+  );
+  ipcMain.handle('tst:block_app', (_e, { appId }) =>
+    snapshotFrom({ op: 'block_app', app_id: appId }),
+  );
+  ipcMain.handle('tst:unblock_app', (_e, { appId }) =>
+    snapshotFrom({ op: 'unblock_app', app_id: appId }),
   );
   ipcMain.handle('tst:block_web', (_e, { pattern }) =>
     snapshotFrom({ op: 'block_web', pattern }),
@@ -601,24 +699,19 @@ function registerIpcHandlers() {
   ipcMain.handle('tst:delete_user_rule', (_e, { pattern }) =>
     snapshotFrom({ op: 'delete_user_rule', pattern }),
   );
-  ipcMain.handle('tst:block_app', (_e, { appId }) =>
-    snapshotFrom({ op: 'block_app', app_id: appId }),
-  );
-  ipcMain.handle('tst:unblock_app', (_e, { appId }) =>
-    snapshotFrom({ op: 'unblock_app', app_id: appId }),
-  );
   ipcMain.handle('tst:enable_element', (_e, { id }) =>
-    snapshotFrom({ op: 'enable_element', id }),
+    snapshotFrom({ op: 'enable_element', id }, true),
   );
   ipcMain.handle('tst:disable_element', (_e, { id }) =>
-    snapshotFrom({ op: 'disable_element', id }),
+    snapshotFrom({ op: 'disable_element', id }, true),
   );
   ipcMain.handle('tst:set_remote_cosmetics', (_e, { enabled }) =>
-    snapshotFrom({ op: 'set_remote_cosmetics', enabled }),
+    snapshotFrom({ op: 'set_remote_cosmetics', enabled }, true),
   );
   ipcMain.handle('tst:set_firewall_lockdown', (_e, { enabled }) =>
     snapshotFrom({ op: 'set_firewall_lockdown', enabled }),
   );
+
   ipcMain.handle('tst:create_list', (_e, { name }) =>
     snapshotFrom({ op: 'create_list', name, source_url: null }),
   );
@@ -643,35 +736,15 @@ function registerIpcHandlers() {
   ipcMain.handle('tst:request_quota', (_e, { key, minutes }) =>
     snapshotFrom({ op: 'request_quota', key, minutes }),
   );
-  ipcMain.handle('tst:tick_usage', async (_e, { url, seconds }) => {
-    const resp = await dispatchDaemon({ op: 'tick_usage', url, seconds });
-    if (resp.newly_hidden_elements && resp.newly_hidden_elements.length > 0) {
-      await refreshCosmeticScriptCache();
-    }
-    return {
-      newly_hidden_elements: resp.newly_hidden_elements || [],
-      url_now_blocked: Boolean(resp.url_now_blocked),
-    };
-  });
-  ipcMain.handle(
-    'tst:import_blocklist_text',
-    (_e, { name, sourceUrl, rawText }) =>
-      snapshotFrom({
-        op: 'import_blocklist_text',
-        name,
-        source_url: sourceUrl,
-        raw_text: rawText,
-      }),
-  );
   ipcMain.handle('tst:import_blocklist_url', async (_e, { name, url }) => {
-    const trimmed = (url || '').trim();
+    const trimmed = String(url ?? '').trim();
     if (!trimmed.startsWith('https://') && !trimmed.startsWith('http://')) {
       throw new Error('URL must start with http:// or https://');
     }
-    const rawText = await fetchUrlText(trimmed);
+    const rawText = await fetchUrlText(trimmed, 20000);
     return snapshotFrom({
       op: 'import_blocklist_text',
-      name: (name || '').trim() || 'Imported list',
+      name: String(name ?? '').trim() || 'Imported list',
       source_url: trimmed,
       raw_text: rawText,
     });
@@ -679,8 +752,16 @@ function registerIpcHandlers() {
   ipcMain.handle('tst:remove_imported_list', (_e, { listId }) =>
     snapshotFrom({ op: 'remove_imported_list', list_id: listId }),
   );
+  ipcMain.handle('tst:upsert_service', (_e, { service }) =>
+    snapshotFrom({ op: 'upsert_service', service }),
+  );
+  ipcMain.handle('tst:remove_service', (_e, { id }) =>
+    snapshotFrom({ op: 'remove_service', id }),
+  );
 
-  // Browser persistence
+  ipcMain.handle('tst:add_history', (_e, { url }) =>
+    snapshotFrom({ op: 'add_history', url }),
+  );
   ipcMain.handle('tst:clear_history', () =>
     snapshotFrom({ op: 'clear_history' }),
   );
@@ -702,138 +783,66 @@ function registerIpcHandlers() {
     snapshotFrom({ op: 'save_tabs', urls, current }),
   );
 
-  // Embedded Chromium tabs
-  ipcMain.handle('tst:browser_tab_open', async (_e, { tabId, url, rect }) => {
-    const blocked = await checkUrlBlocked(url);
-    if (blocked) {
-      hideAllTabViews(null);
-      emitUiEvent('browser:blocked', { tab_id: tabId, url });
-      return false;
-    }
-    await refreshCosmeticScriptCache();
-    hideAllTabViews(tabId);
-    const view = createTabView(tabId);
-    applyBounds(view, rect);
-    view.setVisible(true);
-    activeTabId = tabId;
-    void view.webContents.loadURL(url).catch(() => {});
-    return true;
-  });
-
-  ipcMain.handle('tst:browser_tab_show', (_e, { tabId, rect }) => {
-    const view = tabViews.get(tabId);
-    hideAllTabViews(tabId);
-    if (!view) {
-      activeTabId = null;
-      return false;
-    }
-    applyBounds(view, rect);
-    view.setVisible(true);
-    activeTabId = tabId;
-    return true;
-  });
-
-  ipcMain.handle('tst:browser_tab_close', (_e, { tabId }) => {
-    const view = tabViews.get(tabId);
-    if (view) {
-      try {
-        mainWindow?.contentView.removeChildView(view);
-        view.webContents.close();
-      } catch {}
-      tabViews.delete(tabId);
-    }
-    mobileTabs.delete(tabId);
-    lastFindQueries.delete(tabId);
-    if (activeTabId === tabId) {
-      activeTabId = null;
+  ipcMain.handle('tst:fetch_suggestions', async (_e, { query }) => {
+    const q = String(query ?? '').trim();
+    if (q.length < 2) return [];
+    try {
+      const body = await fetchUrlText(
+        `https://suggestqueries.google.com/complete/search?client=chrome&q=${encodeURIComponent(q)}`,
+        1500,
+      );
+      const parsed = JSON.parse(body);
+      return Array.isArray(parsed?.[1]) ? parsed[1].slice(0, 6) : [];
+    } catch {
+      return [];
     }
   });
 
-  ipcMain.handle('tst:browser_resize', (_e, { rect }) => {
-    if (activeTabId) {
-      const view = tabViews.get(activeTabId);
-      if (view) {
-        applyBounds(view, rect);
-        view.setVisible(true);
-      }
+  ipcMain.handle('tst:check_for_updates', async () => {
+    const { mode } = await resolveActiveSocket(false);
+    const op = mode === 'daemon' ? 'check_update' : 'check_standalone_update';
+    const resp = await dispatchDaemon({ op });
+    const o = resp.outcome;
+    if (o.kind === 'up_to_date') return `Up to date (v${o.current_version})`;
+    if (o.kind === 'installing') {
+      return `Installing update v${o.target_version} in background…`;
     }
-  });
-
-  ipcMain.handle('tst:browser_hide', () => {
-    hideAllTabViews(null);
-  });
-
-  ipcMain.handle('tst:browser_nav_action', (_e, { tabId, action }) => {
-    const view = tabViews.get(tabId);
-    if (!view) return;
-    const wc = view.webContents;
-    if (action === 'back' && wc.navigationHistory.canGoBack()) {
-      wc.navigationHistory.goBack();
-    } else if (action === 'forward' && wc.navigationHistory.canGoForward()) {
-      wc.navigationHistory.goForward();
-    } else if (action === 'reload') {
-      wc.reload();
+    if (o.kind === 'app_image_updated') {
+      return `Updated to v${o.target_version} — restart app to apply`;
     }
-  });
-
-  ipcMain.handle('tst:browser_set_zoom', (_e, { tabId, factor }) => {
-    const view = tabViews.get(tabId);
-    if (view) {
-      view.webContents.setZoomFactor(Math.min(2.5, Math.max(0.5, factor)));
+    if (o.kind === 'available') {
+      return `Update v${o.target_version} available on GitHub Releases`;
     }
+    return `Update check failed: ${o.message || 'unknown error'}`;
   });
 
-  ipcMain.handle('tst:browser_find', (_e, { tabId, query, backwards }) => {
-    const view = tabViews.get(tabId);
-    if (!view) return;
-    if (!query) {
-      lastFindQueries.delete(tabId);
-      view.webContents.stopFindInPage('clearSelection');
-      return;
-    }
-    const prev = lastFindQueries.get(tabId);
-    lastFindQueries.set(tabId, query);
-    view.webContents.findInPage(query, {
-      forward: !backwards,
-      findNext: prev === query,
-    });
-  });
-
-  ipcMain.handle('tst:browser_set_mobile_mode', (_e, { tabId, mobile }) => {
-    if (mobile) {
-      mobileTabs.add(tabId);
-    } else {
-      mobileTabs.delete(tabId);
-    }
-  });
-
-  // Debug-only DEV controls (NOT registered in packaged production builds!)
   if (isDev) {
     ipcMain.handle('tst:dev_set_system_daemon', async (_e, { enabled }) => {
       devUseSystemDaemon = Boolean(enabled);
-      return snapshotFrom({ op: 'get_snapshot' });
+      cachedActiveTarget = null;
+      daemonClient.reset();
+      await refreshCosmeticScriptCache();
+      return buildHostInfo();
     });
 
     ipcMain.handle('tst:dev_fast_forward_pending', () => {
       if (devUseSystemDaemon) {
-        throw new Error(
-          'Switch back to Local DEV sandbox to skip pending timers',
-        );
+        throw new Error('Switch to Local DEV sandbox to skip pending timers');
       }
-      return snapshotFrom({ op: 'dev_fast_forward_pending' });
+      return snapshotFrom({ op: 'dev_fast_forward_pending' }, true);
     });
 
     ipcMain.handle('tst:dev_reset_state', () => {
       if (devUseSystemDaemon) {
-        throw new Error('Switch back to Local DEV sandbox to reset DEV state');
+        throw new Error('Switch to Local DEV sandbox to reset DEV state');
       }
-      return snapshotFrom({ op: 'dev_reset_state' });
+      return snapshotFrom({ op: 'dev_reset_state' }, true);
     });
   }
 }
 
 // -----------------------------------------------------------------------------
-// App lifecycle & custom `app://bundle/` protocol for packaged assets
+// App lifecycle & custom `app://bundle/` protocol
 // -----------------------------------------------------------------------------
 
 function registerBundleProtocol() {
@@ -854,13 +863,14 @@ function registerBundleProtocol() {
 
 app.whenReady().then(async () => {
   registerBundleProtocol();
+  attachGuestWebContentsHandlers();
   await refreshCosmeticScriptCache();
   await configureBrowserSession();
   registerIpcHandlers();
 
   mainWindow = new BrowserWindow({
-    width: 1220,
-    height: 780,
+    width: 1260,
+    height: 800,
     minWidth: 640,
     minHeight: 480,
     frame: false,
@@ -871,8 +881,22 @@ app.whenReady().then(async () => {
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
+      webviewTag: true,
     },
   });
+
+  // Authoritatively lock down every attached `<webview>` in the main process.
+  mainWindow.webContents.on(
+    'will-attach-webview',
+    (_event, webPreferences, params) => {
+      delete webPreferences.preloadURL;
+      webPreferences.preload = path.join(__dirname, 'tab_preload.cjs');
+      webPreferences.nodeIntegration = false;
+      webPreferences.contextIsolation = true;
+      webPreferences.sandbox = true;
+      params.partition = WEBVIEW_PARTITION;
+    },
+  );
 
   if (isDev && process.env.TST_DEV_URL) {
     await mainWindow.loadURL(process.env.TST_DEV_URL);
@@ -880,9 +904,8 @@ app.whenReady().then(async () => {
     await mainWindow.loadURL('app://bundle/index.html');
   }
 
-  // Standalone / AppImage release check in background
   if (!isDev) {
-    const { mode } = await resolveActiveSocket();
+    const { mode } = await resolveActiveSocket(false);
     if (mode === 'local') {
       void dispatchDaemon({ op: 'check_standalone_update' }).catch(() => {});
     }
@@ -890,6 +913,7 @@ app.whenReady().then(async () => {
 });
 
 app.on('window-all-closed', () => {
+  daemonClient.reset();
   if (localDaemonProc) {
     try {
       localDaemonProc.kill('SIGTERM');

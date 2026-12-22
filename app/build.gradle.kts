@@ -4,7 +4,6 @@ import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 
 plugins {
     id("com.android.application") // Kotlin intégré depuis AGP 9
-    id("org.jetbrains.kotlin.plugin.compose")
 }
 
 // Secrets de signature chargés depuis keystore.properties (hors git).
@@ -63,12 +62,10 @@ android {
     }
 
     buildFeatures {
-        compose = true
         buildConfig = true // expose BuildConfig.VERSION_CODE à l'updater
     }
 
-    // Tests unitaires JVM (JUnit). La logique pure (règles d'URL, fenêtres, file d'attente,
-    // quotas) tourne sur une SharedPreferences factice en mémoire : pas de device, rapide.
+    // Tests unitaires JVM (JUnit) tournant sur le cœur Rust en mémoire.
     testOptions {
         unitTests.isReturnDefaultValues = true
         unitTests.all {
@@ -78,8 +75,6 @@ android {
             )
         }
     }
-    // Le compilateur Compose vient maintenant du plugin org.jetbrains.kotlin.plugin.compose
-    // (Kotlin 2.x) ; plus de kotlinCompilerExtensionVersion à épingler.
 }
 
 kotlin {
@@ -89,23 +84,11 @@ kotlin {
 }
 
 dependencies {
-    // UI : Jetpack Compose + Material 3 (Material You). BOM aligné sur Compose 1.12
-    // (ui 1.12.1 / material3 1.4.0), requis par la lib liquid glass ci-dessous.
-    val composeBom = platform("androidx.compose:compose-bom:2026.09.00")
-    implementation(composeBom)
-    implementation("androidx.compose.material3:material3")
-    implementation("androidx.compose.ui:ui")
-    implementation("androidx.compose.ui:ui-graphics")
-    implementation("androidx.compose.material:material-icons-core")
-    implementation("androidx.compose.material:material-icons-extended")
-    implementation("androidx.activity:activity-compose:1.11.0")
+    // Coquille système Android minimale : Activity, WindowInsets, PullToRefresh, et Chromium WebView.
+    // Toute l'interface utilisateur (@tst/ui, Lit + Material 3) est partagée avec la version PC.
+    implementation("androidx.activity:activity-ktx:1.9.3")
     implementation("androidx.core:core-ktx:1.13.1")
-    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")
-
-    // Liquid glass iOS-style (RenderEffect / AGSL) : effet verre réel, Android 12+/13+.
-    implementation("io.github.kyant0:backdrop:2.0.1")
-
-    // Navigateur embarqué : Chromium natif d'Android (WebView) + injection document_start.
+    implementation("androidx.swiperefreshlayout:swiperefreshlayout:1.1.0")
     implementation("androidx.webkit:webkit:1.12.1")
 
     // Shared Rust CORE bindings via UniFFI + JNA.

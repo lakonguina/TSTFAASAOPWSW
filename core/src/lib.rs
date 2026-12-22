@@ -10,6 +10,7 @@ pub mod cosmetics;
 pub mod imported;
 pub mod model;
 pub mod pending;
+pub mod rpc;
 pub mod store;
 pub mod time;
 pub mod url_rules;
@@ -26,4 +27,5 @@ pub use model::{
     Snapshot, StoreState, Window, DEFAULT_LIST_ID, SCHEMA_VERSION,
 };
 pub use pending::PendingQueue;
+pub use rpc::{CoreRpcRequest, CoreRpcResponse, RpcOutcome};
 pub use store::{schedule_key_of, schedule_payload, schedule_target_of, Store};

@@ -173,6 +173,16 @@ impl DaemonState {
                     snapshot: self.store.snapshot(),
                 }
             }
+            Request::RenameUserRule {
+                old_pattern,
+                new_pattern,
+            } => {
+                self.store.rename_user_rule(&old_pattern, &new_pattern);
+                mutated = true;
+                Response::Snapshot {
+                    snapshot: self.store.snapshot(),
+                }
+            }
             Request::EnableElement { id } => {
                 self.store.enable_element(&id);
                 mutated = true;
@@ -274,6 +284,20 @@ impl DaemonState {
             }
             Request::RemoveImportedList { list_id } => {
                 self.store.remove_imported_list(&list_id);
+                mutated = true;
+                Response::Snapshot {
+                    snapshot: self.store.snapshot(),
+                }
+            }
+            Request::UpsertService { service } => {
+                self.store.upsert_service(service);
+                mutated = true;
+                Response::Snapshot {
+                    snapshot: self.store.snapshot(),
+                }
+            }
+            Request::RemoveService { id } => {
+                self.store.remove_service(&id);
                 mutated = true;
                 Response::Snapshot {
                     snapshot: self.store.snapshot(),

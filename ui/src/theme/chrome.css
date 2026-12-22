@@ -1,0 +1,1355 @@
+/**
+ * Google Chrome Refresh (Material 3 / GM3) Design System.
+ * Adaptive Light & Dark themes matching Chrome Desktop & Chrome Android.
+ */
+
+@font-face {
+  font-family: 'InterVar';
+  src: url('/fonts/inter_var.ttf') format('truetype');
+  font-weight: 100 900;
+  font-display: swap;
+}
+
+:root {
+  --font-sans: 'InterVar', system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+  --tst-top-inset: env(safe-area-inset-top, 0px);
+  --tst-bottom-inset: env(safe-area-inset-bottom, 0px);
+
+  /* Chrome Refresh Light Palette (GM3) */
+  --cr-tabstrip-bg: #dee1e6;
+  --cr-toolbar-bg: #ffffff;
+  --cr-omnibox-bg: #edf2fa;
+  --cr-omnibox-hover: #e2e9f5;
+  --cr-omnibox-focus-bg: #ffffff;
+  --cr-surface: #f8fafd;
+  --cr-card-bg: #ffffff;
+  --cr-card-hover: #f1f5fb;
+  --cr-elevated-bg: #ffffff;
+  --cr-border: #dadce0;
+  --cr-divider: #e8eaed;
+  --cr-text-primary: #1f1f1f;
+  --cr-text-secondary: #444746;
+  --cr-text-muted: #747775;
+  --cr-primary: #0b57d0;
+  --cr-primary-hover: #0842a0;
+  --cr-on-primary: #ffffff;
+  --cr-primary-tonal: #d3e3fd;
+  --cr-on-primary-tonal: #041e49;
+  --cr-danger: #b3261e;
+  --cr-danger-tonal: #f9dedc;
+  --cr-success: #146c2e;
+  --cr-success-tonal: #c4eed0;
+  --cr-warning-tonal: #fef7e0;
+  --cr-on-warning: #754200;
+  --cr-icon-hover: rgba(31, 31, 31, 0.08);
+  --cr-icon-active: rgba(31, 31, 31, 0.14);
+  --cr-scrim: rgba(0, 0, 0, 0.36);
+  --cr-shadow-menu: 0 4px 16px rgba(0, 0, 0, 0.16), 0 1px 3px rgba(0, 0, 0, 0.08);
+  --cr-shadow-card: 0 1px 2px rgba(0, 0, 0, 0.08), 0 1px 3px 1px rgba(0, 0, 0, 0.04);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    /* Chrome Refresh Dark Palette (GM3) */
+    --cr-tabstrip-bg: #1e1f22;
+    --cr-toolbar-bg: #2b2d30;
+    --cr-omnibox-bg: #1e1f22;
+    --cr-omnibox-hover: #24262a;
+    --cr-omnibox-focus-bg: #1e1f22;
+    --cr-surface: #1f1f1f;
+    --cr-card-bg: #292a2d;
+    --cr-card-hover: #323438;
+    --cr-elevated-bg: #2d2e31;
+    --cr-border: #3c4043;
+    --cr-divider: #35373a;
+    --cr-text-primary: #e3e3e3;
+    --cr-text-secondary: #c4c7c5;
+    --cr-text-muted: #8e918f;
+    --cr-primary: #a8c7fa;
+    --cr-primary-hover: #c2d7fc;
+    --cr-on-primary: #062e6f;
+    --cr-primary-tonal: #0842a0;
+    --cr-on-primary-tonal: #d3e3fd;
+    --cr-danger: #f2b8b5;
+    --cr-danger-tonal: #601410;
+    --cr-success: #6dd58c;
+    --cr-success-tonal: #0f5223;
+    --cr-warning-tonal: #4a3300;
+    --cr-on-warning: #ffdf99;
+    --cr-icon-hover: rgba(232, 234, 237, 0.08);
+    --cr-icon-active: rgba(232, 234, 237, 0.14);
+    --cr-scrim: rgba(0, 0, 0, 0.54);
+    --cr-shadow-menu: 0 8px 24px rgba(0, 0, 0, 0.48), 0 0 0 1px rgba(255, 255, 255, 0.06);
+    --cr-shadow-card: 0 1px 3px rgba(0, 0, 0, 0.32);
+  }
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  font-family: var(--font-sans);
+  font-size: 13px;
+  line-height: 1.45;
+  color: var(--cr-text-primary);
+  background: var(--cr-surface);
+  -webkit-font-smoothing: antialiased;
+  user-select: none;
+}
+
+html[data-android-transparent='true'],
+html[data-android-transparent='true'] body {
+  background: transparent !important;
+}
+
+button,
+input,
+select {
+  font-family: inherit;
+  font-size: inherit;
+  color: inherit;
+}
+
+button {
+  cursor: pointer;
+  border: none;
+  background: none;
+  padding: 0;
+}
+
+button:disabled {
+  opacity: 0.38;
+  cursor: default;
+}
+
+svg {
+  width: 18px;
+  height: 18px;
+  fill: currentColor;
+  flex-shrink: 0;
+  display: block;
+}
+
+/* ============================================================================
+ * Root App Shell
+ * ========================================================================== */
+
+tst-app {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.chrome-shell {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  position: relative;
+}
+
+.android-status-spacer {
+  height: var(--tst-top-inset);
+  background: var(--cr-toolbar-bg);
+  flex-shrink: 0;
+}
+
+/* ============================================================================
+ * Desktop Chrome Tab Strip (38px)
+ * ========================================================================== */
+
+.cr-tabstrip {
+  display: flex;
+  align-items: flex-end;
+  height: 38px;
+  padding: 4px 6px 0 8px;
+  background: var(--cr-tabstrip-bg);
+  -webkit-app-region: drag;
+  gap: 2px;
+  flex-shrink: 0;
+}
+
+.cr-tabs-scroll {
+  display: flex;
+  align-items: flex-end;
+  flex: 1;
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+  gap: 2px;
+}
+
+.cr-tabs-scroll::-webkit-scrollbar {
+  display: none;
+}
+
+.cr-tab {
+  -webkit-app-region: no-drag;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 34px;
+  min-width: 96px;
+  max-width: 230px;
+  flex: 1 1 180px;
+  padding: 0 10px 0 12px;
+  border-radius: 10px 10px 0 0;
+  color: var(--cr-text-secondary);
+  position: relative;
+  transition: background 100ms ease, color 100ms ease;
+}
+
+.cr-tab:hover {
+  background: var(--cr-icon-hover);
+}
+
+.cr-tab.active {
+  background: var(--cr-toolbar-bg);
+  color: var(--cr-text-primary);
+  font-weight: 500;
+}
+
+.cr-tab-favicon {
+  width: 16px;
+  height: 16px;
+  border-radius: 3px;
+  flex-shrink: 0;
+  object-fit: contain;
+}
+
+.cr-tab-icon svg {
+  width: 16px;
+  height: 16px;
+}
+
+.cr-spinner {
+  width: 15px;
+  height: 15px;
+  border: 2px solid var(--cr-border);
+  border-top-color: var(--cr-primary);
+  border-radius: 50%;
+  animation: cr-spin 700ms linear infinite;
+  flex-shrink: 0;
+}
+
+@keyframes cr-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.cr-tab-title {
+  flex: 1;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: 12px;
+  text-align: left;
+}
+
+.cr-tab-close {
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  color: var(--cr-text-secondary);
+  opacity: 0.7;
+}
+
+.cr-tab-close svg {
+  width: 14px;
+  height: 14px;
+}
+
+.cr-tab-close:hover {
+  opacity: 1;
+  background: var(--cr-icon-active);
+}
+
+.cr-newtab-btn {
+  -webkit-app-region: no-drag;
+  width: 28px;
+  height: 28px;
+  margin: 0 4px 3px 2px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  color: var(--cr-text-secondary);
+  flex-shrink: 0;
+}
+
+.cr-newtab-btn:hover {
+  background: var(--cr-icon-hover);
+  color: var(--cr-text-primary);
+}
+
+.cr-window-controls {
+  -webkit-app-region: no-drag;
+  display: flex;
+  align-items: center;
+  margin-left: auto;
+  padding-bottom: 3px;
+  gap: 2px;
+}
+
+.cr-dev-badge {
+  -webkit-app-region: no-drag;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 24px;
+  padding: 0 10px;
+  margin-right: 6px;
+  border-radius: 999px;
+  background: var(--cr-warning-tonal);
+  color: var(--cr-on-warning);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.cr-dev-badge svg {
+  width: 14px;
+  height: 14px;
+}
+
+.cr-win-btn {
+  width: 32px;
+  height: 28px;
+  border-radius: 6px;
+  display: grid;
+  place-items: center;
+  color: var(--cr-text-secondary);
+}
+
+.cr-win-btn svg {
+  width: 15px;
+  height: 15px;
+}
+
+.cr-win-btn:hover {
+  background: var(--cr-icon-hover);
+  color: var(--cr-text-primary);
+}
+
+.cr-win-btn.close:hover {
+  background: #e81123;
+  color: #ffffff;
+}
+
+/* ============================================================================
+ * Chrome Toolbar & Pill Omnibox (Desktop 46px / Mobile 56px)
+ * ========================================================================== */
+
+.cr-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 46px;
+  padding: 0 10px;
+  background: var(--cr-toolbar-bg);
+  border-bottom: 1px solid var(--cr-divider);
+  position: relative;
+  flex-shrink: 0;
+  z-index: 40;
+}
+
+.chrome-shell.is-mobile .cr-toolbar {
+  height: 56px;
+  padding: 0 8px;
+}
+
+.cr-icon-btn {
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  color: var(--cr-text-secondary);
+  transition: background 100ms ease;
+  flex-shrink: 0;
+  position: relative;
+}
+
+.cr-icon-btn:hover:not(:disabled) {
+  background: var(--cr-icon-hover);
+  color: var(--cr-text-primary);
+}
+
+.cr-icon-btn.active {
+  background: var(--cr-primary-tonal);
+  color: var(--cr-on-primary-tonal);
+}
+
+.cr-omnibox-wrap {
+  flex: 1;
+  min-width: 0;
+  position: relative;
+}
+
+.cr-omnibox {
+  display: flex;
+  align-items: center;
+  height: 34px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: var(--cr-omnibox-bg);
+  border: 1.5px solid transparent;
+  transition: background 120ms ease, border-color 120ms ease, box-shadow 120ms ease;
+}
+
+.chrome-shell.is-mobile .cr-omnibox {
+  height: 40px;
+}
+
+.cr-omnibox:hover {
+  background: var(--cr-omnibox-hover);
+}
+
+.cr-omnibox.focused {
+  background: var(--cr-omnibox-focus-bg);
+  border-color: var(--cr-primary);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.12);
+}
+
+.cr-tune-btn {
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  color: var(--cr-text-secondary);
+  background: var(--cr-toolbar-bg);
+  margin-right: 6px;
+  position: relative;
+  flex-shrink: 0;
+}
+
+.cr-tune-btn svg {
+  width: 15px;
+  height: 15px;
+}
+
+.cr-tune-btn:hover,
+.cr-tune-btn.active {
+  background: var(--cr-primary-tonal);
+  color: var(--cr-on-primary-tonal);
+}
+
+.cr-active-dot {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--cr-primary);
+}
+
+.cr-omnibox-input {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  border: none;
+  outline: none;
+  background: transparent;
+  color: var(--cr-text-primary);
+  font-size: 13.5px;
+  user-select: text;
+}
+
+.cr-omnibox-input::placeholder {
+  color: var(--cr-text-muted);
+}
+
+.cr-quota-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 22px;
+  padding: 0 8px;
+  margin-right: 4px;
+  border-radius: 999px;
+  background: var(--cr-primary-tonal);
+  color: var(--cr-on-primary-tonal);
+  font-size: 11px;
+  font-weight: 600;
+  flex-shrink: 0;
+}
+
+.cr-star-btn {
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  color: var(--cr-text-secondary);
+}
+
+.cr-star-btn.bookmarked {
+  color: var(--cr-primary);
+}
+
+.cr-star-btn:hover {
+  background: var(--cr-icon-hover);
+}
+
+.cr-mobile-tab-badge {
+  width: 21px;
+  height: 21px;
+  border: 1.8px solid currentColor;
+  border-radius: 6px;
+  font-size: 11px;
+  font-weight: 700;
+  display: grid;
+  place-items: center;
+}
+
+/* Loading bar at bottom edge of toolbar */
+.cr-loading-bar {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: -1px;
+  height: 2px;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.cr-loading-bar-fill {
+  height: 100%;
+  background: var(--cr-primary);
+  transition: width 180ms ease;
+}
+
+/* ============================================================================
+ * Omnibox Autocomplete Dropdown
+ * ========================================================================== */
+
+.cr-suggestions {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  right: 0;
+  background: var(--cr-elevated-bg);
+  border: 1px solid var(--cr-border);
+  border-radius: 16px;
+  box-shadow: var(--cr-shadow-menu);
+  padding: 6px;
+  z-index: 90;
+}
+
+.cr-suggestion-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  padding: 8px 12px;
+  border-radius: 10px;
+  text-align: left;
+}
+
+.cr-suggestion-row:hover,
+.cr-suggestion-row.selected {
+  background: var(--cr-icon-hover);
+}
+
+.cr-suggestion-icon {
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  background: var(--cr-omnibox-bg);
+  display: grid;
+  place-items: center;
+  color: var(--cr-text-secondary);
+  flex-shrink: 0;
+}
+
+.cr-suggestion-text {
+  flex: 1;
+  min-width: 0;
+}
+
+.cr-suggestion-primary {
+  font-size: 13px;
+  color: var(--cr-text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.cr-suggestion-secondary {
+  font-size: 11.5px;
+  color: var(--cr-text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* ============================================================================
+ * Main Workspace: Viewport + Chrome Side Panel
+ * ========================================================================== */
+
+.cr-workspace {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  position: relative;
+  overflow: hidden;
+}
+
+.cr-viewport {
+  flex: 1;
+  min-width: 0;
+  position: relative;
+  background: var(--cr-surface);
+  overflow: hidden;
+}
+
+html[data-android-transparent='true'] .cr-viewport {
+  background: transparent !important;
+}
+
+.cr-webview {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  border: none;
+  background: #ffffff;
+}
+
+.cr-webview.hidden-tab {
+  visibility: hidden;
+  pointer-events: none;
+  z-index: -1;
+}
+
+/* Click-away transparent backdrop when popovers or mobile sheets are open */
+.cr-click-away {
+  position: fixed;
+  inset: 0;
+  z-index: 35;
+  background: transparent;
+}
+
+/* Link hover URL preview (Chrome bottom-left status bubble) */
+.cr-hover-url {
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  max-width: min(520px, 85%);
+  padding: 3px 10px;
+  border-top-right-radius: 8px;
+  background: var(--cr-elevated-bg);
+  border-top: 1px solid var(--cr-border);
+  border-right: 1px solid var(--cr-border);
+  color: var(--cr-text-secondary);
+  font-size: 11.5px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  pointer-events: none;
+  z-index: 30;
+}
+
+/* Chrome Floating Find-in-page Bar */
+.cr-find-bar {
+  position: absolute;
+  top: 8px;
+  right: 16px;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  height: 40px;
+  padding: 0 8px 0 14px;
+  border-radius: 999px;
+  background: var(--cr-elevated-bg);
+  border: 1px solid var(--cr-border);
+  box-shadow: var(--cr-shadow-menu);
+  z-index: 75;
+}
+
+.cr-find-input {
+  width: 170px;
+  border: none;
+  outline: none;
+  background: transparent;
+  font-size: 13px;
+  user-select: text;
+}
+
+.cr-find-count {
+  font-size: 12px;
+  color: var(--cr-text-muted);
+  padding: 0 8px;
+  border-right: 1px solid var(--cr-divider);
+}
+
+/* ============================================================================
+ * Popovers: Site Controls (`Page Info`) & `⋮` Chrome Menu
+ * ========================================================================== */
+
+.cr-popover {
+  position: fixed;
+  background: var(--cr-elevated-bg);
+  border: 1px solid var(--cr-border);
+  border-radius: 16px;
+  box-shadow: var(--cr-shadow-menu);
+  z-index: 85;
+  overflow-y: auto;
+  max-height: calc(100vh - 100px);
+}
+
+.cr-site-popover {
+  top: 88px;
+  left: 96px;
+  width: min(360px, calc(100vw - 24px));
+  padding: 14px;
+}
+
+.chrome-shell.is-mobile .cr-site-popover {
+  top: calc(var(--tst-top-inset) + 60px);
+  left: 12px;
+}
+
+.cr-app-menu {
+  top: 88px;
+  right: 10px;
+  width: 272px;
+  padding: 6px 0;
+}
+
+.chrome-shell.is-mobile .cr-app-menu {
+  top: calc(var(--tst-top-inset) + 60px);
+}
+
+.cr-menu-item {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  padding: 9px 16px;
+  text-align: left;
+  font-size: 13px;
+  color: var(--cr-text-primary);
+}
+
+.cr-menu-item:hover:not(:disabled) {
+  background: var(--cr-icon-hover);
+}
+
+.cr-menu-shortcut {
+  margin-left: auto;
+  font-size: 11.5px;
+  color: var(--cr-text-muted);
+}
+
+.cr-menu-divider {
+  height: 1px;
+  background: var(--cr-divider);
+  margin: 6px 0;
+}
+
+.cr-zoom-row {
+  display: flex;
+  align-items: center;
+  padding: 4px 16px;
+  gap: 6px;
+}
+
+.cr-zoom-controls {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  background: var(--cr-omnibox-bg);
+  border-radius: 999px;
+  padding: 2px 4px;
+}
+
+/* ============================================================================
+ * Chrome Side Panel (Desktop Right Drawer / Android Bottom Sheet)
+ * ========================================================================== */
+
+.cr-side-panel {
+  width: 380px;
+  flex-shrink: 0;
+  background: var(--cr-surface);
+  border-left: 1px solid var(--cr-divider);
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  z-index: 50;
+}
+
+.chrome-shell.is-mobile .cr-side-panel {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  width: 100%;
+  height: 80vh;
+  border-left: none;
+  border-top: 1px solid var(--cr-border);
+  border-radius: 22px 22px 0 0;
+  box-shadow: var(--cr-shadow-menu);
+  padding-bottom: var(--tst-bottom-inset);
+  z-index: 88;
+}
+
+.cr-side-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--cr-divider);
+  background: var(--cr-toolbar-bg);
+}
+
+.chrome-shell.is-mobile .cr-side-header {
+  border-radius: 22px 22px 0 0;
+}
+
+.cr-side-select {
+  flex: 1;
+  height: 32px;
+  padding: 0 10px;
+  border-radius: 8px;
+  border: 1px solid var(--cr-border);
+  background: var(--cr-omnibox-bg);
+  font-weight: 600;
+  outline: none;
+}
+
+.cr-side-body {
+  flex: 1;
+  overflow-y: auto;
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+/* ============================================================================
+ * Material 3 Switches, Buttons, Inputs, Cards & Lists
+ * ========================================================================== */
+
+.cr-card {
+  background: var(--cr-card-bg);
+  border: 1px solid var(--cr-divider);
+  border-radius: 14px;
+  box-shadow: var(--cr-shadow-card);
+  overflow: hidden;
+}
+
+.cr-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 11px 14px;
+}
+
+.cr-row + .cr-row {
+  border-top: 1px solid var(--cr-divider);
+}
+
+.cr-row.clickable {
+  cursor: pointer;
+}
+
+.cr-row.clickable:hover {
+  background: var(--cr-card-hover);
+}
+
+.cr-row-body {
+  flex: 1;
+  min-width: 0;
+}
+
+.cr-row-title {
+  font-size: 13.5px;
+  font-weight: 500;
+  color: var(--cr-text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.cr-row-subtitle {
+  font-size: 12px;
+  color: var(--cr-text-secondary);
+  margin-top: 2px;
+}
+
+.cr-pending-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--cr-warning-tonal);
+  color: var(--cr-on-warning);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+/* Authentic Material 3 Switch */
+.md-switch {
+  width: 42px;
+  height: 24px;
+  border-radius: 999px;
+  background: var(--cr-omnibox-bg);
+  border: 1.5px solid var(--cr-text-muted);
+  position: relative;
+  transition: background 140ms ease, border-color 140ms ease;
+  flex-shrink: 0;
+}
+
+.md-switch::after {
+  content: '';
+  position: absolute;
+  top: 3px;
+  left: 4px;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: var(--cr-text-secondary);
+  transition: transform 140ms ease, background 140ms ease, width 140ms ease, height 140ms ease;
+}
+
+.md-switch[aria-checked='true'] {
+  background: var(--cr-primary);
+  border-color: var(--cr-primary);
+}
+
+.md-switch[aria-checked='true']::after {
+  transform: translateX(17px);
+  background: var(--cr-on-primary);
+  width: 16px;
+  height: 16px;
+  top: 2.5px;
+}
+
+.cr-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 34px;
+  padding: 0 14px;
+  border-radius: 999px;
+  font-size: 12.5px;
+  font-weight: 600;
+  transition: background 120ms ease;
+}
+
+.cr-btn-primary {
+  background: var(--cr-primary);
+  color: var(--cr-on-primary);
+}
+
+.cr-btn-primary:hover {
+  background: var(--cr-primary-hover);
+}
+
+.cr-btn-tonal {
+  background: var(--cr-primary-tonal);
+  color: var(--cr-on-primary-tonal);
+}
+
+.cr-btn-outline {
+  border: 1px solid var(--cr-border);
+  color: var(--cr-primary);
+  background: transparent;
+}
+
+.cr-btn-outline:hover {
+  background: var(--cr-icon-hover);
+}
+
+.cr-btn-danger {
+  background: var(--cr-danger-tonal);
+  color: var(--cr-danger);
+}
+
+.cr-search-box {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 36px;
+  padding: 0 12px;
+  border-radius: 999px;
+  background: var(--cr-omnibox-bg);
+  border: 1px solid var(--cr-divider);
+}
+
+.cr-search-box input {
+  flex: 1;
+  min-width: 0;
+  border: none;
+  outline: none;
+  background: transparent;
+  user-select: text;
+}
+
+.cr-input {
+  width: 100%;
+  height: 38px;
+  padding: 0 12px;
+  border-radius: 10px;
+  border: 1px solid var(--cr-border);
+  background: var(--cr-omnibox-bg);
+  outline: none;
+  user-select: text;
+}
+
+.cr-input:focus {
+  border-color: var(--cr-primary);
+}
+
+.cr-chip-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.cr-choice-chip {
+  height: 30px;
+  padding: 0 12px;
+  border-radius: 8px;
+  border: 1px solid var(--cr-border);
+  background: var(--cr-card-bg);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.cr-choice-chip.selected {
+  background: var(--cr-primary-tonal);
+  color: var(--cr-on-primary-tonal);
+  border-color: transparent;
+  font-weight: 600;
+}
+
+/* ============================================================================
+ * Internal Pages: `tst://newtab`, `tst://settings`, Blocked Page, Mobile Tabs
+ * ========================================================================== */
+
+.cr-internal-page {
+  position: absolute;
+  inset: 0;
+  overflow-y: auto;
+  background: var(--cr-surface);
+  z-index: 10;
+}
+
+/* Chrome New Tab Page */
+.cr-ntp {
+  max-width: 680px;
+  margin: 0 auto;
+  padding: 56px 20px 36px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 28px;
+}
+
+.cr-ntp-brand {
+  font-size: 28px;
+  font-weight: 700;
+  letter-spacing: -0.03em;
+  color: var(--cr-text-primary);
+}
+
+.cr-ntp-search {
+  width: 100%;
+  max-width: 560px;
+  height: 46px;
+  border-radius: 999px;
+  background: var(--cr-card-bg);
+  border: 1px solid var(--cr-border);
+  box-shadow: var(--cr-shadow-card);
+  display: flex;
+  align-items: center;
+  padding: 0 16px;
+  gap: 12px;
+}
+
+.cr-ntp-search input {
+  flex: 1;
+  border: none;
+  outline: none;
+  background: transparent;
+  font-size: 14.5px;
+  user-select: text;
+}
+
+.cr-ntp-shortcuts {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(96px, 1fr));
+  gap: 12px;
+  width: 100%;
+  max-width: 560px;
+}
+
+.cr-shortcut-tile {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  padding: 12px 8px;
+  border-radius: 12px;
+}
+
+.cr-shortcut-tile:hover {
+  background: var(--cr-icon-hover);
+}
+
+.cr-shortcut-icon {
+  width: 44px;
+  height: 44px;
+  border-radius: 50%;
+  background: var(--cr-omnibox-bg);
+  display: grid;
+  place-items: center;
+}
+
+.cr-shortcut-icon img {
+  width: 24px;
+  height: 24px;
+  border-radius: 4px;
+}
+
+.cr-shortcut-label {
+  font-size: 12px;
+  max-width: 88px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* `chrome://settings` Layout */
+.cr-settings-layout {
+  display: flex;
+  min-height: 100%;
+}
+
+.cr-settings-rail {
+  width: 240px;
+  flex-shrink: 0;
+  padding: 20px 12px;
+  border-right: 1px solid var(--cr-divider);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.chrome-shell.is-mobile .cr-settings-layout {
+  flex-direction: column;
+}
+
+.chrome-shell.is-mobile .cr-settings-rail {
+  width: 100%;
+  flex-direction: row;
+  overflow-x: auto;
+  padding: 10px 12px;
+  border-right: none;
+  border-bottom: 1px solid var(--cr-divider);
+}
+
+.cr-rail-item {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 14px;
+  border-radius: 999px;
+  color: var(--cr-text-secondary);
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.cr-rail-item:hover {
+  background: var(--cr-icon-hover);
+}
+
+.cr-rail-item.selected {
+  background: var(--cr-primary-tonal);
+  color: var(--cr-on-primary-tonal);
+  font-weight: 600;
+}
+
+.cr-settings-main {
+  flex: 1;
+  max-width: 720px;
+  margin: 0 auto;
+  padding: 24px 20px 64px;
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+
+.cr-section-header {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--cr-primary);
+  margin: 4px 0 -8px 4px;
+}
+
+/* Blocked Page */
+.cr-blocked-page {
+  position: absolute;
+  inset: 0;
+  background: var(--cr-surface);
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  z-index: 20;
+}
+
+.cr-blocked-card {
+  max-width: 460px;
+  width: 100%;
+  text-align: center;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 14px;
+}
+
+.cr-blocked-icon {
+  width: 56px;
+  height: 56px;
+  border-radius: 50%;
+  background: var(--cr-danger-tonal);
+  color: var(--cr-danger);
+  display: grid;
+  place-items: center;
+}
+
+.cr-blocked-icon svg {
+  width: 28px;
+  height: 28px;
+}
+
+/* Mobile Chrome Tab Grid */
+.cr-mobile-tabs-overlay {
+  position: fixed;
+  inset: 0;
+  padding-top: var(--tst-top-inset);
+  padding-bottom: var(--tst-bottom-inset);
+  background: var(--cr-surface);
+  z-index: 92;
+  display: flex;
+  flex-direction: column;
+}
+
+.cr-mobile-tabs-grid {
+  flex: 1;
+  overflow-y: auto;
+  padding: 16px;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  align-content: start;
+}
+
+.cr-mobile-tab-card {
+  background: var(--cr-card-bg);
+  border: 2px solid var(--cr-divider);
+  border-radius: 16px;
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-height: 132px;
+}
+
+.cr-mobile-tab-card.active {
+  border-color: var(--cr-primary);
+}
+
+/* Modal Dialog & Toast */
+.cr-dialog-scrim {
+  position: fixed;
+  inset: 0;
+  background: var(--cr-scrim);
+  display: grid;
+  place-items: center;
+  padding: 16px;
+  z-index: 100;
+}
+
+.cr-dialog {
+  width: min(420px, 100%);
+  max-height: 85vh;
+  overflow-y: auto;
+  background: var(--cr-elevated-bg);
+  border: 1px solid var(--cr-border);
+  border-radius: 20px;
+  padding: 20px;
+  box-shadow: var(--cr-shadow-menu);
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.cr-dialog-title {
+  font-size: 17px;
+  font-weight: 600;
+  margin: 0;
+}
+
+.cr-dialog-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+.cr-toast {
+  position: fixed;
+  left: 50%;
+  bottom: calc(20px + var(--tst-bottom-inset));
+  transform: translateX(-50%);
+  background: var(--cr-text-primary);
+  color: var(--cr-surface);
+  padding: 9px 16px;
+  border-radius: 999px;
+  font-size: 12.5px;
+  font-weight: 500;
+  box-shadow: var(--cr-shadow-menu);
+  z-index: 120;
+  pointer-events: none;
+}
+
+.cr-avatar {
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  background: var(--cr-primary-tonal);
+  color: var(--cr-on-primary-tonal);
+  font-weight: 700;
+  font-size: 12px;
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+}
+
+.cr-service-icon {
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+  object-fit: contain;
+  flex-shrink: 0;
+}

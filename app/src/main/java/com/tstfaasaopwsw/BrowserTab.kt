@@ -1,9 +1,15 @@
 package com.tstfaasaopwsw
 
 import android.annotation.SuppressLint
+import android.app.AlertDialog
+import android.app.DownloadManager
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
 import android.graphics.Bitmap
-import android.graphics.Canvas
+import android.net.Uri
+import android.os.Environment
 import android.os.Handler
 import android.os.Looper
 import android.os.Message
@@ -15,37 +21,25 @@ import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.setValue
+import androidx.swiperefreshlayout.widget.SwipeRefreshLayout
 import androidx.webkit.ScriptHandler
-
-/** What a long-press landed on: a link and/or an image. Null fields when absent. */
-internal data class ContextTarget(val link: String?, val image: String?, val title: String?)
+import org.json.JSONObject
 
 /**
- * A browser tab backed by Android's built-in Chromium [WebView], its UI-observable state,
- * `document_start` cosmetic script injection, and top-level + SPA URL filtering.
+ * One native Chromium [WebView] tab wrapped in a Chrome-style [SwipeRefreshLayout]
+ * pull-to-refresh container, reporting state deltas to the shared `@tst/ui` WebUI.
  */
 @SuppressLint("SetJavaScriptEnabled")
-internal class Tab(
-    context: Context,
+internal class BrowserTab(
+    private val context: Context,
+    val tabId: String,
     private val store: Store,
-    private val onNewTab: (() -> Tab)? = null,
-    private val onDownload: ((String, String) -> Unit)? = null,
+    private val onTabEvent: (JSONObject) -> Unit,
+    private val onNewTabRequested: (String) -> Unit,
+    private val onDownloadStarted: (String, String) -> Unit,
 ) {
+    val swipeContainer: SwipeRefreshLayout = SwipeRefreshLayout(context)
     val webView: WebView = WebView(context)
-    var url by mutableStateOf(BrowserActivity.HOME)
-    var title by mutableStateOf("")
-    var progress by mutableIntStateOf(0)
-    var canGoBack by mutableStateOf(false)
-    var canGoForward by mutableStateOf(false)
-    var blocked by mutableStateOf<String?>(null) // refused URL to show, otherwise null
-    var scrollY by mutableIntStateOf(0) // vertical scroll; drives the Safari-style bar auto-hide
-    var contextTarget by mutableStateOf<ContextTarget?>(null) // long-press menu target, else null
-    var desktop by mutableStateOf(false) // desktop-site mode for this tab
-    var thumbnail by mutableStateOf<Bitmap?>(null) // last snapshot, for the Tabs grid
 
     private val defaultUserAgent: String
     private var currentScript: String = ""
@@ -53,6 +47,20 @@ internal class Tab(
     private var lastFindQuery: String = ""
 
     init {
+        swipeContainer.addView(
+            webView,
+            ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT,
+            ),
+        )
+        swipeContainer.setOnChildScrollUpCallback { _, _ ->
+            webView.scrollY > 0 || webView.canScrollVertically(-1)
+        }
+        swipeContainer.setOnRefreshListener {
+            webView.reload()
+        }
+
         val settings = webView.settings
         defaultUserAgent = settings.userAgentString ?: ""
         settings.javaScriptEnabled = true
@@ -76,64 +84,103 @@ internal class Tab(
         syncCosmetics(ElementHider.scriptFor(store))
 
         webView.webViewClient = object : WebViewClient() {
-            override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
+            override fun shouldOverrideUrlLoading(
+                view: WebView,
+                request: WebResourceRequest,
+            ): Boolean {
                 if (!request.isForMainFrame) return false
                 val uri = request.url?.toString() ?: return false
                 if (!isHttpUrl(uri)) return true
                 if (isBlocked(uri)) {
-                    blocked = uri
+                    emitBlocked(uri)
                     return true
                 }
                 return false
             }
 
             override fun onPageStarted(view: WebView, pageUrl: String?, favicon: Bitmap?) {
-                syncHistoryFlags(view)
                 if (pageUrl != null && isHttpUrl(pageUrl)) {
                     if (isBlocked(pageUrl)) {
-                        blocked = pageUrl
                         view.stopLoading()
+                        swipeContainer.isRefreshing = false
+                        emitBlocked(pageUrl)
                         return
                     }
-                    url = pageUrl
-                    blocked = null
-                    // Fallback injection only on legacy WebView builds without DOCUMENT_START_SCRIPT.
                     if (scriptHandler == null && currentScript.isNotEmpty()) {
                         view.evaluateJavascript(currentScript, null)
                     }
+                    emitEvent(
+                        JSONObject()
+                            .put("tabId", tabId)
+                            .put("url", pageUrl)
+                            .put("loading", true)
+                            .put("progress", 20)
+                            .put("blockedUrl", JSONObject.NULL)
+                            .put("canGoBack", view.canGoBack())
+                            .put("canGoForward", view.canGoForward()),
+                    )
                 }
             }
 
-            override fun doUpdateVisitedHistory(view: WebView, visitedUrl: String?, isReload: Boolean) {
-                // Fired by Chromium on both full navigations and SPA `history.pushState` / `replaceState`.
-                syncHistoryFlags(view)
+            override fun doUpdateVisitedHistory(
+                view: WebView,
+                visitedUrl: String?,
+                isReload: Boolean,
+            ) {
                 if (visitedUrl == null || !isHttpUrl(visitedUrl)) return
-                url = visitedUrl
-                val hit = isBlocked(visitedUrl)
-                blocked = if (hit) visitedUrl else null
-                if (hit) {
+                if (isBlocked(visitedUrl)) {
                     view.stopLoading()
-                } else if (!isReload) {
+                    swipeContainer.isRefreshing = false
+                    emitBlocked(visitedUrl)
+                    return
+                }
+                if (!isReload) {
                     store.addHistory(visitedUrl)
                 }
+                emitEvent(
+                    JSONObject()
+                        .put("tabId", tabId)
+                        .put("url", visitedUrl)
+                        .put("blockedUrl", JSONObject.NULL)
+                        .put("canGoBack", view.canGoBack())
+                        .put("canGoForward", view.canGoForward()),
+                )
             }
 
             override fun onPageFinished(view: WebView, pageUrl: String?) {
-                syncHistoryFlags(view)
-                progress = 100
+                swipeContainer.isRefreshing = false
+                emitEvent(
+                    JSONObject()
+                        .put("tabId", tabId)
+                        .put("loading", false)
+                        .put("progress", 100)
+                        .put("canGoBack", view.canGoBack())
+                        .put("canGoForward", view.canGoForward()),
+                )
             }
         }
 
         webView.webChromeClient = object : WebChromeClient() {
             override fun onProgressChanged(view: WebView, newProgress: Int) {
-                progress = newProgress
+                emitEvent(
+                    JSONObject()
+                        .put("tabId", tabId)
+                        .put("progress", newProgress)
+                        .put("loading", newProgress < 100),
+                )
             }
 
             override fun onReceivedTitle(view: WebView, pageTitle: String?) {
-                title = pageTitle ?: ""
+                val clean = pageTitle?.trim().orEmpty()
+                if (clean.isNotEmpty() && clean != "about:blank") {
+                    emitEvent(
+                        JSONObject()
+                            .put("tabId", tabId)
+                            .put("title", clean),
+                    )
+                }
             }
 
-            // Links that open a new tab/window (`target="_blank"`, `window.open`).
             override fun onCreateWindow(
                 view: WebView,
                 isDialog: Boolean,
@@ -141,60 +188,43 @@ internal class Tab(
                 resultMsg: Message?,
             ): Boolean {
                 val transport = resultMsg?.obj as? WebView.WebViewTransport ?: return false
-                val created = onNewTab?.invoke() ?: return false
-                transport.webView = created.webView
+                val tempWebView = WebView(context)
+                tempWebView.webViewClient = object : WebViewClient() {
+                    override fun shouldOverrideUrlLoading(
+                        tempView: WebView,
+                        request: WebResourceRequest,
+                    ): Boolean {
+                        val target = request.url?.toString().orEmpty()
+                        if (isHttpUrl(target)) {
+                            onNewTabRequested(target)
+                        }
+                        tempView.destroy()
+                        return true
+                    }
+                }
+                transport.webView = tempWebView
                 resultMsg.sendToTarget()
                 return true
             }
         }
 
-        webView.setOnScrollChangeListener { _, _, sy, _, _ ->
-            scrollY = sy
+        webView.setFindListener { activeMatchOrdinal, numberOfMatches, _ ->
+            val active = if (numberOfMatches > 0) activeMatchOrdinal + 1 else 0
+            emitEvent(
+                JSONObject()
+                    .put("tabId", tabId)
+                    .put("findActiveMatch", active)
+                    .put("findTotalMatches", numberOfMatches),
+            )
         }
 
-        // Long-press on a link or image -> show our custom context menu bottom sheet.
         webView.setOnLongClickListener {
-            val hit = webView.hitTestResult
-            when (hit.type) {
-                WebView.HitTestResult.SRC_ANCHOR_TYPE -> {
-                    val link = hit.extra
-                    if (!link.isNullOrEmpty()) {
-                        contextTarget = ContextTarget(link = link, image = null, title = null)
-                        true
-                    } else {
-                        false
-                    }
-                }
-                WebView.HitTestResult.IMAGE_TYPE -> {
-                    val img = hit.extra
-                    if (!img.isNullOrEmpty()) {
-                        contextTarget = ContextTarget(link = null, image = img, title = null)
-                        true
-                    } else {
-                        false
-                    }
-                }
-                WebView.HitTestResult.SRC_IMAGE_ANCHOR_TYPE -> {
-                    val fallbackImg = hit.extra
-                    val handler = Handler(Looper.getMainLooper()) { msg ->
-                        val link = msg.data.getString("url")
-                        val img = msg.data.getString("src") ?: fallbackImg
-                        val linkTitle = msg.data.getString("title")
-                        if (!link.isNullOrEmpty() || !img.isNullOrEmpty()) {
-                            contextTarget = ContextTarget(link = link, image = img, title = linkTitle)
-                        }
-                        true
-                    }
-                    webView.requestFocusNodeHref(handler.obtainMessage())
-                    true
-                }
-                else -> false
-            }
+            handleLongPress()
         }
 
         webView.setDownloadListener { dlUrl, _, contentDisposition, mimeType, _ ->
             val name = URLUtil.guessFileName(dlUrl, contentDisposition, mimeType)
-            onDownload?.invoke(dlUrl, name)
+            enqueueSystemDownload(dlUrl, name)
         }
     }
 
@@ -202,12 +232,123 @@ internal class Tab(
         uri.startsWith("http://") || uri.startsWith("https://")
 
     private fun isBlocked(uri: String): Boolean =
-        store.effectiveBlockedWeb().any { UrlRules.matchesUrl(uri, it) } ||
-            store.isUrlImportBlocked(uri)
+        runCatching { store.core.isUrlBlocked(uri) }.getOrDefault(false)
 
-    private fun syncHistoryFlags(view: WebView) {
-        canGoBack = view.canGoBack()
-        canGoForward = view.canGoForward()
+    private fun emitEvent(payload: JSONObject) {
+        onTabEvent(payload)
+    }
+
+    private fun emitBlocked(uri: String) {
+        emitEvent(
+            JSONObject()
+                .put("tabId", tabId)
+                .put("url", uri)
+                .put("blockedUrl", uri)
+                .put("loading", false)
+                .put("progress", 100),
+        )
+    }
+
+    private fun enqueueSystemDownload(url: String, name: String) {
+        runCatching {
+            val dm = context.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
+            dm.enqueue(
+                DownloadManager.Request(Uri.parse(url))
+                    .setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, name)
+                    .setNotificationVisibility(
+                        DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED,
+                    ),
+            )
+        }
+        store.addDownload(url, name)
+        onDownloadStarted(url, name)
+    }
+
+    private fun handleLongPress(): Boolean {
+        val hit = webView.hitTestResult
+        return when (hit.type) {
+            WebView.HitTestResult.SRC_ANCHOR_TYPE -> {
+                val link = hit.extra
+                if (!link.isNullOrEmpty()) {
+                    showContextDialog(link = link, image = null)
+                    true
+                } else {
+                    false
+                }
+            }
+            WebView.HitTestResult.IMAGE_TYPE -> {
+                val img = hit.extra
+                if (!img.isNullOrEmpty()) {
+                    showContextDialog(link = null, image = img)
+                    true
+                } else {
+                    false
+                }
+            }
+            WebView.HitTestResult.SRC_IMAGE_ANCHOR_TYPE -> {
+                val fallbackImg = hit.extra
+                val handler = Handler(Looper.getMainLooper()) { msg ->
+                    val link = msg.data.getString("url")
+                    val img = msg.data.getString("src") ?: fallbackImg
+                    if (!link.isNullOrEmpty() || !img.isNullOrEmpty()) {
+                        showContextDialog(link = link, image = img)
+                    }
+                    true
+                }
+                webView.requestFocusNodeHref(handler.obtainMessage())
+                true
+            }
+            else -> false
+        }
+    }
+
+    private fun showContextDialog(link: String?, image: String?) {
+        val labels = mutableListOf<String>()
+        val actions = mutableListOf<() -> Unit>()
+
+        if (!link.isNullOrEmpty()) {
+            labels += "Open link in new tab"
+            actions += { onNewTabRequested(link) }
+
+            labels += "Copy link address"
+            actions += {
+                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                cm?.setPrimaryClip(ClipData.newPlainText("url", link))
+            }
+
+            labels += "Share link"
+            actions += {
+                runCatching {
+                    val send = Intent(Intent.ACTION_SEND)
+                        .setType("text/plain")
+                        .putExtra(Intent.EXTRA_TEXT, link)
+                    context.startActivity(
+                        Intent.createChooser(send, null)
+                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                    )
+                }
+            }
+        }
+
+        if (!image.isNullOrEmpty()) {
+            labels += "Open image in new tab"
+            actions += { onNewTabRequested(image) }
+
+            labels += "Download image"
+            actions += {
+                val fileName = Uri.parse(image).lastPathSegment ?: "image.jpg"
+                enqueueSystemDownload(image, fileName)
+            }
+        }
+
+        if (labels.isEmpty()) return
+
+        AlertDialog.Builder(context)
+            .setTitle(link ?: image)
+            .setItems(labels.toTypedArray()) { _, which ->
+                actions.getOrNull(which)?.invoke()
+            }
+            .show()
     }
 
     fun syncCosmetics(script: String) {
@@ -216,64 +357,34 @@ internal class Tab(
         scriptHandler = ElementHider.attachDocumentStart(webView, script, scriptHandler)
     }
 
-    fun load(input: String) {
-        val target = BrowserActivity.normalize(input)
-        if (isHttpUrl(target) && isBlocked(target)) {
-            url = target
-            blocked = target
+    fun load(targetUrl: String) {
+        if (isHttpUrl(targetUrl) && isBlocked(targetUrl)) {
+            emitBlocked(targetUrl)
             return
         }
-        blocked = null
-        webView.loadUrl(target)
+        webView.loadUrl(targetUrl)
     }
 
-    fun goBack() {
-        if (webView.canGoBack()) webView.goBack()
+    fun navAction(action: String) {
+        when (action) {
+            "back" -> if (webView.canGoBack()) webView.goBack()
+            "forward" -> if (webView.canGoForward()) webView.goForward()
+            "reload" -> webView.reload()
+            "stop" -> {
+                webView.stopLoading()
+                swipeContainer.isRefreshing = false
+            }
+        }
     }
 
-    fun goForward() {
-        if (webView.canGoForward()) webView.goForward()
-    }
-
-    fun reload() {
-        webView.reload()
-    }
-
-    /** Captures the currently visible viewport of this tab's [WebView] into a [Bitmap]. */
-    fun captureBitmap(maxDim: Int = 540): Bitmap? = runCatching {
-        val w = webView.width
-        val h = webView.height
-        if (w <= 4 || h <= 8) return null
-        val scale = (maxDim.toFloat() / maxOf(w, h)).coerceAtMost(1f)
-        val outW = (w * scale).toInt().coerceAtLeast(1)
-        val outH = (h * scale).toInt().coerceAtLeast(1)
-        val bmp = Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888)
-        val canvas = Canvas(bmp)
-        canvas.scale(scale, scale)
-        canvas.translate(-webView.scrollX.toFloat(), -webView.scrollY.toFloat())
-        webView.draw(canvas)
-        bmp
-    }.getOrNull()
-
-    fun close() {
-        runCatching { scriptHandler?.remove() }
-        scriptHandler = null
-        (webView.parent as? ViewGroup)?.removeView(webView)
-        webView.stopLoading()
-        webView.destroy()
-    }
-
-    /** Toggles the desktop-site user agent + viewport for this tab, then reloads. */
-    fun setDesktopMode(on: Boolean) {
-        desktop = on
-        webView.settings.userAgentString = if (on) DESKTOP_UA else defaultUserAgent
+    fun setDesktopMode(enabled: Boolean) {
+        webView.settings.userAgentString = if (enabled) DESKTOP_UA else defaultUserAgent
         webView.settings.useWideViewPort = true
         webView.settings.loadWithOverviewMode = true
         webView.reload()
     }
 
-    /** Find-in-page: highlights and scrolls to the next (or previous) match of [query]. */
-    fun find(query: String, forward: Boolean = true) {
+    fun find(query: String, forward: Boolean) {
         if (query.isEmpty()) {
             clearFind()
             return
@@ -291,15 +402,12 @@ internal class Tab(
         webView.clearMatches()
     }
 
-    /** Leaves a blocked page: goes back, or loads home if not possible. */
-    fun leaveBlocked() {
-        if (webView.canGoBack()) {
-            blocked = null
-            webView.goBack()
-        } else {
-            blocked = null
-            load(BrowserActivity.HOME)
-        }
+    fun close() {
+        runCatching { scriptHandler?.remove() }
+        scriptHandler = null
+        (swipeContainer.parent as? ViewGroup)?.removeView(swipeContainer)
+        webView.stopLoading()
+        webView.destroy()
     }
 
     private companion object {

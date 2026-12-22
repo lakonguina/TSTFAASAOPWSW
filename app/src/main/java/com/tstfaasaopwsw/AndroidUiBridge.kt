@@ -1,0 +1,205 @@
+package com.tstfaasaopwsw
+
+import android.app.DownloadManager
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.os.Handler
+import android.os.Looper
+import android.webkit.JavascriptInterface
+import com.tstfaasaopwsw.core.coreVersion
+import org.json.JSONArray
+import org.json.JSONObject
+
+/**
+ * `@JavascriptInterface` bridge connecting the shared `@tst/ui` Lit Chrome WebUI
+ * to the shared Rust [Store], [PolicyManager], and Android's native [BrowserTab] pool.
+ *
+ * Threading invariant:
+ * - Data/RPC methods run thread-safely on the WebView JavaBridge thread via Rust `Mutex<Store>`.
+ * - View/WebView mutations always hop onto [mainHandler] (`Looper.getMainLooper()`).
+ */
+internal class AndroidUiBridge(
+    private val activity: BrowserActivity,
+    private val store: Store,
+) {
+    private val appContext: Context = activity.applicationContext
+    private val mainHandler = Handler(Looper.getMainLooper())
+
+    @JavascriptInterface
+    fun dispatchRpc(requestJson: String): String = runCatching {
+        val out = store.core.dispatchRpc(requestJson)
+        if (out.mutated) {
+            mainHandler.post { ElementHider.sync(store) }
+            Thread { runCatching { PolicyManager.reconcile(appContext) } }
+                .apply { isDaemon = true }
+                .start()
+        }
+        out.responseJson
+    }.getOrElse { err ->
+        JSONObject()
+            .put("status", "error")
+            .put("message", err.message ?: "Android RPC error")
+            .toString()
+    }
+
+    @JavascriptInterface
+    fun getHostInfoJson(): String {
+        val report = PolicyManager.reconcile(appContext)
+        return JSONObject()
+            .put("platform", "android")
+            .put("inlineWebview", false)
+            .put("appVersion", BuildConfig.VERSION_NAME)
+            .put("coreVersion", coreVersion())
+            .put("isDev", false)
+            .put("devSystemDaemon", false)
+            .put("enforcementActive", report.isDeviceOwner)
+            .put("enforcementSummary", report.text)
+            .put("webviewPartition", "android-default")
+            .toString()
+    }
+
+    @JavascriptInterface
+    fun getInstalledAppsJson(): String = InstalledApps.toJson(appContext)
+
+    @JavascriptInterface
+    fun fetchSuggestionsJson(query: String): String {
+        val q = query.trim()
+        if (q.length < 2) return "[]"
+        return runCatching {
+            val url =
+                "https://suggestqueries.google.com/complete/search?client=chrome&q=${Uri.encode(q)}"
+            val body = Downloads.getText(url) ?: return "[]"
+            val parsed = JSONArray(body)
+            val list = parsed.optJSONArray(1) ?: return "[]"
+            val out = JSONArray()
+            for (i in 0 until minOf(6, list.length())) {
+                out.put(list.optString(i))
+            }
+            out.toString()
+        }.getOrDefault("[]")
+    }
+
+    @JavascriptInterface
+    fun importBlocklistUrlJson(name: String, url: String): String {
+        val trimmedUrl = url.trim()
+        val rawText = Downloads.getText(trimmedUrl)
+            ?: return JSONObject()
+                .put("status", "error")
+                .put("message", "Could not download blocklist URL")
+                .toString()
+
+        val rpcReq = JSONObject()
+            .put("op", "import_blocklist_text")
+            .put("name", name.trim().ifEmpty { "Imported list" })
+            .put("source_url", trimmedUrl)
+            .put("raw_text", rawText)
+            .toString()
+
+        return dispatchRpc(rpcReq)
+    }
+
+    @JavascriptInterface
+    fun checkForUpdatesAsync() {
+        Updater.checkNow(appContext) { status ->
+            activity.emitHostEvent(
+                "update-result",
+                JSONObject().put("status", status),
+            )
+        }
+    }
+
+    @JavascriptInterface
+    fun shareUrl(url: String) {
+        mainHandler.post {
+            runCatching {
+                val send = Intent(Intent.ACTION_SEND)
+                    .setType("text/plain")
+                    .putExtra(Intent.EXTRA_TEXT, url)
+                activity.startActivity(Intent.createChooser(send, null))
+            }
+        }
+    }
+
+    @JavascriptInterface
+    fun copyText(text: String) {
+        mainHandler.post {
+            val cm = activity.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+            cm?.setPrimaryClip(ClipData.newPlainText("text", text))
+        }
+    }
+
+    @JavascriptInterface
+    fun openDownloads() {
+        mainHandler.post {
+            runCatching {
+                activity.startActivity(Intent(DownloadManager.ACTION_VIEW_DOWNLOADS))
+            }
+        }
+    }
+
+    @JavascriptInterface
+    fun setOverlayExpanded(expanded: Boolean) {
+        mainHandler.post {
+            activity.setOverlayExpanded(expanded)
+        }
+    }
+
+    @JavascriptInterface
+    fun tabOpen(tabId: String, url: String) {
+        mainHandler.post {
+            activity.openOrLoadNativeTab(tabId, url)
+        }
+    }
+
+    @JavascriptInterface
+    fun tabSelect(tabId: String) {
+        mainHandler.post {
+            activity.selectNativeTab(tabId)
+        }
+    }
+
+    @JavascriptInterface
+    fun tabHideAll() {
+        mainHandler.post {
+            activity.hideAllNativeTabs()
+        }
+    }
+
+    @JavascriptInterface
+    fun tabClose(tabId: String) {
+        mainHandler.post {
+            activity.closeNativeTab(tabId)
+        }
+    }
+
+    @JavascriptInterface
+    fun tabNav(tabId: String, action: String) {
+        mainHandler.post {
+            activity.navNativeTab(tabId, action)
+        }
+    }
+
+    @JavascriptInterface
+    fun tabSetDesktopMode(tabId: String, enabled: Boolean) {
+        mainHandler.post {
+            activity.setNativeTabDesktopMode(tabId, enabled)
+        }
+    }
+
+    @JavascriptInterface
+    fun tabFind(tabId: String, query: String, forward: Boolean) {
+        mainHandler.post {
+            activity.findInNativeTab(tabId, query, forward)
+        }
+    }
+
+    @JavascriptInterface
+    fun tabClearFind(tabId: String) {
+        mainHandler.post {
+            activity.clearFindInNativeTab(tabId)
+        }
+    }
+}

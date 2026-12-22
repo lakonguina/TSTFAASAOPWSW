@@ -1,7 +1,7 @@
 name: release
 
-# Pushing a tag vN (e.g. git tag v8 && git push origin v8) builds, signs and publishes
-# the release APK. The app (Updater) reads releases/latest and installs itself.
+# Pushing a tag vN (e.g. git tag v13 && git push origin v13) builds, signs and publishes
+# the release Android APK bundling the shared Rust core and shared Lit Chrome Material 3 UI.
 on:
   push:
     tags: ['v*']
@@ -20,6 +20,14 @@ jobs:
           distribution: temurin
           java-version: '21'
 
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
       - name: Accept Android SDK licenses
         run: |
           sudo chmod -R a+w "${ANDROID_HOME}"
@@ -34,6 +42,12 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-ndk
+
+      - name: Build shared Lit Chrome UI for Android assets
+        run: |
+          chmod +x scripts/build-ui.sh
+          pnpm --dir ui install --frozen-lockfile
+          ./scripts/build-ui.sh
 
       - name: Build shared Rust core for Android
         run: |

@@ -11,8 +11,8 @@ use tst_core::{
     blocklist_presets as core_presets, default_services as core_services,
     element_catalog as core_elements, format_delay as core_format_delay,
     parse_blocklist as core_parse_blocklist, suffix_match as core_suffix_match, time, url_rules,
-    Bookmark, ElementRule, PendingKind, ReconcilePlan, RuleList, ServiceDef, Snapshot, Store,
-    StoreState, Window, DELAY_CHOICES_MINUTES,
+    Bookmark, DownloadEntry, ElementRule, PendingKind, ReconcilePlan, RuleList, ServiceDef,
+    Snapshot, Store, StoreState, Window, DELAY_CHOICES_MINUTES,
 };
 
 uniffi::setup_scaffolding!();
@@ -142,6 +142,29 @@ impl From<Bookmark> for FfiBookmark {
 }
 
 #[derive(Debug, Clone, uniffi::Record)]
+pub struct FfiDownloadEntry {
+    pub url: String,
+    pub name: String,
+    pub time_ms: i64,
+}
+
+impl From<DownloadEntry> for FfiDownloadEntry {
+    fn from(d: DownloadEntry) -> Self {
+        Self {
+            url: d.url,
+            name: d.name,
+            time_ms: d.time_ms,
+        }
+    }
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct FfiRpcOutput {
+    pub response_json: String,
+    pub mutated: bool,
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
 pub struct FfiPendingDelay {
     pub target_minutes: i64,
     pub effective_ms: i64,
@@ -208,6 +231,7 @@ pub struct FfiSnapshot {
     pub firewall_lockdown: bool,
     pub bookmarks: Vec<FfiBookmark>,
     pub history: Vec<String>,
+    pub downloads: Vec<FfiDownloadEntry>,
     pub saved_tabs: Vec<String>,
     pub saved_tab_index: u32,
 }
@@ -252,6 +276,7 @@ impl From<Snapshot> for FfiSnapshot {
             firewall_lockdown: s.firewall_lockdown,
             bookmarks: s.bookmarks.into_iter().map(Into::into).collect(),
             history: s.history,
+            downloads: s.downloads.into_iter().map(Into::into).collect(),
             saved_tabs: s.saved_tabs,
             saved_tab_index: s.saved_tab_index as u32,
         }
@@ -555,6 +580,30 @@ impl CoreStore {
         self.mutate(|s| s.remove_bookmark(&url))
     }
 
+    pub fn add_download(&self, url: String, name: String) -> Result<(), CoreError> {
+        self.mutate(|s| s.add_download(url, name))
+    }
+
+    pub fn clear_downloads(&self) -> Result<(), CoreError> {
+        self.mutate(|s| s.clear_downloads())
+    }
+
+    pub fn dispatch_rpc(&self, request_json: String) -> Result<FfiRpcOutput, CoreError> {
+        let mut guard = self.inner.lock().map_err(|_| CoreError::LockPoisoned)?;
+        let (response_json, mutated) = guard.handle_rpc_json(&request_json);
+        if mutated {
+            if let Some(ref path) = self.state_path {
+                guard.save_to_file(path).map_err(|e| CoreError::Io {
+                    detail: e.to_string(),
+                })?;
+            }
+        }
+        Ok(FfiRpcOutput {
+            response_json,
+            mutated,
+        })
+    }
+
     pub fn save_tabs(&self, urls: Vec<String>, current: u32) -> Result<(), CoreError> {
         self.mutate(|s| s.save_tabs(urls, current as usize))
     }
@@ -750,5 +799,16 @@ mod tests {
         let copy = CoreStore::in_memory();
         copy.import_json(json).unwrap();
         assert_eq!(copy.snapshot().unwrap().delay_minutes, 15);
+
+        let rpc_out = copy
+            .dispatch_rpc(r#"{"op":"block_web","pattern":"reddit.com"}"#.into())
+            .unwrap();
+        assert!(rpc_out.mutated);
+        assert!(rpc_out.response_json.contains("reddit.com"));
+        let check = copy
+            .dispatch_rpc(r#"{"op":"check_url","url":"https://www.reddit.com/r/rust"}"#.into())
+            .unwrap();
+        assert!(!check.mutated);
+        assert!(check.response_json.contains(r#""blocked":true"#));
     }
 }

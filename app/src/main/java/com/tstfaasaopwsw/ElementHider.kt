@@ -2,27 +2,33 @@ package com.tstfaasaopwsw
 
 import android.annotation.SuppressLint
 import android.webkit.WebView
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableLongStateOf
-import androidx.compose.runtime.setValue
 import androidx.webkit.ScriptHandler
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
+import java.util.concurrent.CopyOnWriteArrayList
 
 /**
  * Injects the shared Rust `document_start` cosmetic CSS/JS script into Android's
  * built-in Chromium [WebView] before first paint via [WebViewCompat.addDocumentStartJavaScript].
  */
 object ElementHider {
-    /** Increments whenever cosmetic rule toggles change so live tabs re-attach their script. */
-    var revision by mutableLongStateOf(0L)
-        private set
+    private val listeners = CopyOnWriteArrayList<() -> Unit>()
+
+    fun addListener(listener: () -> Unit) {
+        listeners.add(listener)
+    }
+
+    fun removeListener(listener: () -> Unit) {
+        listeners.remove(listener)
+    }
 
     fun scriptFor(store: Store): String =
         runCatching { store.core.cosmeticScript() }.getOrDefault("")
 
     fun sync(store: Store, onComplete: (() -> Unit)? = null) {
-        revision++
+        for (listener in listeners) {
+            runCatching { listener() }
+        }
         onComplete?.invoke()
     }
 

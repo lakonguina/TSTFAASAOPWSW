@@ -48,6 +48,10 @@ main() {
     -o "${jni_libs_dir}" \
     build -p tst_core_ffi --release
 
+  if command -v pnpm >/dev/null 2>&1; then
+    "${script_dir}/build-ui.sh"
+  fi
+
   echo "Done. Native libraries written to ${jni_libs_dir}."
 }
 

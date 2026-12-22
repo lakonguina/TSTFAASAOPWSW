@@ -7,14 +7,10 @@ import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 
 /**
- * Persistent state + self-commitment rules, Pluckeye-style:
- *   - TIGHTEN (block, raise the delay) = immediate.
- *   - LOOSEN (unblock, lower the delay) = deferred by the current delay; meanwhile the
- *     action is "pending" and stays locked.
+ * Persistent state + self-commitment rules backed by the shared Rust [CoreStore].
  *
- * All domain state and rules live in the shared Rust [CoreStore] (persisted atomically to
- * `tst_core_state.json`), while [sp] is kept for Android-local metadata ([DownloadLog],
- * one-shot builtin seeding, and one-shot migration from legacy SharedPreferences).
+ *   - TIGHTEN (block, raise the delay) = immediate.
+ *   - LOOSEN (unblock, lower the delay) = deferred by the active reflection delay.
  */
 class Store private constructor(
     internal val sp: SharedPreferences,
@@ -22,7 +18,6 @@ class Store private constructor(
 ) {
 
     internal val pending = PendingQueue(sp, core)
-    private val downloadLog = DownloadLog(sp)
 
     // --- state reads ---
     val delayMinutes: Long get() = core.snapshot().delayMinutes
@@ -35,18 +30,12 @@ class Store private constructor(
     val firewallEnabled: Boolean get() = core.snapshot().firewallEnabled
     fun setFirewallEnabled(on: Boolean) = core.setFirewallEnabled(on)
 
-    /**
-     * Firewall lockdown: when on, the always-on VPN blocks all traffic if the filter fails
-     * (maximum enforcement, but a filter bug cuts the network).
-     */
     val firewallLockdown: Boolean get() = core.snapshot().firewallLockdown
     fun setFirewallLockdown(on: Boolean) = core.setFirewallLockdown(on)
 
-    /** Remote cosmetic rules (fetched from GitHub, applied by the remotecosmetics extension). */
     val remoteCosmeticsEnabled: Boolean get() = core.snapshot().remoteCosmeticsEnabled
     fun setRemoteCosmeticsEnabled(on: Boolean) = core.setRemoteCosmeticsEnabled(on)
 
-    /** False until the post-reinstall orphan thaw has run. */
     val repaired: Boolean get() = core.repaired()
     fun markRepaired() = core.markRepaired()
 
@@ -68,10 +57,9 @@ class Store private constructor(
     fun addBookmark(url: String, title: String) = core.addBookmark(url, title)
     fun removeBookmark(url: String) = core.removeBookmark(url)
 
-    // --- downloads (Android-local) ---
-    fun downloads(): List<DownloadLog.Entry> = downloadLog.entries()
-    fun addDownload(url: String, name: String) = downloadLog.add(url, name)
-    fun clearDownloads() = downloadLog.clear()
+    // --- downloads (delegated to Rust core) ---
+    fun addDownload(url: String, name: String) = core.addDownload(url, name)
+    fun clearDownloads() = core.clearDownloads()
 
     // --- pending actions (delegated to Rust core) ---
     fun pendingUnblockAt(pkg: String): Long? = core.snapshot().pendingUnblocks[pkg]
@@ -84,7 +72,6 @@ class Store private constructor(
     fun pendingDelay(): Pair<Long, Long>? =
         core.snapshot().pendingDelay?.let { it.targetMinutes to it.effectiveMs }
 
-    /** Effective instant of a pending schedule change (window or quota) for [key], or null. */
     fun pendingScheduleAt(key: String): Long? = core.snapshot().pendingSchedules[key]
 
     /** Applies due pending actions. Returns the next due instant. */

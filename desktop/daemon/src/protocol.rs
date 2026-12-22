@@ -1,7 +1,7 @@
 //! JSON-line IPC protocol between desktop clients (Electron UI / CLI) and `tst_daemon`.
 
 use serde::{Deserialize, Serialize};
-use tst_core::{BlocklistPreset, ElementRule, ReconcilePlan, Snapshot, Window};
+use tst_core::{BlocklistPreset, ElementRule, ReconcilePlan, ServiceDef, Snapshot, Window};
 
 use crate::apps::InstalledApp;
 use crate::updater::UpdateOutcome;
@@ -44,6 +44,10 @@ pub enum Request {
     },
     DeleteUserRule {
         pattern: String,
+    },
+    RenameUserRule {
+        old_pattern: String,
+        new_pattern: String,
     },
     EnableElement {
         id: String,
@@ -94,6 +98,12 @@ pub enum Request {
     },
     RemoveImportedList {
         list_id: String,
+    },
+    UpsertService {
+        service: ServiceDef,
+    },
+    RemoveService {
+        id: String,
     },
     AddHistory {
         url: String,

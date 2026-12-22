@@ -1,0 +1,348 @@
+/**
+ * @fileoverview Pure formatting and domain-aggregation helpers for delays,
+ * live countdowns, daily quotas, schedules, and unified service catalogs.
+ */
+
+import type {
+  HostPlatform,
+  InstalledApp,
+  ServiceDef,
+  Snapshot,
+  WindowRule,
+} from '../model/types.ts';
+import {hostOf} from './url.ts';
+
+/** Formats a reflection delay in minutes (respecting 30s local DEV sandbox). */
+export function formatDelay(minutes: number, isDevSandbox = false): string {
+  if (minutes <= 0) {
+    return 'None';
+  }
+  if (isDevSandbox) {
+    return `${Math.min(30, minutes)} sec (DEV)`;
+  }
+  if (minutes === 1) {
+    return '1 min';
+  }
+  if (minutes < 60) {
+    return `${minutes} min`;
+  }
+  if (minutes % 60 === 0) {
+    return `${minutes / 60} h`;
+  }
+  return `${Math.floor(minutes / 60)} h ${minutes % 60} min`;
+}
+
+/** Formats a future epoch millisecond timestamp into a live relative countdown. */
+export function formatCountdown(effectiveMs: number, nowMs = Date.now()): string {
+  const totalSec = Math.max(0, Math.ceil((effectiveMs - nowMs) / 1000));
+  if (totalSec < 60) {
+    return `${totalSec}s`;
+  }
+  const totalMin = Math.floor(totalSec / 60);
+  const sec = totalSec % 60;
+  if (totalMin < 60) {
+    return `${totalMin}m ${String(sec).padStart(2, '0')}s`;
+  }
+  const hours = Math.floor(totalMin / 60);
+  const min = totalMin % 60;
+  return `${hours}h ${min}m`;
+}
+
+/** Converts minutes since midnight (`0..1440`) into `"HH:MM"`. */
+export function minutesToHhMm(totalMinutes: number): string {
+  const clamped = ((totalMinutes % 1440) + 1440) % 1440;
+  const hh = Math.floor(clamped / 60);
+  const mm = clamped % 60;
+  return `${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}`;
+}
+
+/** Parses `"HH:MM"` into minutes since midnight (`0..1439`). */
+export function hhMmToMinutes(value: string): number | null {
+  const match = /^(\d{1,2}):(\d{2})$/.exec(value.trim());
+  if (!match) {
+    return null;
+  }
+  const hh = Number(match[1]);
+  const mm = Number(match[2]);
+  if (hh < 0 || hh > 23 || mm < 0 || mm > 59) {
+    return null;
+  }
+  return hh * 60 + mm;
+}
+
+/** Summarizes an optional allowed-hours window + daily quota + usage today. */
+export function formatScheduleSummary(
+  windowRule: WindowRule | undefined,
+  quotaMinutes: number | undefined,
+  usedSeconds = 0,
+): string {
+  const hoursLabel = windowRule
+    ? `${minutesToHhMm(windowRule.start_min)}–${minutesToHhMm(windowRule.end_min)}`
+    : 'Always allowed';
+  if (quotaMinutes === undefined) {
+    return windowRule ? `${hoursLabel} · No daily limit` : 'No schedule limit';
+  }
+  const remainingSec = Math.max(0, quotaMinutes * 60 - usedSeconds);
+  let remainingLabel = '';
+  if (remainingSec <= 0) {
+    remainingLabel = '0 min left';
+  } else if (remainingSec < 60) {
+    remainingLabel = '<1 min left';
+  } else {
+    remainingLabel = `${Math.ceil(remainingSec / 60)} min left`;
+  }
+  return `${hoursLabel} · ${quotaMinutes} min/day (${remainingLabel})`;
+}
+
+/** Returns remaining quota seconds for a domain (checking direct + list quota). */
+export function domainRemainingQuotaSeconds(
+  domain: string,
+  snap: Snapshot,
+): {readonly limitMinutes: number; readonly remainingSeconds: number} | null {
+  if (!domain) {
+    return null;
+  }
+  const webKey = `web:${domain}`;
+  const directQuota = snap.quotas[webKey];
+  if (directQuota !== undefined) {
+    const used = snap.usage_seconds[webKey] ?? 0;
+    return {
+      limitMinutes: directQuota,
+      remainingSeconds: Math.max(0, directQuota * 60 - used),
+    };
+  }
+  const listId = assignedListForFacet(webKey, snap);
+  if (listId) {
+    const listQuota = snap.quotas[`list:${listId}`];
+    if (listQuota !== undefined) {
+      const members = snap.list_members[listId] ?? [];
+      let used = 0;
+      for (const m of members) {
+        used += snap.usage_seconds[m] ?? 0;
+      }
+      return {
+        limitMinutes: listQuota,
+        remainingSeconds: Math.max(0, listQuota * 60 - used),
+      };
+    }
+  }
+  return null;
+}
+
+/** Finds the list ID currently owning `facet` (`"default"` fallback). */
+export function assignedListForFacet(facet: string, snap: Snapshot): string {
+  for (const [listId, members] of Object.entries(snap.list_members)) {
+    if (members.includes(facet)) {
+      return listId;
+    }
+  }
+  return 'default';
+}
+
+/** Returns true when `facet` (`app:..`, `web:..`, `elem:..`) is active. */
+export function isFacetActive(facet: string, snap: Snapshot): boolean {
+  if (facet.startsWith('app:')) {
+    return snap.blocked_apps.includes(facet.slice(4));
+  }
+  if (facet.startsWith('web:')) {
+    return snap.blocked_web.includes(facet.slice(4));
+  }
+  if (facet.startsWith('elem:')) {
+    return snap.enabled_elements.includes(facet.slice(5));
+  }
+  return false;
+}
+
+/** Human-readable label for a facet key (`app:..`, `web:..`, `elem:..`). */
+export function formatFacetLabel(
+  facet: string,
+  snap: Snapshot,
+  installedApps: readonly InstalledApp[],
+): {readonly kind: 'App' | 'Web' | 'Element'; readonly label: string} {
+  if (facet.startsWith('app:')) {
+    const appId = facet.slice(4);
+    const installed = installedApps.find((a) => a.app_id === appId);
+    if (installed) {
+      return {kind: 'App', label: installed.label};
+    }
+    const svc = snap.services.find(
+      (s) => s.packages.includes(appId) || s.linux_apps.includes(appId),
+    );
+    return {kind: 'App', label: svc ? svc.label : appId};
+  }
+  if (facet.startsWith('web:')) {
+    return {kind: 'Web', label: facet.slice(4)};
+  }
+  if (facet.startsWith('elem:')) {
+    const raw = facet.slice(5);
+    const [site, name] = raw.split('|');
+    return {
+      kind: 'Element',
+      label: name ? `${site} · ${name}` : raw,
+    };
+  }
+  return {kind: 'Web', label: facet};
+}
+
+/** Unified service row combining catalog services, OS apps, and custom domains. */
+export interface UnifiedServiceItem {
+  readonly id: string;
+  readonly label: string;
+  readonly domain: string | null;
+  readonly appIds: readonly string[];
+  readonly customPathRules: readonly string[];
+}
+
+/** Builds the sorted unified catalog for the active platform. */
+export function buildUnifiedServices(
+  snap: Snapshot,
+  installedApps: readonly InstalledApp[],
+  platform: HostPlatform,
+  searchQuery = '',
+): UnifiedServiceItem[] {
+  const coveredApps = new Set<string>();
+  const coveredDomains = new Set<string>();
+  const items: UnifiedServiceItem[] = [];
+
+  const pathRulesFor = (domain: string): string[] =>
+    snap.user_rules.filter(
+      (r) => hostOf(r) === domain && r.includes('/'),
+    );
+
+  for (const svc of snap.services) {
+    const baseApps =
+      platform === 'android' ? [...svc.packages] : [...svc.linux_apps];
+    const matchedInstalled = installedApps
+      .filter(
+        (a) =>
+          baseApps.includes(a.app_id) ||
+          a.label.toLowerCase() === svc.label.toLowerCase(),
+      )
+      .map((a) => a.app_id);
+    const mergedApps = Array.from(new Set([...baseApps, ...matchedInstalled]));
+    for (const a of svc.packages) coveredApps.add(a);
+    for (const a of svc.linux_apps) coveredApps.add(a);
+    for (const a of mergedApps) coveredApps.add(a);
+    if (svc.domain) {
+      coveredDomains.add(svc.domain);
+    }
+    items.push({
+      id: svc.id,
+      label: svc.label,
+      domain: svc.domain,
+      appIds: mergedApps,
+      customPathRules: svc.domain ? pathRulesFor(svc.domain) : [],
+    });
+  }
+
+  for (const app of installedApps) {
+    if (!coveredApps.has(app.app_id)) {
+      coveredApps.add(app.app_id);
+      items.push({
+        id: `app:${app.app_id}`,
+        label: app.label,
+        domain: null,
+        appIds: [app.app_id],
+        customPathRules: [],
+      });
+    }
+  }
+
+  for (const blockedId of snap.blocked_apps) {
+    if (!coveredApps.has(blockedId)) {
+      coveredApps.add(blockedId);
+      items.push({
+        id: `app:${blockedId}`,
+        label: blockedId,
+        domain: null,
+        appIds: [blockedId],
+        customPathRules: [],
+      });
+    }
+  }
+
+  const orphanDomains = new Set<string>();
+  for (const pattern of [...snap.blocked_web, ...snap.user_rules]) {
+    const h = hostOf(pattern);
+    if (h && !coveredDomains.has(h)) {
+      orphanDomains.add(h);
+    }
+  }
+  for (const domain of orphanDomains) {
+    items.push({
+      id: `web:${domain}`,
+      label: domain,
+      domain,
+      appIds: [],
+      customPathRules: pathRulesFor(domain),
+    });
+  }
+
+  items.sort((a, b) =>
+    a.label.toLowerCase().localeCompare(b.label.toLowerCase()),
+  );
+
+  const q = searchQuery.trim().toLowerCase();
+  if (!q) {
+    return items;
+  }
+
+  const filtered = items.filter(
+    (item) =>
+      item.label.toLowerCase().includes(q) ||
+      (item.domain !== null && item.domain.toLowerCase().includes(q)) ||
+      item.appIds.some((a) => a.toLowerCase().includes(q)),
+  );
+
+  const candidateDomain = hostOf(q);
+  if (
+    candidateDomain &&
+    candidateDomain.includes('.') &&
+    !q.includes(' ') &&
+    !filtered.some((i) => i.domain === candidateDomain)
+  ) {
+    filtered.unshift({
+      id: `web:${candidateDomain}`,
+      label: candidateDomain,
+      domain: candidateDomain,
+      appIds: [],
+      customPathRules: pathRulesFor(candidateDomain),
+    });
+  }
+  return filtered;
+}
+
+/** Returns true when `snap` currently has any pending loosening countdown. */
+export function hasAnyPendingAction(snap: Snapshot | null): boolean {
+  if (!snap) {
+    return false;
+  }
+  return (
+    snap.pending_delay !== null ||
+    Object.keys(snap.pending_unblocks).length > 0 ||
+    Object.keys(snap.pending_web_removals).length > 0 ||
+    Object.keys(snap.pending_elements).length > 0 ||
+    Object.keys(snap.pending_list_removals).length > 0 ||
+    Object.keys(snap.pending_list_delays).length > 0 ||
+    Object.keys(snap.pending_schedules).length > 0
+  );
+}
+
+/** Resolves a service definition helper for custom domain/app additions. */
+export function makeCustomServiceDef(
+  label: string,
+  domain: string | null,
+): ServiceDef {
+  const slug = label
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-|-$/g, '');
+  return {
+    id: `custom-${slug || Date.now()}`,
+    label: label.trim(),
+    packages: [],
+    linux_apps: [],
+    domain: domain ? hostOf(domain) : null,
+  };
+}
