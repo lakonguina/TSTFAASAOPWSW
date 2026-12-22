@@ -4,13 +4,14 @@
  */
 
 import type {
+  HistoryEntry,
   HostPlatform,
   InstalledApp,
   ServiceDef,
   Snapshot,
   WindowRule,
 } from '../model/types.ts';
-import {hostOf} from './url.ts';
+import {hostOf, matchesDomain} from './url.ts';
 
 /** Formats a reflection wait time in minutes (respecting 30s local DEV sandbox). */
 export function formatDelay(minutes: number, isDevSandbox = false): string {
@@ -352,7 +353,7 @@ export interface UnifiedServiceItem {
   readonly isSystemTool: boolean;
 }
 
-/** Builds the sorted unified catalog (`Sites & apps`) for the active platform. */
+/** Builds the sorted website/service catalog for the list rule picker. */
 export function buildUnifiedServices(
   snap: Snapshot,
   installedApps: readonly InstalledApp[],
@@ -488,6 +489,177 @@ export function hasAnyPendingAction(snap: Snapshot | null): boolean {
     Object.keys(snap.pending_list_delays).length > 0 ||
     Object.keys(snap.pending_schedules).length > 0
   );
+}
+
+/** Returns true only when at least one pending timer has reached `<= nowMs`. */
+export function hasDuePendingAction(
+  snap: Snapshot | null,
+  nowMs = Date.now(),
+): boolean {
+  if (!snap) {
+    return false;
+  }
+  if (snap.pending_delay !== null && snap.pending_delay[1] <= nowMs) {
+    return true;
+  }
+  const maps = [
+    snap.pending_unblocks,
+    snap.pending_web_removals,
+    snap.pending_elements,
+    snap.pending_list_removals,
+    snap.pending_list_delays,
+    snap.pending_schedules,
+  ];
+  for (const record of maps) {
+    for (const effectiveMs of Object.values(record)) {
+      if (effectiveMs <= nowMs) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+/**
+ * Returns true when `url` is subject to at least one active daily time quota
+ * (direct `web:`, `elem:`, or owning `list:` quota). Avoids per-second `tick_usage`
+ * RPC traffic during media playback on sites with no daily quota.
+ */
+export function hasApplicableWebQuota(
+  url: string,
+  snap: Snapshot | null,
+): boolean {
+  if (!snap) {
+    return false;
+  }
+  const quotaKeys = Object.keys(snap.quotas);
+  if (quotaKeys.length === 0) {
+    return false;
+  }
+  const domain = hostOf(url);
+  if (!domain) {
+    return false;
+  }
+  for (const key of quotaKeys) {
+    if (key.startsWith('web:') && matchesDomain(domain, key.slice(4))) {
+      return true;
+    }
+    if (key.startsWith('elem:')) {
+      const elemSite = key.slice(5).split('|')[0] ?? '';
+      if (elemSite && matchesDomain(domain, elemSite)) {
+        return true;
+      }
+    }
+    if (key.startsWith('list:')) {
+      const listId = key.slice(5);
+      const members = snap.list_members[listId] ?? [];
+      for (const member of members) {
+        if (
+          member.startsWith('web:') &&
+          matchesDomain(domain, member.slice(4))
+        ) {
+          return true;
+        }
+        if (member.startsWith('elem:')) {
+          const elemSite = member.slice(5).split('|')[0] ?? '';
+          if (elemSite && matchesDomain(domain, elemSite)) {
+            return true;
+          }
+        }
+      }
+    }
+  }
+  return false;
+}
+
+/** Formats byte counts (`B`, `KB`, `MB`, `GB`) for live download progress rows. */
+export function formatBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) {
+    return '0 B';
+  }
+  if (bytes < 1024) {
+    return `${Math.round(bytes)} B`;
+  }
+  if (bytes < 1024 * 1024) {
+    return `${(bytes / 1024).toFixed(1)} KB`;
+  }
+  if (bytes < 1024 * 1024 * 1024) {
+    return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  }
+  return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+}
+
+/** Formats a visit epoch timestamp into `"HH:MM"` (`""` when legacy `0`). */
+export function formatVisitTime(visitedMs: number): string {
+  if (!visitedMs || visitedMs <= 0) {
+    return '';
+  }
+  const d = new Date(visitedMs);
+  return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+}
+
+/** Groups timestamped browsing history entries by local calendar day. */
+export function groupHistoryByDay(
+  entries: readonly HistoryEntry[] | undefined,
+  fallbackUrls: readonly string[],
+  searchQuery = '',
+  nowMs = Date.now(),
+): ReadonlyArray<{
+  readonly dayLabel: string;
+  readonly items: readonly HistoryEntry[];
+}> {
+  const source: readonly HistoryEntry[] =
+    entries && entries.length > 0
+      ? entries
+      : fallbackUrls.map((url) => ({url, title: '', visited_ms: 0}));
+
+  const q = searchQuery.trim().toLowerCase();
+  const filtered = q
+    ? source.filter(
+        (e) =>
+          e.url.toLowerCase().includes(q) || e.title.toLowerCase().includes(q),
+      )
+    : source;
+
+  if (filtered.length === 0) {
+    return [];
+  }
+
+  const now = new Date(nowMs);
+  const todayStart = new Date(
+    now.getFullYear(),
+    now.getMonth(),
+    now.getDate(),
+  ).getTime();
+  const yesterdayStart = todayStart - 86_400_000;
+  const dateFmt = new Intl.DateTimeFormat(undefined, {
+    weekday: 'long',
+    month: 'short',
+    day: 'numeric',
+    year: 'numeric',
+  });
+
+  const groups: Array<{dayLabel: string; items: HistoryEntry[]}> = [];
+  for (const item of filtered) {
+    let label = 'Earlier';
+    if (item.visited_ms > 0) {
+      if (item.visited_ms >= todayStart) {
+        label = 'Today';
+      } else if (item.visited_ms >= yesterdayStart) {
+        label = 'Yesterday';
+      } else {
+        const d = new Date(item.visited_ms);
+        label = dateFmt.format(d);
+      }
+    }
+    const last = groups[groups.length - 1];
+    if (last && last.dayLabel === label) {
+      last.items.push(item);
+    } else {
+      groups.push({dayLabel: label, items: [item]});
+    }
+  }
+  return groups;
 }
 
 /** Resolves a service definition helper for custom domain/app additions. */

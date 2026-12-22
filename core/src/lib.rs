@@ -23,8 +23,8 @@ pub use catalog::{
 pub use cosmetics::build_cosmetic_script;
 pub use imported::{parse_blocklist, suffix_match};
 pub use model::{
-    Bookmark, DownloadEntry, PendingAction, PendingKind, ReconcilePlan, RuleList, ScheduleKeys,
-    Snapshot, StoreState, Window, DEFAULT_LIST_ID, SCHEMA_VERSION,
+    Bookmark, DownloadEntry, HistoryEntry, PendingAction, PendingKind, ReconcilePlan, RuleList,
+    ScheduleKeys, Snapshot, StoreState, Window, DEFAULT_LIST_ID, SCHEMA_VERSION,
 };
 pub use pending::PendingQueue;
 pub use rpc::{CoreRpcRequest, CoreRpcResponse, RpcOutcome};

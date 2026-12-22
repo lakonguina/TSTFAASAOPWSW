@@ -5,6 +5,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use tst_core::{
@@ -362,6 +363,7 @@ pub fn delay_choices_minutes() -> Vec<i64> {
 pub struct CoreStore {
     inner: Mutex<Store>,
     state_path: Option<PathBuf>,
+    last_tick_save_ms: AtomicI64,
 }
 
 impl CoreStore {
@@ -394,6 +396,7 @@ impl CoreStore {
         Ok(Arc::new(Self {
             inner: Mutex::new(store),
             state_path: Some(path_buf),
+            last_tick_save_ms: AtomicI64::new(0),
         }))
     }
 
@@ -403,6 +406,7 @@ impl CoreStore {
         Arc::new(Self {
             inner: Mutex::new(Store::new()),
             state_path: None,
+            last_tick_save_ms: AtomicI64::new(0),
         })
     }
 
@@ -590,17 +594,27 @@ impl CoreStore {
 
     pub fn dispatch_rpc(&self, request_json: String) -> Result<FfiRpcOutput, CoreError> {
         let mut guard = self.inner.lock().map_err(|_| CoreError::LockPoisoned)?;
-        let (response_json, mutated) = guard.handle_rpc_json(&request_json);
-        if mutated {
-            if let Some(ref path) = self.state_path {
-                guard.save_to_file(path).map_err(|e| CoreError::Io {
-                    detail: e.to_string(),
-                })?;
+        let is_tick = request_json.contains("\"tick_usage\"");
+        let (response_json, state_mutated, policy_changed) =
+            guard.handle_rpc_json_detailed(&request_json);
+        if state_mutated {
+            let now = time::now_ms();
+            let prev_save = self.last_tick_save_ms.load(Ordering::Relaxed);
+            let should_save = !is_tick || policy_changed || (now - prev_save >= 15_000);
+            if should_save {
+                if let Some(ref path) = self.state_path {
+                    guard.save_to_file(path).map_err(|e| CoreError::Io {
+                        detail: e.to_string(),
+                    })?;
+                    if is_tick {
+                        self.last_tick_save_ms.store(now, Ordering::Relaxed);
+                    }
+                }
             }
         }
         Ok(FfiRpcOutput {
             response_json,
-            mutated,
+            mutated: policy_changed,
         })
     }
 

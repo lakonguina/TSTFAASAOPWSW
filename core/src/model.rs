@@ -103,6 +103,16 @@ pub struct PendingAction {
 pub struct Bookmark {
     pub url: String,
     pub title: String,
+    #[serde(default)]
+    pub folder: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HistoryEntry {
+    pub url: String,
+    #[serde(default)]
+    pub title: String,
+    pub visited_ms: i64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -178,6 +188,8 @@ pub struct StoreState {
     #[serde(default)]
     pub history: Vec<String>,
     #[serde(default)]
+    pub history_entries: Vec<HistoryEntry>,
+    #[serde(default)]
     pub bookmarks: Vec<Bookmark>,
     #[serde(default)]
     pub downloads: Vec<DownloadEntry>,
@@ -222,6 +234,7 @@ impl Default for StoreState {
             saved_tabs: Vec::new(),
             saved_tab_index: 0,
             history: Vec::new(),
+            history_entries: Vec::new(),
             bookmarks: Vec::new(),
             downloads: Vec::new(),
         }
@@ -283,6 +296,8 @@ pub struct Snapshot {
     pub firewall_lockdown: bool,
     pub bookmarks: Vec<Bookmark>,
     pub history: Vec<String>,
+    #[serde(default)]
+    pub history_entries: Vec<HistoryEntry>,
     #[serde(default)]
     pub downloads: Vec<DownloadEntry>,
     pub saved_tabs: Vec<String>,

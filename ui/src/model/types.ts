@@ -15,25 +15,31 @@ export type ThemeSeed = 'sage' | 'cobalt' | 'lavender' | 'terracotta';
 /** Light / Dark appearance preference. */
 export type ColorMode = 'system' | 'light' | 'dark';
 
+/** Configurable omnibox & context-menu web search engines. */
+export type SearchEngineId =
+  | 'google'
+  | 'duckduckgo'
+  | 'brave'
+  | 'ecosia'
+  | 'startpage';
+
+/** Browser startup behavior preference. */
+export type StartupMode = 'restore' | 'newtab';
+
 /** Internal `tst://` browser pages (analogous to `chrome://`). */
-export type InternalPageKind = 'newtab' | 'settings';
+export type InternalPageKind =
+  | 'newtab'
+  | 'blocking'
+  | 'bookmarks'
+  | 'history'
+  | 'downloads'
+  | 'extensions'
+  | 'settings';
 
-/** Tabs available inside the Chrome Side Panel / Mobile Bottom Sheet. */
-export type SidePanelSection = 'focus' | 'bookmarks' | 'history' | 'downloads';
-
-/**
- * Top-level views inside `Blocking`:
- * - `'catalog'`: Single unified `Sites & apps` directory (no duplicates).
- * - `'lists'`: Shared schedules, daily time limits, and imported blocklists.
- */
-export type FocusSubTab = 'catalog' | 'lists';
-
-/** Quick filter pills inside `Blocking -> Sites & apps`. */
-export type CatalogFilter = 'all' | 'websites' | 'apps' | 'locked';
-
-/** Global browser/device sections inside `tst://settings` (zero duplication with Blocking). */
+/** Anchor sections inside the single-page `tst://settings` view. */
 export type SettingsSection =
   | 'commitment'
+  | 'search'
   | 'appearance'
   | 'network'
   | 'about'
@@ -88,10 +94,18 @@ export interface BlocklistPreset {
   readonly url: string;
 }
 
-/** Saved browser bookmark entry. */
+/** Saved browser bookmark entry (with optional folder name). */
 export interface Bookmark {
   readonly url: string;
   readonly title: string;
+  readonly folder?: string;
+}
+
+/** Timestamped browser history entry. */
+export interface HistoryEntry {
+  readonly url: string;
+  readonly title: string;
+  readonly visited_ms: number;
 }
 
 /** Recorded browser download entry. */
@@ -99,6 +113,32 @@ export interface DownloadEntry {
   readonly url: string;
   readonly name: string;
   readonly time_ms: number;
+}
+
+/** Real-time progress snapshot for an active or completed Electron download. */
+export interface LiveDownloadProgress {
+  readonly id: string;
+  readonly url: string;
+  readonly name: string;
+  readonly receivedBytes: number;
+  readonly totalBytes: number;
+  readonly state: string;
+  readonly paused: boolean;
+  readonly savePath: string;
+}
+
+/** Installed Chrome Extension metadata on Desktop PC. */
+export interface InstalledExtension {
+  readonly id: string;
+  readonly runtimeId: string | null;
+  readonly name: string;
+  readonly version: string;
+  readonly description: string;
+  readonly iconUrl: string | null;
+  readonly enabled: boolean;
+  readonly source: 'webstore' | 'unpacked';
+  readonly hasPopup: boolean;
+  readonly hasOptions: boolean;
 }
 
 /** Discovered launchable OS application (Android package or Linux `.desktop`). */
@@ -153,12 +193,13 @@ export interface Snapshot {
   readonly firewall_lockdown: boolean;
   readonly bookmarks: readonly Bookmark[];
   readonly history: readonly string[];
+  readonly history_entries?: readonly HistoryEntry[];
   readonly downloads: readonly DownloadEntry[];
   readonly saved_tabs: readonly string[];
   readonly saved_tab_index: number;
 }
 
-/** Live UI model of one browser tab (including Chrome audio & pin state). */
+/** Live UI model of one browser tab (including Chrome audio, pin & Incognito state). */
 export interface BrowserTab {
   readonly id: string;
   readonly url: string;
@@ -168,13 +209,31 @@ export interface BrowserTab {
   readonly canGoBack: boolean;
   readonly canGoForward: boolean;
   readonly blockedUrl: string | null;
+  readonly networkError: string | null;
+  readonly sslErrorHost: string | null;
   readonly zoom: number;
   readonly desktopMode: boolean;
   readonly audible: boolean;
   readonly muted: boolean;
   readonly pinned: boolean;
+  readonly incognito: boolean;
+  readonly devtoolsOpen: boolean;
   readonly internalHistory: readonly string[];
   readonly internalIndex: number;
+}
+
+/** Non-blocking Chrome Omnibox permission chip request for a guest tab. */
+export interface PermissionPromptRequest {
+  readonly id: string;
+  readonly guestId: number;
+  readonly origin: string;
+  readonly permission: string;
+}
+
+/** Anchor coordinates for the Back/Forward tab navigation history popover. */
+export interface NavHistoryPopoverState {
+  readonly x: number;
+  readonly y: number;
 }
 
 /** Desktop right-click context menu state for a tab in the tab strip. */
@@ -195,14 +254,13 @@ export interface OmniboxSuggestion {
 /** Pure data descriptor for a pending lock confirmation action. */
 export type LockActionSpec =
   | {readonly op: 'web'; readonly pattern: string}
-  | {readonly op: 'path'; readonly pattern: string}
+  | {readonly op: 'path'; readonly pattern: string; readonly listId?: string}
   | {readonly op: 'app'; readonly appId: string}
   | {readonly op: 'element'; readonly id: string}
   | {
       readonly op: 'list-batch';
       readonly listId: string;
       readonly addFacets: readonly string[];
-      readonly removeFacets: readonly string[];
     };
 
 /** Modal schedule/delay/list/confirmation dialog state. */
@@ -237,4 +295,12 @@ export type ModalDialogState =
   | {
       readonly kind: 'add-path-rule';
       readonly initialDomain: string;
+      readonly listId?: string;
+    }
+  | {
+      readonly kind: 'edit-bookmark';
+      readonly url: string;
+      readonly title: string;
+      readonly folder: string;
+      readonly isNew: boolean;
     };

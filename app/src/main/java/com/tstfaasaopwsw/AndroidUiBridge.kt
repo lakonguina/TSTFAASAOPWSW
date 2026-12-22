@@ -33,9 +33,7 @@ internal class AndroidUiBridge(
         val out = store.core.dispatchRpc(requestJson)
         if (out.mutated) {
             mainHandler.post { ElementHider.sync(store) }
-            Thread { runCatching { PolicyManager.reconcile(appContext) } }
-                .apply { isDaemon = true }
-                .start()
+            PolicyManager.reconcileAsync(appContext)
         }
         out.responseJson
     }.getOrElse { err ->
@@ -47,7 +45,13 @@ internal class AndroidUiBridge(
 
     @JavascriptInterface
     fun getHostInfoJson(): String {
-        val report = PolicyManager.reconcile(appContext)
+        val isOwner = PolicyManager.isDeviceOwnerFast(appContext)
+        PolicyManager.reconcileAsync(appContext)
+        val summary = if (isOwner) {
+            "Device Owner active · system-wide protection enforced."
+        } else {
+            "Not Device Owner · run adb shell dpm set-device-owner com.tstfaasaopwsw/.AdminReceiver"
+        }
         return JSONObject()
             .put("platform", "android")
             .put("inlineWebview", false)
@@ -55,8 +59,8 @@ internal class AndroidUiBridge(
             .put("coreVersion", coreVersion())
             .put("isDev", false)
             .put("devSystemDaemon", false)
-            .put("enforcementActive", report.isDeviceOwner)
-            .put("enforcementSummary", report.text)
+            .put("enforcementActive", isOwner)
+            .put("enforcementSummary", summary)
             .put("webviewPartition", "android-default")
             .toString()
     }
@@ -132,6 +136,44 @@ internal class AndroidUiBridge(
     }
 
     @JavascriptInterface
+    fun readClipboardText(): String = activity.readClipboardTextSync()
+
+    @JavascriptInterface
+    fun clearSiteData(url: String) {
+        mainHandler.post {
+            activity.clearSiteData(url)
+        }
+    }
+
+    @JavascriptInterface
+    fun clearIncognitoData() {
+        mainHandler.post {
+            activity.clearIncognitoData()
+        }
+    }
+
+    @JavascriptInterface
+    fun allowInsecureHost(host: String) {
+        mainHandler.post {
+            activity.allowInsecureHost(host)
+        }
+    }
+
+    @JavascriptInterface
+    fun tabPrint(tabId: String) {
+        mainHandler.post {
+            activity.printNativeTab(tabId)
+        }
+    }
+
+    @JavascriptInterface
+    fun tabSavePage(tabId: String) {
+        mainHandler.post {
+            activity.saveNativeTabArchive(tabId)
+        }
+    }
+
+    @JavascriptInterface
     fun openDownloads() {
         mainHandler.post {
             runCatching {
@@ -148,9 +190,23 @@ internal class AndroidUiBridge(
     }
 
     @JavascriptInterface
+    fun setThemeSurface(surfaceHex: String, isDark: Boolean) {
+        mainHandler.post {
+            activity.applyThemeSurface(surfaceHex, isDark)
+        }
+    }
+
+    @JavascriptInterface
     fun tabOpen(tabId: String, url: String) {
         mainHandler.post {
-            activity.openOrLoadNativeTab(tabId, url)
+            activity.openOrLoadNativeTab(tabId, url, incognito = false)
+        }
+    }
+
+    @JavascriptInterface
+    fun tabOpenIncognito(tabId: String, url: String) {
+        mainHandler.post {
+            activity.openOrLoadNativeTab(tabId, url, incognito = true)
         }
     }
 
@@ -200,6 +256,13 @@ internal class AndroidUiBridge(
     fun tabClearFind(tabId: String) {
         mainHandler.post {
             activity.clearFindInNativeTab(tabId)
+        }
+    }
+
+    @JavascriptInterface
+    fun closeApp() {
+        mainHandler.post {
+            activity.finish()
         }
     }
 }

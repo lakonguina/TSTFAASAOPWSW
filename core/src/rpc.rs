@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::catalog::{blocklist_presets, element_catalog, ServiceDef, DELAY_CHOICES_MINUTES};
 use crate::imported::parse_blocklist;
-use crate::model::{Snapshot, Window};
+use crate::model::{Bookmark, Snapshot, Window};
 use crate::store::Store;
 use crate::time;
 use crate::{BlocklistPreset, ElementRule, CORE_VERSION};
@@ -110,11 +110,23 @@ pub enum CoreRpcRequest {
     },
     AddHistory {
         url: String,
+        #[serde(default)]
+        title: String,
+    },
+    RemoveHistoryEntry {
+        url: String,
+        #[serde(default)]
+        visited_ms: Option<i64>,
     },
     ClearHistory,
     AddBookmark {
         url: String,
         title: String,
+        #[serde(default)]
+        folder: String,
+    },
+    ImportBookmarks {
+        bookmarks: Vec<Bookmark>,
     },
     RemoveBookmark {
         url: String,
@@ -144,11 +156,11 @@ pub enum CoreRpcResponse {
         script: String,
     },
     Snapshot {
-        snapshot: Snapshot,
+        snapshot: Box<Snapshot>,
     },
     CreatedList {
         list_id: String,
-        snapshot: Snapshot,
+        snapshot: Box<Snapshot>,
     },
     UrlCheck {
         blocked: bool,
@@ -166,14 +178,20 @@ pub enum CoreRpcResponse {
 #[derive(Debug, Clone)]
 pub struct RpcOutcome {
     pub response: CoreRpcResponse,
+    /// True when persisted state changed and should be saved to disk.
     pub mutated: bool,
+    /// True when OS enforcement (app blocking, firewall/DNS, or cosmetics) changed.
+    pub policy_changed: bool,
 }
 
 impl Store {
     /// Executes a domain RPC request, maturing any due pending actions first.
     pub fn handle_rpc(&mut self, req: CoreRpcRequest) -> RpcOutcome {
+        let pending_before = self.state().pending.len();
         self.mature();
-        let mut mutated = false;
+        let matured_any = self.state().pending.len() != pending_before;
+        let mut mutated = matured_any;
+        let mut policy_changed = matured_any;
         let response = match req {
             CoreRpcRequest::GetMeta => CoreRpcResponse::Meta {
                 core_version: CORE_VERSION.to_string(),
@@ -182,7 +200,7 @@ impl Store {
                 blocklist_presets: blocklist_presets(),
             },
             CoreRpcRequest::GetSnapshot => CoreRpcResponse::Snapshot {
-                snapshot: self.snapshot(),
+                snapshot: Box::new(self.snapshot()),
             },
             CoreRpcRequest::GetCosmeticScript => CoreRpcResponse::CosmeticScript {
                 script: self.cosmetic_script(),
@@ -192,9 +210,16 @@ impl Store {
                 CoreRpcResponse::UrlCheck { blocked }
             }
             CoreRpcRequest::TickUsage { url, seconds } => {
-                let newly_hidden_elements = self.tick_usage(&url, seconds.max(1));
-                let url_now_blocked = self.is_url_blocked(&url, time::now_minute_of_day());
-                mutated = true;
+                let (newly_hidden_elements, changed) =
+                    self.tick_usage_detailed(&url, seconds.max(1));
+                let url_now_blocked =
+                    changed && self.is_url_blocked(&url, time::now_minute_of_day());
+                if changed {
+                    mutated = true;
+                }
+                if url_now_blocked || !newly_hidden_elements.is_empty() {
+                    policy_changed = true;
+                }
                 CoreRpcResponse::TickResult {
                     newly_hidden_elements,
                     url_now_blocked,
@@ -203,50 +228,57 @@ impl Store {
             CoreRpcRequest::RequestDelay { minutes } => {
                 self.request_delay(minutes);
                 mutated = true;
+                policy_changed = true;
                 CoreRpcResponse::Snapshot {
-                    snapshot: self.snapshot(),
+                    snapshot: Box::new(self.snapshot()),
                 }
             }
             CoreRpcRequest::BlockApp { app_id } => {
                 self.block_app(&app_id);
                 mutated = true;
+                policy_changed = true;
                 CoreRpcResponse::Snapshot {
-                    snapshot: self.snapshot(),
+                    snapshot: Box::new(self.snapshot()),
                 }
             }
             CoreRpcRequest::UnblockApp { app_id } => {
                 self.unblock_app(&app_id);
                 mutated = true;
+                policy_changed = true;
                 CoreRpcResponse::Snapshot {
-                    snapshot: self.snapshot(),
+                    snapshot: Box::new(self.snapshot()),
                 }
             }
             CoreRpcRequest::BlockWeb { pattern } => {
                 self.block_web(&pattern);
                 mutated = true;
+                policy_changed = true;
                 CoreRpcResponse::Snapshot {
-                    snapshot: self.snapshot(),
+                    snapshot: Box::new(self.snapshot()),
                 }
             }
             CoreRpcRequest::UnblockWeb { pattern } => {
                 self.unblock_web(&pattern);
                 mutated = true;
+                policy_changed = true;
                 CoreRpcResponse::Snapshot {
-                    snapshot: self.snapshot(),
+                    snapshot: Box::new(self.snapshot()),
                 }
             }
             CoreRpcRequest::AddUserRule { pattern } => {
                 self.add_user_rule(&pattern);
                 mutated = true;
+                policy_changed = true;
                 CoreRpcResponse::Snapshot {
-                    snapshot: self.snapshot(),
+                    snapshot: Box::new(self.snapshot()),
                 }
             }
             CoreRpcRequest::DeleteUserRule { pattern } => {
                 self.delete_user_rule(&pattern);
                 mutated = true;
+                policy_changed = true;
                 CoreRpcResponse::Snapshot {
-                    snapshot: self.snapshot(),
+                    snapshot: Box::new(self.snapshot()),
                 }
             }
             CoreRpcRequest::RenameUserRule {
@@ -255,93 +287,105 @@ impl Store {
             } => {
                 self.rename_user_rule(&old_pattern, &new_pattern);
                 mutated = true;
+                policy_changed = true;
                 CoreRpcResponse::Snapshot {
-                    snapshot: self.snapshot(),
+                    snapshot: Box::new(self.snapshot()),
                 }
             }
             CoreRpcRequest::EnableElement { id } => {
                 self.enable_element(&id);
                 mutated = true;
+                policy_changed = true;
                 CoreRpcResponse::Snapshot {
-                    snapshot: self.snapshot(),
+                    snapshot: Box::new(self.snapshot()),
                 }
             }
             CoreRpcRequest::DisableElement { id } => {
                 self.disable_element(&id);
                 mutated = true;
+                policy_changed = true;
                 CoreRpcResponse::Snapshot {
-                    snapshot: self.snapshot(),
+                    snapshot: Box::new(self.snapshot()),
                 }
             }
             CoreRpcRequest::SetRemoteCosmetics { enabled } => {
                 self.set_remote_cosmetics_enabled(enabled);
                 mutated = true;
+                policy_changed = true;
                 CoreRpcResponse::Snapshot {
-                    snapshot: self.snapshot(),
+                    snapshot: Box::new(self.snapshot()),
                 }
             }
             CoreRpcRequest::SetFirewallLockdown { enabled } => {
                 self.set_firewall_lockdown(enabled);
                 mutated = true;
+                policy_changed = true;
                 CoreRpcResponse::Snapshot {
-                    snapshot: self.snapshot(),
+                    snapshot: Box::new(self.snapshot()),
                 }
             }
             CoreRpcRequest::CreateList { name, source_url } => {
                 let list_id = self.create_list(&name, source_url);
                 mutated = true;
+                policy_changed = true;
                 CoreRpcResponse::CreatedList {
                     list_id,
-                    snapshot: self.snapshot(),
+                    snapshot: Box::new(self.snapshot()),
                 }
             }
             CoreRpcRequest::RenameList { list_id, name } => {
                 self.rename_list(&list_id, &name);
                 mutated = true;
                 CoreRpcResponse::Snapshot {
-                    snapshot: self.snapshot(),
+                    snapshot: Box::new(self.snapshot()),
                 }
             }
             CoreRpcRequest::DeleteList { list_id } => {
                 self.delete_list(&list_id);
                 mutated = true;
+                policy_changed = true;
                 CoreRpcResponse::Snapshot {
-                    snapshot: self.snapshot(),
+                    snapshot: Box::new(self.snapshot()),
                 }
             }
             CoreRpcRequest::AssignToList { facet, list_id } => {
                 self.assign_to_list(&facet, &list_id);
                 mutated = true;
+                policy_changed = true;
                 CoreRpcResponse::Snapshot {
-                    snapshot: self.snapshot(),
+                    snapshot: Box::new(self.snapshot()),
                 }
             }
             CoreRpcRequest::Unassign { facet } => {
                 self.unassign(&facet);
                 mutated = true;
+                policy_changed = true;
                 CoreRpcResponse::Snapshot {
-                    snapshot: self.snapshot(),
+                    snapshot: Box::new(self.snapshot()),
                 }
             }
             CoreRpcRequest::RequestListDelay { list_id, minutes } => {
                 self.request_list_delay(&list_id, minutes);
                 mutated = true;
+                policy_changed = true;
                 CoreRpcResponse::Snapshot {
-                    snapshot: self.snapshot(),
+                    snapshot: Box::new(self.snapshot()),
                 }
             }
             CoreRpcRequest::RequestWindow { key, window } => {
                 self.request_window(&key, window);
                 mutated = true;
+                policy_changed = true;
                 CoreRpcResponse::Snapshot {
-                    snapshot: self.snapshot(),
+                    snapshot: Box::new(self.snapshot()),
                 }
             }
             CoreRpcRequest::RequestQuota { key, minutes } => {
                 self.request_quota(&key, minutes);
                 mutated = true;
+                policy_changed = true;
                 CoreRpcResponse::Snapshot {
-                    snapshot: self.snapshot(),
+                    snapshot: Box::new(self.snapshot()),
                 }
             }
             CoreRpcRequest::ImportBlocklistText {
@@ -353,87 +397,116 @@ impl Store {
                 let list_id = self.create_list(&name, Some(source_url));
                 self.set_import_domains(&list_id, domains);
                 mutated = true;
+                policy_changed = true;
                 CoreRpcResponse::CreatedList {
                     list_id,
-                    snapshot: self.snapshot(),
+                    snapshot: Box::new(self.snapshot()),
                 }
             }
             CoreRpcRequest::RemoveImportedList { list_id } => {
                 self.remove_imported_list(&list_id);
                 mutated = true;
+                policy_changed = true;
                 CoreRpcResponse::Snapshot {
-                    snapshot: self.snapshot(),
+                    snapshot: Box::new(self.snapshot()),
                 }
             }
             CoreRpcRequest::UpsertService { service } => {
                 self.upsert_service(service);
                 mutated = true;
+                policy_changed = true;
                 CoreRpcResponse::Snapshot {
-                    snapshot: self.snapshot(),
+                    snapshot: Box::new(self.snapshot()),
                 }
             }
             CoreRpcRequest::RemoveService { id } => {
                 self.remove_service(&id);
                 mutated = true;
+                policy_changed = true;
                 CoreRpcResponse::Snapshot {
-                    snapshot: self.snapshot(),
+                    snapshot: Box::new(self.snapshot()),
                 }
             }
-            CoreRpcRequest::AddHistory { url } => {
-                self.add_history(url);
+            CoreRpcRequest::AddHistory { url, title } => {
+                self.add_history_entry(url, title, time::now_ms());
                 mutated = true;
                 CoreRpcResponse::Snapshot {
-                    snapshot: self.snapshot(),
+                    snapshot: Box::new(self.snapshot()),
+                }
+            }
+            CoreRpcRequest::RemoveHistoryEntry { url, visited_ms } => {
+                self.remove_history_entry(&url, visited_ms);
+                mutated = true;
+                CoreRpcResponse::Snapshot {
+                    snapshot: Box::new(self.snapshot()),
                 }
             }
             CoreRpcRequest::ClearHistory => {
                 self.clear_history();
                 mutated = true;
                 CoreRpcResponse::Snapshot {
-                    snapshot: self.snapshot(),
+                    snapshot: Box::new(self.snapshot()),
                 }
             }
-            CoreRpcRequest::AddBookmark { url, title } => {
-                self.add_bookmark(url, title);
+            CoreRpcRequest::AddBookmark { url, title, folder } => {
+                self.add_bookmark_in_folder(url, title, folder);
                 mutated = true;
                 CoreRpcResponse::Snapshot {
-                    snapshot: self.snapshot(),
+                    snapshot: Box::new(self.snapshot()),
+                }
+            }
+            CoreRpcRequest::ImportBookmarks { bookmarks } => {
+                self.import_bookmarks(bookmarks);
+                mutated = true;
+                CoreRpcResponse::Snapshot {
+                    snapshot: Box::new(self.snapshot()),
                 }
             }
             CoreRpcRequest::RemoveBookmark { url } => {
                 self.remove_bookmark(&url);
                 mutated = true;
                 CoreRpcResponse::Snapshot {
-                    snapshot: self.snapshot(),
+                    snapshot: Box::new(self.snapshot()),
                 }
             }
             CoreRpcRequest::AddDownload { url, name } => {
                 self.add_download(url, name);
                 mutated = true;
                 CoreRpcResponse::Snapshot {
-                    snapshot: self.snapshot(),
+                    snapshot: Box::new(self.snapshot()),
                 }
             }
             CoreRpcRequest::ClearDownloads => {
                 self.clear_downloads();
                 mutated = true;
                 CoreRpcResponse::Snapshot {
-                    snapshot: self.snapshot(),
+                    snapshot: Box::new(self.snapshot()),
                 }
             }
             CoreRpcRequest::SaveTabs { urls, current } => {
                 self.save_tabs(urls, current);
                 mutated = true;
                 CoreRpcResponse::Snapshot {
-                    snapshot: self.snapshot(),
+                    snapshot: Box::new(self.snapshot()),
                 }
             }
         };
-        RpcOutcome { response, mutated }
+        RpcOutcome {
+            response,
+            mutated,
+            policy_changed,
+        }
     }
 
     /// Parses and executes a JSON-encoded [`CoreRpcRequest`], returning `(response_json, mutated)`.
     pub fn handle_rpc_json(&mut self, raw_json: &str) -> (String, bool) {
+        let (json, mutated, _) = self.handle_rpc_json_detailed(raw_json);
+        (json, mutated)
+    }
+
+    /// Parses and executes a JSON-encoded [`CoreRpcRequest`], returning
+    /// `(response_json, state_mutated, policy_changed)`.
+    pub fn handle_rpc_json_detailed(&mut self, raw_json: &str) -> (String, bool, bool) {
         match serde_json::from_str::<CoreRpcRequest>(raw_json) {
             Ok(req) => {
                 let outcome = self.handle_rpc(req);
@@ -443,7 +516,7 @@ impl Store {
                         e
                     )
                 });
-                (json, outcome.mutated)
+                (json, outcome.mutated, outcome.policy_changed)
             }
             Err(e) => {
                 let err = CoreRpcResponse::Error {
@@ -452,7 +525,7 @@ impl Store {
                 let json = serde_json::to_string(&err).unwrap_or_else(|_| {
                     "{\"status\":\"error\",\"message\":\"invalid RPC request\"}".into()
                 });
-                (json, false)
+                (json, false, false)
             }
         }
     }

@@ -3,11 +3,34 @@
  * helpers aligned with `tst_core::url_rules` and Google Chrome omnibox UX.
  */
 
-import type {InternalPageKind} from '../model/types.ts';
+import type {InternalPageKind, SearchEngineId} from '../model/types.ts';
 
 export const NEW_TAB_URL = 'tst://newtab';
+export const BLOCKING_URL = 'tst://blocking';
+export const BOOKMARKS_URL = 'tst://bookmarks';
+export const HISTORY_URL = 'tst://history';
+export const DOWNLOADS_URL = 'tst://downloads';
+export const EXTENSIONS_URL = 'tst://extensions';
 export const SETTINGS_URL = 'tst://settings';
 export const GOOGLE_SEARCH_PREFIX = 'https://www.google.com/search?q=';
+export const CHROME_WEB_STORE_URL = 'https://chromewebstore.google.com/';
+
+/** Supported Omnibox search engine definitions. */
+export const SEARCH_ENGINES: Readonly<
+  Record<SearchEngineId, {readonly label: string; readonly prefix: string}>
+> = {
+  google: {label: 'Google', prefix: GOOGLE_SEARCH_PREFIX},
+  duckduckgo: {label: 'DuckDuckGo', prefix: 'https://duckduckgo.com/?q='},
+  brave: {
+    label: 'Brave Search',
+    prefix: 'https://search.brave.com/search?q=',
+  },
+  ecosia: {label: 'Ecosia', prefix: 'https://www.ecosia.org/search?q='},
+  startpage: {
+    label: 'Startpage',
+    prefix: 'https://www.startpage.com/sp/search?query=',
+  },
+};
 
 /** Returns the internal page kind when `url` is a `tst://` URI, else `null`. */
 export function parseInternalPage(url: string): InternalPageKind | null {
@@ -15,10 +38,31 @@ export function parseInternalPage(url: string): InternalPageKind | null {
   if (!trimmed || trimmed === NEW_TAB_URL || trimmed === 'about:blank') {
     return 'newtab';
   }
+  if (trimmed === BLOCKING_URL || trimmed.startsWith(`${BLOCKING_URL}/`)) {
+    return 'blocking';
+  }
+  if (trimmed === BOOKMARKS_URL || trimmed.startsWith(`${BOOKMARKS_URL}/`)) {
+    return 'bookmarks';
+  }
+  if (trimmed === HISTORY_URL || trimmed.startsWith(`${HISTORY_URL}/`)) {
+    return 'history';
+  }
+  if (trimmed === DOWNLOADS_URL || trimmed.startsWith(`${DOWNLOADS_URL}/`)) {
+    return 'downloads';
+  }
+  if (trimmed === EXTENSIONS_URL || trimmed.startsWith(`${EXTENSIONS_URL}/`)) {
+    return 'extensions';
+  }
   if (trimmed === SETTINGS_URL || trimmed.startsWith(`${SETTINGS_URL}/`)) {
     return 'settings';
   }
   return null;
+}
+
+/** Strips a leading `view-source:` prefix so security/host checks inspect the real URL. */
+export function unwrapViewSource(url: string): string {
+  const trimmed = url.trim();
+  return /^view-source:/i.test(trimmed) ? trimmed.slice(12).trim() : trimmed;
 }
 
 /** Returns true when `url` is an `http://` or `https://` web address. */
@@ -26,10 +70,27 @@ export function isHttpUrl(url: string): boolean {
   return /^https?:\/\//i.test(url.trim());
 }
 
+/**
+ * Returns true when `url` should be rendered by the native browser tab engine
+ * (`http://`, `https://`, `view-source:http(s)://`, or local `file://` documents).
+ */
+export function isNavigableWebUrl(url: string): boolean {
+  const trimmed = url.trim();
+  if (/^file:\/\//i.test(trimmed)) {
+    return true;
+  }
+  return /^https?:\/\//i.test(unwrapViewSource(trimmed));
+}
+
 /** Extracts the lowercased hostname without `www.` or port, matching `tst_core`. */
 export function hostOf(rawUrl: string): string {
-  const trimmed = rawUrl.trim().toLowerCase();
-  if (!trimmed || trimmed.startsWith('tst://') || trimmed.startsWith('about:')) {
+  const trimmed = unwrapViewSource(rawUrl).toLowerCase();
+  if (
+    !trimmed ||
+    trimmed.startsWith('tst://') ||
+    trimmed.startsWith('about:') ||
+    trimmed.startsWith('file://')
+  ) {
     return '';
   }
   const withoutScheme = trimmed.includes('://')
@@ -45,7 +106,7 @@ export function hostOf(rawUrl: string): string {
 
 /** Extracts the normalized URL path (`""` for root `/`), matching `tst_core`. */
 export function pathOf(rawUrl: string): string {
-  const trimmed = rawUrl.trim();
+  const trimmed = unwrapViewSource(rawUrl);
   if (!isHttpUrl(trimmed)) {
     return '';
   }
@@ -80,7 +141,7 @@ export function looksLikeUrl(input: string): boolean {
   if (!s || /\s/.test(s)) {
     return false;
   }
-  if (/^(https?:\/\/|tst:\/\/|about:)/i.test(s)) {
+  if (/^(https?:\/\/|view-source:|file:\/\/|tst:\/\/|about:)/i.test(s)) {
     return true;
   }
   if (/^localhost(:\d+)?(\/.*)?$/i.test(s)) {
@@ -90,7 +151,10 @@ export function looksLikeUrl(input: string): boolean {
 }
 
 /** Normalizes user omnibox text into a navigable URL or `tst://` address. */
-export function normalizeOmniboxInput(raw: string): string {
+export function normalizeOmniboxInput(
+  raw: string,
+  searchEngine: SearchEngineId = 'google',
+): string {
   const s = raw.trim();
   if (!s) {
     return NEW_TAB_URL;
@@ -100,13 +164,57 @@ export function normalizeOmniboxInput(raw: string): string {
     return NEW_TAB_URL;
   }
   if (
+    lower === 'chrome://blocking' ||
+    lower === BLOCKING_URL ||
+    lower.startsWith(`${BLOCKING_URL}/`)
+  ) {
+    return BLOCKING_URL;
+  }
+  if (
+    lower === 'chrome://extensions' ||
+    lower === EXTENSIONS_URL ||
+    lower.startsWith(`${EXTENSIONS_URL}/`)
+  ) {
+    return EXTENSIONS_URL;
+  }
+  if (
+    lower === 'chrome://bookmarks' ||
+    lower === BOOKMARKS_URL ||
+    lower.startsWith(`${BOOKMARKS_URL}/`)
+  ) {
+    return BOOKMARKS_URL;
+  }
+  if (
+    lower === 'chrome://history' ||
+    lower === HISTORY_URL ||
+    lower.startsWith(`${HISTORY_URL}/`)
+  ) {
+    return HISTORY_URL;
+  }
+  if (
+    lower === 'chrome://downloads' ||
+    lower === DOWNLOADS_URL ||
+    lower.startsWith(`${DOWNLOADS_URL}/`)
+  ) {
+    return DOWNLOADS_URL;
+  }
+  if (
     lower === 'chrome://settings' ||
     lower === SETTINGS_URL ||
     lower.startsWith(`${SETTINGS_URL}/`)
   ) {
     return SETTINGS_URL;
   }
-  if (/^https?:\/\//i.test(s)) {
+  if (/^view-source:/i.test(s)) {
+    const inner = unwrapViewSource(s);
+    const normalizedInner = /^https?:\/\//i.test(inner)
+      ? inner
+      : /^localhost(:\d+)?(\/.*)?$/i.test(inner)
+        ? `http://${inner}`
+        : `https://${inner}`;
+    return `view-source:${normalizedInner}`;
+  }
+  if (/^(https?:\/\/|file:\/\/)/i.test(s)) {
     return s;
   }
   if (/^localhost(:\d+)?(\/.*)?$/i.test(s)) {
@@ -115,7 +223,8 @@ export function normalizeOmniboxInput(raw: string): string {
   if (looksLikeUrl(s)) {
     return `https://${s}`;
   }
-  return `${GOOGLE_SEARCH_PREFIX}${encodeURIComponent(s)}`;
+  const engine = SEARCH_ENGINES[searchEngine] ?? SEARCH_ENGINES.google;
+  return `${engine.prefix}${encodeURIComponent(s)}`;
 }
 
 /** Human-friendly tab title fallback before `<title>` arrives. */
@@ -124,8 +233,30 @@ export function defaultTitleForUrl(url: string): string {
   if (internal === 'newtab') {
     return 'New Tab';
   }
+  if (internal === 'blocking') {
+    return 'Blocking';
+  }
+  if (internal === 'bookmarks') {
+    return 'Bookmarks';
+  }
+  if (internal === 'history') {
+    return 'History';
+  }
+  if (internal === 'downloads') {
+    return 'Downloads';
+  }
+  if (internal === 'extensions') {
+    return 'Extensions';
+  }
   if (internal === 'settings') {
     return 'Settings';
+  }
+  if (/^view-source:/i.test(url)) {
+    return `view-source:${hostOf(url) || unwrapViewSource(url)}`;
+  }
+  if (/^file:\/\//i.test(url)) {
+    const parts = decodeURIComponent(url).split('/');
+    return parts[parts.length - 1] || url;
   }
   return hostOf(url) || url;
 }
@@ -145,4 +276,31 @@ export function faviconUrl(urlOrDomain: string): string {
     return '';
   }
   return `https://www.google.com/s2/favicons?sz=64&domain=${encodeURIComponent(host)}`;
+}
+
+/**
+ * Extracts a 32-character Chrome Web Store extension ID (`[a-p]{32}`) when
+ * `url` is a Chrome Web Store extension detail page, else `null`.
+ */
+export function extractChromeWebStoreId(rawUrl: string): string | null {
+  if (!isHttpUrl(rawUrl)) {
+    return null;
+  }
+  try {
+    const parsed = new URL(rawUrl);
+    const host = parsed.hostname.toLowerCase();
+    const isWebStore =
+      host === 'chromewebstore.google.com' ||
+      (host === 'chrome.google.com' &&
+        parsed.pathname.toLowerCase().startsWith('/webstore'));
+    if (!isWebStore) {
+      return null;
+    }
+    const match = /\/detail\/(?:[^/]+\/)?([a-p]{32})(?:\/|$)/i.exec(
+      parsed.pathname,
+    );
+    return match ? match[1].toLowerCase() : null;
+  } catch {
+    return null;
+  }
 }

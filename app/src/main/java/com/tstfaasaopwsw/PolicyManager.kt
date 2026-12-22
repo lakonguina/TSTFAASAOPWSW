@@ -7,6 +7,7 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.os.UserManager
 import androidx.webkit.WebViewCompat
+import java.util.concurrent.atomic.AtomicBoolean
 
 data class PolicyReport(val isDeviceOwner: Boolean, val text: String)
 
@@ -15,6 +16,39 @@ data class PolicyReport(val isDeviceOwner: Boolean, val text: String)
  * Idempotent and self-healing: callable at will (app open, alarm, boot).
  */
 object PolicyManager {
+
+    private val reconcileRunning = AtomicBoolean(false)
+    private val reconcileQueued = AtomicBoolean(false)
+
+    /**
+     * Coalesced background reconcile: guarantees at most ONE background thread ever hammers
+     * Android's `DevicePolicyManager` / `PackageManager` Binder IPC at a time, eliminating
+     * thread storms and UI mutex contention on wakeup.
+     */
+    fun reconcileAsync(context: Context) {
+        val app = context.applicationContext
+        reconcileQueued.set(true)
+        if (!reconcileRunning.compareAndSet(false, true)) {
+            return
+        }
+        Thread {
+            try {
+                while (reconcileQueued.getAndSet(false)) {
+                    runCatching { reconcile(app) }
+                }
+            } finally {
+                reconcileRunning.set(false)
+                if (reconcileQueued.get()) {
+                    reconcileAsync(app)
+                }
+            }
+        }.apply { isDaemon = true }.start()
+    }
+
+    fun isDeviceOwnerFast(context: Context): Boolean = runCatching {
+        val dpm = context.getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager
+        dpm.isDeviceOwnerApp(context.packageName)
+    }.getOrDefault(false)
 
     fun reconcile(context: Context): PolicyReport {
         val store = Store.get(context)

@@ -54,10 +54,11 @@ function waitForVite(url, retries = 60) {
 await waitForVite('http://127.0.0.1:5173');
 
 const electronBin = path.join(appDir, 'node_modules', '.bin', 'electron');
-const electron = spawn(electronBin, ['.'], {
+const electron = spawn(electronBin, ['.', '--ozone-platform-hint=auto'], {
   cwd: appDir,
   env: {
     ...process.env,
+    ELECTRON_OZONE_PLATFORM_HINT: 'auto',
     TST_DEV_URL: 'http://127.0.0.1:5173',
   },
   stdio: 'inherit',

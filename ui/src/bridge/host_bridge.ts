@@ -1,12 +1,21 @@
 /**
  * @fileoverview Platform-agnostic HostBridge decoupling the Lit Chrome WebUI
  * from Electron IPC (Desktop) and Android `@JavascriptInterface` (Mobile).
+ *
+ * All 30 `tst_core` domain operations are implemented once in `BaseHostBridge`
+ * against the canonical Rust JSON RPC schema (`CoreRpcRequest`), eliminating
+ * per-platform boilerplate.
  */
 
 import type {
+  Bookmark,
   CoreMeta,
   HostInfo,
   InstalledApp,
+  InstalledExtension,
+  LiveDownloadProgress,
+  PermissionPromptRequest,
+  SearchEngineId,
   ServiceDef,
   Snapshot,
   TickOutcome,
@@ -23,6 +32,8 @@ export interface NativeTabEvent {
   readonly canGoBack?: boolean;
   readonly canGoForward?: boolean;
   readonly blockedUrl?: string | null;
+  readonly networkError?: string | null;
+  readonly sslErrorHost?: string | null;
   readonly hoverUrl?: string;
   readonly audible?: boolean;
   readonly findActiveMatch?: number;
@@ -34,12 +45,26 @@ export interface HostEventHandlers {
   onTabEvent(ev: NativeTabEvent): void;
   onNewTabRequested(url: string): void;
   onDownloadStarted(url: string, name: string): void;
+  onDownloadProgress?(item: LiveDownloadProgress): void;
   onCosmeticScriptUpdated(): void;
   onSnapshotPushed(snapshot: Snapshot): void;
   onUpdateStatus(status: string): void;
+  onHtmlFullscreenChanged?(fullscreen: boolean): void;
+  onSslError?(guestId: number, url: string, host: string): void;
+  onExtensionsChanged?(extensions: readonly InstalledExtension[]): void;
+  onExtensionInstallStatus?(status: string): void;
+  onPermissionRequest?(req: PermissionPromptRequest): void;
+  onPermissionDismissed?(id: string): void;
+  onDevToolsStateChanged?(guestId: number, open: boolean): void;
+  onForwardedShortcut?(ev: {
+    readonly key: string;
+    readonly ctrl: boolean;
+    readonly shift: boolean;
+    readonly alt: boolean;
+  }): void;
 }
 
-/** Abstract contract implemented by Electron, Android, and local dev preview. */
+/** Abstract contract implemented by Electron and Android hosts. */
 export interface HostBridge {
   getHostInfo(): Promise<HostInfo>;
   getMeta(): Promise<CoreMeta>;
@@ -73,9 +98,11 @@ export interface HostBridge {
   upsertService(service: ServiceDef): Promise<Snapshot>;
   removeService(id: string): Promise<Snapshot>;
 
-  addHistory(url: string): Promise<Snapshot>;
+  addHistory(url: string, title?: string): Promise<Snapshot>;
+  removeHistoryEntry(url: string, visitedMs?: number): Promise<Snapshot>;
   clearHistory(): Promise<Snapshot>;
-  addBookmark(url: string, title: string): Promise<Snapshot>;
+  addBookmark(url: string, title: string, folder?: string): Promise<Snapshot>;
+  importBookmarks(bookmarks: readonly Bookmark[]): Promise<Snapshot>;
   removeBookmark(url: string): Promise<Snapshot>;
   clearDownloads(): Promise<Snapshot>;
   openDownloadsFolder(): Promise<void>;
@@ -85,22 +112,74 @@ export interface HostBridge {
   checkForUpdates(): Promise<string>;
   shareUrl(url: string): Promise<void>;
   copyText(text: string): Promise<void>;
+  readClipboardText(): Promise<string>;
+  clearSiteData(url: string): Promise<void>;
+  clearIncognitoData(): Promise<void>;
+  allowInsecureHost(host: string): Promise<void>;
+  setBrowserPrefs(prefs: {
+    readonly askDownloadPath?: boolean;
+    readonly searchEngine?: SearchEngineId;
+  }): Promise<void>;
+  downloadControl(
+    id: string,
+    action: 'pause' | 'resume' | 'cancel' | 'show',
+    savePath?: string,
+  ): Promise<boolean>;
 
-  // Frameless desktop window & multi-window controls (no-ops on Android).
+  // Chrome Extensions (Desktop PC; graceful no-ops on Android).
+  getExtensions(): Promise<InstalledExtension[]>;
+  installWebStoreExtension(storeId: string): Promise<InstalledExtension[]>;
+  installUnpackedExtension(): Promise<InstalledExtension[]>;
+  toggleExtension(id: string, enabled: boolean): Promise<InstalledExtension[]>;
+  removeExtension(id: string): Promise<InstalledExtension[]>;
+  openExtensionPopup(id: string): Promise<boolean>;
+
+  // Desktop window & guest WebContents controls (no-ops on Android).
   openNewWindow(url?: string, screenX?: number, screenY?: number): Promise<void>;
   windowMinimize(): Promise<void>;
   windowToggleMaximize(): Promise<boolean>;
+  windowToggleFullScreen(): Promise<boolean>;
   windowClose(): Promise<void>;
+  guestAction(
+    guestId: number | null,
+    action: 'devtools' | 'close-devtools' | 'print' | 'save',
+  ): Promise<boolean>;
+  fastResizeDevTools(
+    activeGuestId: number,
+    bounds: {
+      readonly x: number;
+      readonly y: number;
+      readonly width: number;
+      readonly height: number;
+    },
+  ): void;
+  resolvePermission(
+    id: string,
+    decision: 'allow' | 'block' | 'dismiss',
+  ): Promise<boolean>;
+  syncDevToolsLayout(params: {
+    readonly activeGuestId: number | null;
+    readonly bounds: {
+      readonly x: number;
+      readonly y: number;
+      readonly width: number;
+      readonly height: number;
+    } | null;
+    readonly occluded: boolean;
+  }): Promise<string | null>;
 
-  // Native non-inline tab engine controls (used on Android; no-ops on Electron inline `<webview>`).
+  // Native non-inline tab engine controls (Android; no-ops on Electron inline `<webview>`).
   setOverlayExpanded(expanded: boolean): void;
-  nativeTabOpen(tabId: string, url: string): void;
+  setThemeSurface(surfaceHex: string, isDark: boolean): void;
+  nativeTabOpen(tabId: string, url: string, incognito?: boolean): void;
   nativeTabSelect(tabId: string | null): void;
   nativeTabClose(tabId: string): void;
   nativeTabNav(tabId: string, action: 'back' | 'forward' | 'reload' | 'stop'): void;
   nativeTabSetDesktopMode(tabId: string, enabled: boolean): void;
   nativeTabFind(tabId: string, query: string, forward: boolean): void;
   nativeTabClearFind(tabId: string): void;
+  nativeTabPrint(tabId: string): void;
+  nativeTabSavePage(tabId: string): void;
 
   // DEV sandbox actions (only active when `HostInfo.isDev === true`).
   devSetSystemDaemon(enabled: boolean): Promise<HostInfo>;
@@ -112,6 +191,7 @@ export interface HostBridge {
 
 interface ElectronPreloadBridge {
   invoke<T>(command: string, args?: Record<string, unknown>): Promise<T>;
+  send?(command: string, args?: Record<string, unknown>): void;
   on<T>(eventName: string, cb: (payload: T) => void): () => void;
 }
 
@@ -124,9 +204,15 @@ interface AndroidJsInterface {
   checkForUpdatesAsync(): void;
   shareUrl(url: string): void;
   copyText(text: string): void;
+  readClipboardText?(): string;
+  clearSiteData?(url: string): void;
+  clearIncognitoData?(): void;
+  allowInsecureHost?(host: string): void;
   openDownloads(): void;
   setOverlayExpanded(expanded: boolean): void;
+  setThemeSurface?(surfaceHex: string, isDark: boolean): void;
   tabOpen(tabId: string, url: string): void;
+  tabOpenIncognito?(tabId: string, url: string): void;
   tabSelect(tabId: string): void;
   tabHideAll(): void;
   tabClose(tabId: string): void;
@@ -134,6 +220,9 @@ interface AndroidJsInterface {
   tabSetDesktopMode(tabId: string, enabled: boolean): void;
   tabFind(tabId: string, query: string, forward: boolean): void;
   tabClearFind(tabId: string): void;
+  tabPrint?(tabId: string): void;
+  tabSavePage?(tabId: string): void;
+  closeApp?(): void;
 }
 
 declare global {
@@ -145,303 +234,48 @@ declare global {
   }
 }
 
-/** Electron Desktop implementation backed by `preload.cjs` + `tst_daemon`. */
-class ElectronHostBridge implements HostBridge {
-  private readonly bridge: ElectronPreloadBridge;
+/** Shared implementation of all canonical `tst_core` JSON RPC operations. */
+abstract class BaseHostBridge implements HostBridge {
+  protected abstract dispatchCoreRpc(
+    req: Record<string, unknown>,
+    updatesCosmetics?: boolean,
+  ): Promise<Record<string, unknown>>;
 
-  constructor(bridge: ElectronPreloadBridge) {
-    this.bridge = bridge;
+  private async rpcSnapshot(
+    req: Record<string, unknown>,
+    updatesCosmetics = false,
+  ): Promise<Snapshot> {
+    const resp = await this.dispatchCoreRpc(req, updatesCosmetics);
+    return resp['snapshot'] as Snapshot;
   }
 
-  getHostInfo(): Promise<HostInfo> {
-    return this.bridge.invoke<HostInfo>('get_host_info');
-  }
-
-  getMeta(): Promise<CoreMeta> {
-    return this.bridge.invoke<CoreMeta>('get_meta');
-  }
-
-  getSnapshot(): Promise<Snapshot> {
-    return this.bridge.invoke<Snapshot>('get_snapshot');
-  }
-
-  getInstalledApps(): Promise<InstalledApp[]> {
-    return this.bridge.invoke<InstalledApp[]>('get_installed_apps');
-  }
-
-  checkUrlBlocked(url: string): Promise<boolean> {
-    return this.bridge.invoke<boolean>('check_url', {url});
-  }
-
-  tickUsage(url: string, seconds: number): Promise<TickOutcome> {
-    return this.bridge.invoke<TickOutcome>('tick_usage', {url, seconds});
-  }
-
-  requestDelay(minutes: number): Promise<Snapshot> {
-    return this.bridge.invoke<Snapshot>('request_delay', {minutes});
-  }
-
-  blockApp(appId: string): Promise<Snapshot> {
-    return this.bridge.invoke<Snapshot>('block_app', {appId});
-  }
-
-  unblockApp(appId: string): Promise<Snapshot> {
-    return this.bridge.invoke<Snapshot>('unblock_app', {appId});
-  }
-
-  blockWeb(pattern: string): Promise<Snapshot> {
-    return this.bridge.invoke<Snapshot>('block_web', {pattern});
-  }
-
-  unblockWeb(pattern: string): Promise<Snapshot> {
-    return this.bridge.invoke<Snapshot>('unblock_web', {pattern});
-  }
-
-  addUserRule(pattern: string): Promise<Snapshot> {
-    return this.bridge.invoke<Snapshot>('add_user_rule', {pattern});
-  }
-
-  deleteUserRule(pattern: string): Promise<Snapshot> {
-    return this.bridge.invoke<Snapshot>('delete_user_rule', {pattern});
-  }
-
-  enableElement(id: string): Promise<Snapshot> {
-    return this.bridge.invoke<Snapshot>('enable_element', {id});
-  }
-
-  disableElement(id: string): Promise<Snapshot> {
-    return this.bridge.invoke<Snapshot>('disable_element', {id});
-  }
-
-  setRemoteCosmetics(enabled: boolean): Promise<Snapshot> {
-    return this.bridge.invoke<Snapshot>('set_remote_cosmetics', {enabled});
-  }
-
-  setFirewallLockdown(enabled: boolean): Promise<Snapshot> {
-    return this.bridge.invoke<Snapshot>('set_firewall_lockdown', {enabled});
-  }
-
-  createList(name: string): Promise<Snapshot> {
-    return this.bridge.invoke<Snapshot>('create_list', {name});
-  }
-
-  renameList(listId: string, name: string): Promise<Snapshot> {
-    return this.bridge.invoke<Snapshot>('rename_list', {listId, name});
-  }
-
-  deleteList(listId: string): Promise<Snapshot> {
-    return this.bridge.invoke<Snapshot>('delete_list', {listId});
-  }
-
-  assignToList(facet: string, listId: string): Promise<Snapshot> {
-    return this.bridge.invoke<Snapshot>('assign_to_list', {facet, listId});
-  }
-
-  unassignFacet(facet: string): Promise<Snapshot> {
-    return this.bridge.invoke<Snapshot>('unassign_facet', {facet});
-  }
-
-  requestListDelay(listId: string, minutes: number | null): Promise<Snapshot> {
-    return this.bridge.invoke<Snapshot>('request_list_delay', {listId, minutes});
-  }
-
-  requestWindow(key: string, window: WindowRule | null): Promise<Snapshot> {
-    return this.bridge.invoke<Snapshot>('request_window', {key, window});
-  }
-
-  requestQuota(key: string, minutes: number | null): Promise<Snapshot> {
-    return this.bridge.invoke<Snapshot>('request_quota', {key, minutes});
-  }
-
-  importBlocklistUrl(name: string, url: string): Promise<Snapshot> {
-    return this.bridge.invoke<Snapshot>('import_blocklist_url', {name, url});
-  }
-
-  removeImportedList(listId: string): Promise<Snapshot> {
-    return this.bridge.invoke<Snapshot>('remove_imported_list', {listId});
-  }
-
-  upsertService(service: ServiceDef): Promise<Snapshot> {
-    return this.bridge.invoke<Snapshot>('upsert_service', {service});
-  }
-
-  removeService(id: string): Promise<Snapshot> {
-    return this.bridge.invoke<Snapshot>('remove_service', {id});
-  }
-
-  addHistory(url: string): Promise<Snapshot> {
-    return this.bridge.invoke<Snapshot>('add_history', {url});
-  }
-
-  clearHistory(): Promise<Snapshot> {
-    return this.bridge.invoke<Snapshot>('clear_history');
-  }
-
-  addBookmark(url: string, title: string): Promise<Snapshot> {
-    return this.bridge.invoke<Snapshot>('add_bookmark', {url, title});
-  }
-
-  removeBookmark(url: string): Promise<Snapshot> {
-    return this.bridge.invoke<Snapshot>('remove_bookmark', {url});
-  }
-
-  clearDownloads(): Promise<Snapshot> {
-    return this.bridge.invoke<Snapshot>('clear_downloads');
-  }
-
-  openDownloadsFolder(): Promise<void> {
-    return this.bridge.invoke<void>('open_downloads_folder');
-  }
-
-  saveTabs(urls: readonly string[], current: number): Promise<Snapshot> {
-    return this.bridge.invoke<Snapshot>('save_tabs', {urls: [...urls], current});
-  }
-
-  fetchSearchSuggestions(query: string): Promise<string[]> {
-    return this.bridge.invoke<string[]>('fetch_suggestions', {query});
-  }
-
-  checkForUpdates(): Promise<string> {
-    return this.bridge.invoke<string>('check_for_updates');
-  }
-
-  async shareUrl(url: string): Promise<void> {
-    await this.copyText(url);
-  }
-
-  async copyText(text: string): Promise<void> {
-    try {
-      await navigator.clipboard.writeText(text);
-    } catch {
-      await this.bridge.invoke<void>('copy_text', {text});
-    }
-  }
-
-  openNewWindow(
-    url?: string,
-    screenX?: number,
-    screenY?: number,
-  ): Promise<void> {
-    return this.bridge.invoke<void>('open_new_window', {url, screenX, screenY});
-  }
-
-  windowMinimize(): Promise<void> {
-    return this.bridge.invoke<void>('window_minimize');
-  }
-
-  windowToggleMaximize(): Promise<boolean> {
-    return this.bridge.invoke<boolean>('window_toggle_maximize');
-  }
-
-  windowClose(): Promise<void> {
-    return this.bridge.invoke<void>('window_close');
-  }
-
-  setOverlayExpanded(): void {}
-  nativeTabOpen(): void {}
-  nativeTabSelect(): void {}
-  nativeTabClose(): void {}
-  nativeTabNav(): void {}
-  nativeTabSetDesktopMode(): void {}
-  nativeTabFind(): void {}
-  nativeTabClearFind(): void {}
-
-  devSetSystemDaemon(enabled: boolean): Promise<HostInfo> {
-    return this.bridge.invoke<HostInfo>('dev_set_system_daemon', {enabled});
-  }
-
-  devFastForwardPending(): Promise<Snapshot> {
-    return this.bridge.invoke<Snapshot>('dev_fast_forward_pending');
-  }
-
-  devResetState(): Promise<Snapshot> {
-    return this.bridge.invoke<Snapshot>('dev_reset_state');
-  }
-
-  subscribe(handlers: HostEventHandlers): () => void {
-    const offs = [
-      this.bridge.on<NativeTabEvent>('browser:tab-event', (ev) =>
-        handlers.onTabEvent(ev),
-      ),
-      this.bridge.on<{readonly url: string}>('browser:new-tab', ({url}) =>
-        handlers.onNewTabRequested(url),
-      ),
-      this.bridge.on<{readonly url: string; readonly name: string}>(
-        'browser:download',
-        ({url, name}) => handlers.onDownloadStarted(url, name),
-      ),
-      this.bridge.on<void>('browser:cosmetics-updated', () =>
-        handlers.onCosmeticScriptUpdated(),
-      ),
-    ];
-    return () => {
-      for (const off of offs) off();
-    };
-  }
-}
-
-/** Android Chromium WebView implementation backed by `CoreStore.dispatchRpc`. */
-class AndroidHostBridge implements HostBridge {
-  private readonly android: AndroidJsInterface;
-  private pendingUpdateResolver: ((msg: string) => void) | null = null;
-
-  constructor(android: AndroidJsInterface) {
-    this.android = android;
-  }
-
-  private rpc(payload: Record<string, unknown>): Record<string, unknown> {
-    const raw = this.android.dispatchRpc(JSON.stringify(payload));
-    const parsed = JSON.parse(raw) as Record<string, unknown>;
-    if (parsed['status'] === 'error') {
-      throw new Error(String(parsed['message'] ?? 'Core RPC error'));
-    }
-    return parsed;
-  }
-
-  private rpcSnapshot(payload: Record<string, unknown>): Promise<Snapshot> {
-    const resp = this.rpc(payload);
-    return Promise.resolve(resp['snapshot'] as Snapshot);
-  }
-
-  getHostInfo(): Promise<HostInfo> {
-    return Promise.resolve(
-      JSON.parse(this.android.getHostInfoJson()) as HostInfo,
-    );
-  }
-
-  getMeta(): Promise<CoreMeta> {
-    const resp = this.rpc({op: 'get_meta'});
-    return Promise.resolve({
+  async getMeta(): Promise<CoreMeta> {
+    const resp = await this.dispatchCoreRpc({op: 'get_meta'});
+    return {
       core_version: String(resp['core_version'] ?? ''),
       element_catalog: resp['element_catalog'] as CoreMeta['element_catalog'],
       delay_choices: resp['delay_choices'] as CoreMeta['delay_choices'],
       blocklist_presets:
         resp['blocklist_presets'] as CoreMeta['blocklist_presets'],
-    });
+    };
   }
 
   getSnapshot(): Promise<Snapshot> {
     return this.rpcSnapshot({op: 'get_snapshot'});
   }
 
-  getInstalledApps(): Promise<InstalledApp[]> {
-    return Promise.resolve(
-      JSON.parse(this.android.getInstalledAppsJson()) as InstalledApp[],
-    );
+  async checkUrlBlocked(url: string): Promise<boolean> {
+    const resp = await this.dispatchCoreRpc({op: 'check_url', url});
+    return Boolean(resp['blocked']);
   }
 
-  checkUrlBlocked(url: string): Promise<boolean> {
-    const resp = this.rpc({op: 'check_url', url});
-    return Promise.resolve(Boolean(resp['blocked']));
-  }
-
-  tickUsage(url: string, seconds: number): Promise<TickOutcome> {
-    const resp = this.rpc({op: 'tick_usage', url, seconds});
-    return Promise.resolve({
+  async tickUsage(url: string, seconds: number): Promise<TickOutcome> {
+    const resp = await this.dispatchCoreRpc({op: 'tick_usage', url, seconds});
+    return {
       newly_hidden_elements:
         (resp['newly_hidden_elements'] as string[] | undefined) ?? [],
       url_now_blocked: Boolean(resp['url_now_blocked']),
-    });
+    };
   }
 
   requestDelay(minutes: number): Promise<Snapshot> {
@@ -473,15 +307,15 @@ class AndroidHostBridge implements HostBridge {
   }
 
   enableElement(id: string): Promise<Snapshot> {
-    return this.rpcSnapshot({op: 'enable_element', id});
+    return this.rpcSnapshot({op: 'enable_element', id}, true);
   }
 
   disableElement(id: string): Promise<Snapshot> {
-    return this.rpcSnapshot({op: 'disable_element', id});
+    return this.rpcSnapshot({op: 'disable_element', id}, true);
   }
 
   setRemoteCosmetics(enabled: boolean): Promise<Snapshot> {
-    return this.rpcSnapshot({op: 'set_remote_cosmetics', enabled});
+    return this.rpcSnapshot({op: 'set_remote_cosmetics', enabled}, true);
   }
 
   setFirewallLockdown(enabled: boolean): Promise<Snapshot> {
@@ -509,11 +343,7 @@ class AndroidHostBridge implements HostBridge {
   }
 
   requestListDelay(listId: string, minutes: number | null): Promise<Snapshot> {
-    return this.rpcSnapshot({
-      op: 'request_list_delay',
-      list_id: listId,
-      minutes,
-    });
+    return this.rpcSnapshot({op: 'request_list_delay', list_id: listId, minutes});
   }
 
   requestWindow(key: string, window: WindowRule | null): Promise<Snapshot> {
@@ -522,17 +352,6 @@ class AndroidHostBridge implements HostBridge {
 
   requestQuota(key: string, minutes: number | null): Promise<Snapshot> {
     return this.rpcSnapshot({op: 'request_quota', key, minutes});
-  }
-
-  importBlocklistUrl(name: string, url: string): Promise<Snapshot> {
-    const raw = this.android.importBlocklistUrlJson(name, url);
-    const parsed = JSON.parse(raw) as Record<string, unknown>;
-    if (parsed['status'] === 'error') {
-      return Promise.reject(
-        new Error(String(parsed['message'] ?? 'Failed to import blocklist')),
-      );
-    }
-    return Promise.resolve(parsed['snapshot'] as Snapshot);
   }
 
   removeImportedList(listId: string): Promise<Snapshot> {
@@ -547,16 +366,35 @@ class AndroidHostBridge implements HostBridge {
     return this.rpcSnapshot({op: 'remove_service', id});
   }
 
-  addHistory(url: string): Promise<Snapshot> {
-    return this.rpcSnapshot({op: 'add_history', url});
+  addHistory(url: string, title = ''): Promise<Snapshot> {
+    return this.rpcSnapshot({op: 'add_history', url, title});
+  }
+
+  removeHistoryEntry(url: string, visitedMs?: number): Promise<Snapshot> {
+    return this.rpcSnapshot({
+      op: 'remove_history_entry',
+      url,
+      visited_ms: visitedMs && visitedMs > 0 ? visitedMs : null,
+    });
   }
 
   clearHistory(): Promise<Snapshot> {
     return this.rpcSnapshot({op: 'clear_history'});
   }
 
-  addBookmark(url: string, title: string): Promise<Snapshot> {
-    return this.rpcSnapshot({op: 'add_bookmark', url, title});
+  addBookmark(url: string, title: string, folder = ''): Promise<Snapshot> {
+    return this.rpcSnapshot({op: 'add_bookmark', url, title, folder});
+  }
+
+  importBookmarks(bookmarks: readonly Bookmark[]): Promise<Snapshot> {
+    return this.rpcSnapshot({
+      op: 'import_bookmarks',
+      bookmarks: bookmarks.map((b) => ({
+        url: b.url,
+        title: b.title,
+        folder: b.folder ?? '',
+      })),
+    });
   }
 
   removeBookmark(url: string): Promise<Snapshot> {
@@ -567,16 +405,460 @@ class AndroidHostBridge implements HostBridge {
     return this.rpcSnapshot({op: 'clear_downloads'});
   }
 
-  openDownloadsFolder(): Promise<void> {
-    this.android.openDownloads();
-    return Promise.resolve();
-  }
-
   saveTabs(urls: readonly string[], current: number): Promise<Snapshot> {
     return this.rpcSnapshot({op: 'save_tabs', urls: [...urls], current});
   }
 
-  fetchSearchSuggestions(query: string): Promise<string[]> {
+  abstract getHostInfo(): Promise<HostInfo>;
+  abstract getInstalledApps(): Promise<InstalledApp[]>;
+  abstract importBlocklistUrl(name: string, url: string): Promise<Snapshot>;
+  abstract openDownloadsFolder(): Promise<void>;
+  abstract fetchSearchSuggestions(query: string): Promise<string[]>;
+  abstract checkForUpdates(): Promise<string>;
+  abstract shareUrl(url: string): Promise<void>;
+  abstract copyText(text: string): Promise<void>;
+  abstract readClipboardText(): Promise<string>;
+  abstract clearSiteData(url: string): Promise<void>;
+  abstract clearIncognitoData(): Promise<void>;
+  abstract allowInsecureHost(host: string): Promise<void>;
+
+  setBrowserPrefs(_prefs: {
+    readonly askDownloadPath?: boolean;
+    readonly searchEngine?: SearchEngineId;
+  }): Promise<void> {
+    return Promise.resolve();
+  }
+  downloadControl(
+    _id: string,
+    _action: 'pause' | 'resume' | 'cancel' | 'show',
+    _savePath?: string,
+  ): Promise<boolean> {
+    return Promise.resolve(false);
+  }
+  getExtensions(): Promise<InstalledExtension[]> {
+    return Promise.resolve([]);
+  }
+  installWebStoreExtension(_storeId: string): Promise<InstalledExtension[]> {
+    return Promise.resolve([]);
+  }
+  installUnpackedExtension(): Promise<InstalledExtension[]> {
+    return Promise.resolve([]);
+  }
+  toggleExtension(
+    _id: string,
+    _enabled: boolean,
+  ): Promise<InstalledExtension[]> {
+    return Promise.resolve([]);
+  }
+  removeExtension(_id: string): Promise<InstalledExtension[]> {
+    return Promise.resolve([]);
+  }
+  openExtensionPopup(_id: string): Promise<boolean> {
+    return Promise.resolve(false);
+  }
+
+  openNewWindow(_url?: string, _screenX?: number, _screenY?: number): Promise<void> {
+    return Promise.resolve();
+  }
+  windowMinimize(): Promise<void> {
+    return Promise.resolve();
+  }
+  windowToggleMaximize(): Promise<boolean> {
+    return Promise.resolve(false);
+  }
+  windowToggleFullScreen(): Promise<boolean> {
+    return Promise.resolve(false);
+  }
+  windowClose(): Promise<void> {
+    return Promise.resolve();
+  }
+  guestAction(
+    _guestId: number | null,
+    _action: 'devtools' | 'close-devtools' | 'print' | 'save',
+  ): Promise<boolean> {
+    return Promise.resolve(false);
+  }
+  fastResizeDevTools(
+    _activeGuestId: number,
+    _bounds: {
+      readonly x: number;
+      readonly y: number;
+      readonly width: number;
+      readonly height: number;
+    },
+  ): void {}
+  resolvePermission(
+    _id: string,
+    _decision: 'allow' | 'block' | 'dismiss',
+  ): Promise<boolean> {
+    return Promise.resolve(false);
+  }
+  syncDevToolsLayout(_params: {
+    readonly activeGuestId: number | null;
+    readonly bounds: {
+      readonly x: number;
+      readonly y: number;
+      readonly width: number;
+      readonly height: number;
+    } | null;
+    readonly occluded: boolean;
+  }): Promise<string | null> {
+    return Promise.resolve(null);
+  }
+
+  setOverlayExpanded(_expanded: boolean): void {}
+  setThemeSurface(_surfaceHex: string, _isDark: boolean): void {}
+  nativeTabOpen(_tabId: string, _url: string, _incognito?: boolean): void {}
+  nativeTabSelect(_tabId: string | null): void {}
+  nativeTabClose(_tabId: string): void {}
+  nativeTabNav(
+    _tabId: string,
+    _action: 'back' | 'forward' | 'reload' | 'stop',
+  ): void {}
+  nativeTabSetDesktopMode(_tabId: string, _enabled: boolean): void {}
+  nativeTabFind(_tabId: string, _query: string, _forward: boolean): void {}
+  nativeTabClearFind(_tabId: string): void {}
+  nativeTabPrint(_tabId: string): void {}
+  nativeTabSavePage(_tabId: string): void {}
+
+  devSetSystemDaemon(_enabled: boolean): Promise<HostInfo> {
+    return this.getHostInfo();
+  }
+  devFastForwardPending(): Promise<Snapshot> {
+    return this.getSnapshot();
+  }
+  devResetState(): Promise<Snapshot> {
+    return this.getSnapshot();
+  }
+
+  abstract subscribe(handlers: HostEventHandlers): () => void;
+}
+
+/** Electron Desktop implementation backed by `preload.cjs` + `tst_daemon`. */
+class ElectronHostBridge extends BaseHostBridge {
+  private readonly bridge: ElectronPreloadBridge;
+
+  constructor(bridge: ElectronPreloadBridge) {
+    super();
+    this.bridge = bridge;
+  }
+
+  protected override dispatchCoreRpc(
+    req: Record<string, unknown>,
+    updatesCosmetics = false,
+  ): Promise<Record<string, unknown>> {
+    return this.bridge.invoke<Record<string, unknown>>('rpc', {
+      req,
+      updatesCosmetics,
+    });
+  }
+
+  override getHostInfo(): Promise<HostInfo> {
+    return this.bridge.invoke<HostInfo>('get_host_info');
+  }
+
+  override getInstalledApps(): Promise<InstalledApp[]> {
+    return this.bridge.invoke<InstalledApp[]>('get_installed_apps');
+  }
+
+  override importBlocklistUrl(name: string, url: string): Promise<Snapshot> {
+    return this.bridge.invoke<Snapshot>('import_blocklist_url', {name, url});
+  }
+
+  override openDownloadsFolder(): Promise<void> {
+    return this.bridge.invoke<void>('open_downloads_folder');
+  }
+
+  override fetchSearchSuggestions(query: string): Promise<string[]> {
+    return this.bridge.invoke<string[]>('fetch_suggestions', {query});
+  }
+
+  override checkForUpdates(): Promise<string> {
+    return this.bridge.invoke<string>('check_for_updates');
+  }
+
+  override async shareUrl(url: string): Promise<void> {
+    await this.copyText(url);
+  }
+
+  override async copyText(text: string): Promise<void> {
+    try {
+      await navigator.clipboard.writeText(text);
+    } catch {
+      await this.bridge.invoke<void>('copy_text', {text});
+    }
+  }
+
+  override async readClipboardText(): Promise<string> {
+    try {
+      return await navigator.clipboard.readText();
+    } catch {
+      return this.bridge.invoke<string>('read_clipboard_text');
+    }
+  }
+
+  override clearSiteData(url: string): Promise<void> {
+    return this.bridge.invoke<void>('clear_site_data', {url});
+  }
+
+  override clearIncognitoData(): Promise<void> {
+    return this.bridge.invoke<void>('clear_incognito_data');
+  }
+
+  override allowInsecureHost(host: string): Promise<void> {
+    return this.bridge.invoke<void>('allow_insecure_host', {host});
+  }
+
+  override setBrowserPrefs(prefs: {
+    readonly askDownloadPath?: boolean;
+    readonly searchEngine?: SearchEngineId;
+  }): Promise<void> {
+    return this.bridge.invoke<void>('set_browser_prefs', prefs);
+  }
+
+  override downloadControl(
+    id: string,
+    action: 'pause' | 'resume' | 'cancel' | 'show',
+    savePath?: string,
+  ): Promise<boolean> {
+    return this.bridge.invoke<boolean>('download_control', {
+      id,
+      action,
+      savePath,
+    });
+  }
+
+  override getExtensions(): Promise<InstalledExtension[]> {
+    return this.bridge.invoke<InstalledExtension[]>('get_extensions');
+  }
+
+  override installWebStoreExtension(
+    storeId: string,
+  ): Promise<InstalledExtension[]> {
+    return this.bridge.invoke<InstalledExtension[]>(
+      'install_webstore_extension',
+      {storeId},
+    );
+  }
+
+  override installUnpackedExtension(): Promise<InstalledExtension[]> {
+    return this.bridge.invoke<InstalledExtension[]>(
+      'install_unpacked_extension',
+    );
+  }
+
+  override toggleExtension(
+    id: string,
+    enabled: boolean,
+  ): Promise<InstalledExtension[]> {
+    return this.bridge.invoke<InstalledExtension[]>('toggle_extension', {
+      id,
+      enabled,
+    });
+  }
+
+  override removeExtension(id: string): Promise<InstalledExtension[]> {
+    return this.bridge.invoke<InstalledExtension[]>('remove_extension', {id});
+  }
+
+  override openExtensionPopup(id: string): Promise<boolean> {
+    return this.bridge.invoke<boolean>('open_extension_popup', {id});
+  }
+
+  override openNewWindow(
+    url?: string,
+    screenX?: number,
+    screenY?: number,
+  ): Promise<void> {
+    return this.bridge.invoke<void>('open_new_window', {url, screenX, screenY});
+  }
+
+  override windowMinimize(): Promise<void> {
+    return this.bridge.invoke<void>('window_minimize');
+  }
+
+  override windowToggleMaximize(): Promise<boolean> {
+    return this.bridge.invoke<boolean>('window_toggle_maximize');
+  }
+
+  override windowToggleFullScreen(): Promise<boolean> {
+    return this.bridge.invoke<boolean>('window_toggle_fullscreen');
+  }
+
+  override windowClose(): Promise<void> {
+    return this.bridge.invoke<void>('window_close');
+  }
+
+  override guestAction(
+    guestId: number | null,
+    action: 'devtools' | 'close-devtools' | 'print' | 'save',
+  ): Promise<boolean> {
+    return this.bridge.invoke<boolean>('guest_action', {guestId, action});
+  }
+
+  override fastResizeDevTools(
+    activeGuestId: number,
+    bounds: {
+      readonly x: number;
+      readonly y: number;
+      readonly width: number;
+      readonly height: number;
+    },
+  ): void {
+    if (this.bridge.send) {
+      this.bridge.send('devtools_fast_resize', {activeGuestId, bounds});
+    } else {
+      void this.syncDevToolsLayout({activeGuestId, bounds, occluded: false});
+    }
+  }
+
+  override resolvePermission(
+    id: string,
+    decision: 'allow' | 'block' | 'dismiss',
+  ): Promise<boolean> {
+    return this.bridge.invoke<boolean>('resolve_permission', {id, decision});
+  }
+
+  override syncDevToolsLayout(params: {
+    readonly activeGuestId: number | null;
+    readonly bounds: {
+      readonly x: number;
+      readonly y: number;
+      readonly width: number;
+      readonly height: number;
+    } | null;
+    readonly occluded: boolean;
+  }): Promise<string | null> {
+    return this.bridge.invoke<string | null>('sync_devtools_layout', params);
+  }
+
+  override devSetSystemDaemon(enabled: boolean): Promise<HostInfo> {
+    return this.bridge.invoke<HostInfo>('dev_set_system_daemon', {enabled});
+  }
+
+  override devFastForwardPending(): Promise<Snapshot> {
+    return this.bridge.invoke<Snapshot>('dev_fast_forward_pending');
+  }
+
+  override devResetState(): Promise<Snapshot> {
+    return this.bridge.invoke<Snapshot>('dev_reset_state');
+  }
+
+  override subscribe(handlers: HostEventHandlers): () => void {
+    const offs = [
+      this.bridge.on<NativeTabEvent>('browser:tab-event', (ev) =>
+        handlers.onTabEvent(ev),
+      ),
+      this.bridge.on<{readonly url: string}>('browser:new-tab', ({url}) =>
+        handlers.onNewTabRequested(url),
+      ),
+      this.bridge.on<{readonly url: string; readonly name: string}>(
+        'browser:download',
+        ({url, name}) => handlers.onDownloadStarted(url, name),
+      ),
+      this.bridge.on<LiveDownloadProgress>(
+        'browser:download-progress',
+        (item) => handlers.onDownloadProgress?.(item),
+      ),
+      this.bridge.on<{readonly extensions: readonly InstalledExtension[]}>(
+        'browser:extensions-changed',
+        ({extensions}) => handlers.onExtensionsChanged?.(extensions),
+      ),
+      this.bridge.on<{readonly status: string}>(
+        'browser:extension-install-status',
+        ({status}) => handlers.onExtensionInstallStatus?.(status),
+      ),
+      this.bridge.on<void>('browser:cosmetics-updated', () =>
+        handlers.onCosmeticScriptUpdated(),
+      ),
+      this.bridge.on<{readonly fullscreen: boolean}>(
+        'browser:fullscreen',
+        ({fullscreen}) => handlers.onHtmlFullscreenChanged?.(fullscreen),
+      ),
+      this.bridge.on<{
+        readonly guestId: number;
+        readonly url: string;
+        readonly host: string;
+      }>('browser:ssl-error', ({guestId, url, host}) =>
+        handlers.onSslError?.(guestId, url, host),
+      ),
+      this.bridge.on<PermissionPromptRequest>(
+        'browser:permission-request',
+        (req) => handlers.onPermissionRequest?.(req),
+      ),
+      this.bridge.on<{readonly id: string}>(
+        'browser:permission-dismissed',
+        ({id}) => handlers.onPermissionDismissed?.(id),
+      ),
+      this.bridge.on<{readonly guestId: number; readonly open: boolean}>(
+        'browser:devtools-state',
+        ({guestId, open}) => handlers.onDevToolsStateChanged?.(guestId, open),
+      ),
+      this.bridge.on<{
+        readonly key: string;
+        readonly ctrl: boolean;
+        readonly shift: boolean;
+        readonly alt: boolean;
+      }>('browser:shortcut', (ev) => handlers.onForwardedShortcut?.(ev)),
+    ];
+    return () => {
+      for (const off of offs) off();
+    };
+  }
+}
+
+/** Android Chromium WebView implementation backed by `CoreStore.dispatchRpc`. */
+class AndroidHostBridge extends BaseHostBridge {
+  private readonly android: AndroidJsInterface;
+  private pendingUpdateResolver: ((msg: string) => void) | null = null;
+
+  constructor(android: AndroidJsInterface) {
+    super();
+    this.android = android;
+  }
+
+  protected override dispatchCoreRpc(
+    req: Record<string, unknown>,
+  ): Promise<Record<string, unknown>> {
+    const raw = this.android.dispatchRpc(JSON.stringify(req));
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    if (parsed['status'] === 'error') {
+      return Promise.reject(
+        new Error(String(parsed['message'] ?? 'Core RPC error')),
+      );
+    }
+    return Promise.resolve(parsed);
+  }
+
+  override getHostInfo(): Promise<HostInfo> {
+    return Promise.resolve(
+      JSON.parse(this.android.getHostInfoJson()) as HostInfo,
+    );
+  }
+
+  override getInstalledApps(): Promise<InstalledApp[]> {
+    return Promise.resolve(
+      JSON.parse(this.android.getInstalledAppsJson()) as InstalledApp[],
+    );
+  }
+
+  override importBlocklistUrl(name: string, url: string): Promise<Snapshot> {
+    const raw = this.android.importBlocklistUrlJson(name, url);
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    if (parsed['status'] === 'error') {
+      return Promise.reject(
+        new Error(String(parsed['message'] ?? 'Failed to import blocklist')),
+      );
+    }
+    return Promise.resolve(parsed['snapshot'] as Snapshot);
+  }
+
+  override openDownloadsFolder(): Promise<void> {
+    this.android.openDownloads();
+    return Promise.resolve();
+  }
+
+  override fetchSearchSuggestions(query: string): Promise<string[]> {
     try {
       const raw = this.android.fetchSuggestionsJson(query);
       return Promise.resolve(JSON.parse(raw) as string[]);
@@ -585,48 +867,63 @@ class AndroidHostBridge implements HostBridge {
     }
   }
 
-  checkForUpdates(): Promise<string> {
+  override checkForUpdates(): Promise<string> {
     return new Promise((resolve) => {
       this.pendingUpdateResolver = resolve;
       this.android.checkForUpdatesAsync();
     });
   }
 
-  shareUrl(url: string): Promise<void> {
+  override shareUrl(url: string): Promise<void> {
     this.android.shareUrl(url);
     return Promise.resolve();
   }
 
-  copyText(text: string): Promise<void> {
+  override copyText(text: string): Promise<void> {
     this.android.copyText(text);
     return Promise.resolve();
   }
 
-  openNewWindow(): Promise<void> {
+  override async readClipboardText(): Promise<string> {
+    try {
+      return this.android.readClipboardText?.() ?? '';
+    } catch {
+      return '';
+    }
+  }
+
+  override clearSiteData(url: string): Promise<void> {
+    this.android.clearSiteData?.(url);
     return Promise.resolve();
   }
 
-  windowMinimize(): Promise<void> {
+  override clearIncognitoData(): Promise<void> {
+    this.android.clearIncognitoData?.();
     return Promise.resolve();
   }
 
-  windowToggleMaximize(): Promise<boolean> {
-    return Promise.resolve(false);
-  }
-
-  windowClose(): Promise<void> {
+  override allowInsecureHost(host: string): Promise<void> {
+    this.android.allowInsecureHost?.(host);
     return Promise.resolve();
   }
 
-  setOverlayExpanded(expanded: boolean): void {
+  override setOverlayExpanded(expanded: boolean): void {
     this.android.setOverlayExpanded(expanded);
   }
 
-  nativeTabOpen(tabId: string, url: string): void {
-    this.android.tabOpen(tabId, url);
+  override setThemeSurface(surfaceHex: string, isDark: boolean): void {
+    this.android.setThemeSurface?.(surfaceHex, isDark);
   }
 
-  nativeTabSelect(tabId: string | null): void {
+  override nativeTabOpen(tabId: string, url: string, incognito = false): void {
+    if (incognito && this.android.tabOpenIncognito) {
+      this.android.tabOpenIncognito(tabId, url);
+    } else {
+      this.android.tabOpen(tabId, url);
+    }
+  }
+
+  override nativeTabSelect(tabId: string | null): void {
     if (tabId === null) {
       this.android.tabHideAll();
     } else {
@@ -634,42 +931,43 @@ class AndroidHostBridge implements HostBridge {
     }
   }
 
-  nativeTabClose(tabId: string): void {
+  override nativeTabClose(tabId: string): void {
     this.android.tabClose(tabId);
   }
 
-  nativeTabNav(
+  override nativeTabNav(
     tabId: string,
     action: 'back' | 'forward' | 'reload' | 'stop',
   ): void {
     this.android.tabNav(tabId, action);
   }
 
-  nativeTabSetDesktopMode(tabId: string, enabled: boolean): void {
+  override nativeTabSetDesktopMode(tabId: string, enabled: boolean): void {
     this.android.tabSetDesktopMode(tabId, enabled);
   }
 
-  nativeTabFind(tabId: string, query: string, forward: boolean): void {
+  override nativeTabFind(tabId: string, query: string, forward: boolean): void {
     this.android.tabFind(tabId, query, forward);
   }
 
-  nativeTabClearFind(tabId: string): void {
+  override nativeTabClearFind(tabId: string): void {
     this.android.tabClearFind(tabId);
   }
 
-  devSetSystemDaemon(): Promise<HostInfo> {
-    return this.getHostInfo();
+  override nativeTabPrint(tabId: string): void {
+    this.android.tabPrint?.(tabId);
   }
 
-  devFastForwardPending(): Promise<Snapshot> {
-    return this.getSnapshot();
+  override nativeTabSavePage(tabId: string): void {
+    this.android.tabSavePage?.(tabId);
   }
 
-  devResetState(): Promise<Snapshot> {
-    return this.getSnapshot();
+  override windowClose(): Promise<void> {
+    this.android.closeApp?.();
+    return Promise.resolve();
   }
 
-  subscribe(handlers: HostEventHandlers): () => void {
+  override subscribe(handlers: HostEventHandlers): () => void {
     window.__tstOnHostEvent = (eventName: string, payload: unknown) => {
       const p = payload as Record<string, unknown>;
       if (eventName === 'tab-event') {

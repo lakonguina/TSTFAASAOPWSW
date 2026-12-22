@@ -1,5 +1,6 @@
 package com.tstfaasaopwsw
 
+import android.Manifest
 import android.annotation.SuppressLint
 import android.app.AlertDialog
 import android.app.DownloadManager
@@ -9,42 +10,68 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.net.Uri
+import android.net.http.SslError
+import android.os.Build
 import android.os.Environment
 import android.os.Handler
 import android.os.Looper
 import android.os.Message
+import android.print.PrintAttributes
+import android.print.PrintManager
+import android.text.InputType
+import android.view.View
 import android.view.ViewGroup
 import android.webkit.CookieManager
+import android.webkit.GeolocationPermissions
+import android.webkit.HttpAuthHandler
+import android.webkit.JsPromptResult
+import android.webkit.JsResult
+import android.webkit.PermissionRequest
+import android.webkit.SslErrorHandler
 import android.webkit.URLUtil
+import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
+import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.widget.EditText
+import android.widget.LinearLayout
+import android.widget.Toast
 import androidx.swiperefreshlayout.widget.SwipeRefreshLayout
 import androidx.webkit.ScriptHandler
+import java.io.File
 import org.json.JSONObject
 
 /**
- * One native Chromium [WebView] tab wrapped in a Chrome-style [SwipeRefreshLayout]
- * pull-to-refresh container, reporting state deltas to the shared `@tst/ui` WebUI.
+ * One native Chromium [WebView] tab wrapped in a Chrome-style [SwipeRefreshLayout],
+ * supporting HTML5 video fullscreen, `<input type="file">` uploads, Widevine DRM,
+ * Camera/Mic/Geolocation permission prompts, `view-source:`, Print/PDF, MHTML save,
+ * SSL warning interstitials, and network error reporting.
  */
 @SuppressLint("SetJavaScriptEnabled")
 internal class BrowserTab(
-    private val context: Context,
+    private val activity: BrowserActivity,
     val tabId: String,
     private val store: Store,
+    val incognito: Boolean = false,
     private val onTabEvent: (JSONObject) -> Unit,
     private val onNewTabRequested: (String) -> Unit,
     private val onDownloadStarted: (String, String) -> Unit,
+    private val onBottomColorChanged: (String, Int) -> Unit,
 ) {
-    val swipeContainer: SwipeRefreshLayout = SwipeRefreshLayout(context)
-    val webView: WebView = WebView(context)
+    val swipeContainer: SwipeRefreshLayout = SwipeRefreshLayout(activity)
+    val webView: WebView = WebView(activity)
+    var bottomBarColor: Int? = null
+        private set
 
+    private val mainHandler = Handler(Looper.getMainLooper())
     private val defaultUserAgent: String
     private var currentScript: String = ""
     private var scriptHandler: ScriptHandler? = null
     private var lastFindQuery: String = ""
+    private var lastScrollSampleMs: Long = 0L
 
     init {
         swipeContainer.addView(
@@ -60,12 +87,26 @@ internal class BrowserTab(
         swipeContainer.setOnRefreshListener {
             webView.reload()
         }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            webView.setOnScrollChangeListener { _, _, _, _, _ ->
+                val now = android.os.SystemClock.uptimeMillis()
+                if (now - lastScrollSampleMs >= 450L) {
+                    lastScrollSampleMs = now
+                    sampleBottomBarColor()
+                }
+            }
+        }
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            webView.importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_YES
+        }
 
         val settings = webView.settings
         defaultUserAgent = settings.userAgentString ?: ""
         settings.javaScriptEnabled = true
         settings.domStorageEnabled = true
         settings.databaseEnabled = true
+        settings.setGeolocationEnabled(true)
         settings.javaScriptCanOpenWindowsAutomatically = true
         settings.setSupportMultipleWindows(true)
         settings.mediaPlaybackRequiresUserGesture = false
@@ -74,6 +115,11 @@ internal class BrowserTab(
         settings.builtInZoomControls = true
         settings.displayZoomControls = false
         settings.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+        if (incognito) {
+            settings.cacheMode = WebSettings.LOAD_NO_CACHE
+            @Suppress("DEPRECATION")
+            settings.saveFormData = false
+        }
 
         runCatching {
             val cm = CookieManager.getInstance()
@@ -90,7 +136,13 @@ internal class BrowserTab(
             ): Boolean {
                 if (!request.isForMainFrame) return false
                 val uri = request.url?.toString() ?: return false
-                if (!isHttpUrl(uri)) return true
+                if (uri.startsWith("mailto:", ignoreCase = true) || uri.startsWith("tel:", ignoreCase = true)) {
+                    runCatching {
+                        activity.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(uri)))
+                    }
+                    return true
+                }
+                if (!isNavigableUrl(uri)) return true
                 if (isBlocked(uri)) {
                     emitBlocked(uri)
                     return true
@@ -99,14 +151,14 @@ internal class BrowserTab(
             }
 
             override fun onPageStarted(view: WebView, pageUrl: String?, favicon: Bitmap?) {
-                if (pageUrl != null && isHttpUrl(pageUrl)) {
+                if (pageUrl != null && isNavigableUrl(pageUrl)) {
                     if (isBlocked(pageUrl)) {
                         view.stopLoading()
                         swipeContainer.isRefreshing = false
                         emitBlocked(pageUrl)
                         return
                     }
-                    if (scriptHandler == null && currentScript.isNotEmpty()) {
+                    if (scriptHandler == null && currentScript.isNotEmpty() && isHttpUrl(pageUrl)) {
                         view.evaluateJavascript(currentScript, null)
                     }
                     emitEvent(
@@ -116,6 +168,8 @@ internal class BrowserTab(
                             .put("loading", true)
                             .put("progress", 20)
                             .put("blockedUrl", JSONObject.NULL)
+                            .put("networkError", JSONObject.NULL)
+                            .put("sslErrorHost", JSONObject.NULL)
                             .put("canGoBack", view.canGoBack())
                             .put("canGoForward", view.canGoForward()),
                     )
@@ -127,16 +181,19 @@ internal class BrowserTab(
                 visitedUrl: String?,
                 isReload: Boolean,
             ) {
-                if (visitedUrl == null || !isHttpUrl(visitedUrl)) return
+                if (visitedUrl == null || !isNavigableUrl(visitedUrl)) return
                 if (isBlocked(visitedUrl)) {
                     view.stopLoading()
                     swipeContainer.isRefreshing = false
                     emitBlocked(visitedUrl)
                     return
                 }
-                if (!isReload) {
-                    store.addHistory(visitedUrl)
+                if (incognito) {
+                    recordIncognitoOrigin(visitedUrl)
+                } else if (!isReload && isHttpUrl(visitedUrl)) {
+                    recordHistoryWithTitle(visitedUrl, view.title.orEmpty())
                 }
+                mainHandler.postDelayed({ sampleBottomBarColor() }, 250L)
                 emitEvent(
                     JSONObject()
                         .put("tabId", tabId)
@@ -147,8 +204,15 @@ internal class BrowserTab(
                 )
             }
 
+            override fun onPageCommitVisible(view: WebView, url: String?) {
+                sampleBottomBarColor()
+            }
+
             override fun onPageFinished(view: WebView, pageUrl: String?) {
                 swipeContainer.isRefreshing = false
+                sampleBottomBarColor()
+                mainHandler.postDelayed({ sampleBottomBarColor() }, 350L)
+                mainHandler.postDelayed({ sampleBottomBarColor() }, 1100L)
                 emitEvent(
                     JSONObject()
                         .put("tabId", tabId)
@@ -157,6 +221,85 @@ internal class BrowserTab(
                         .put("canGoBack", view.canGoBack())
                         .put("canGoForward", view.canGoForward()),
                 )
+            }
+
+            override fun onReceivedError(
+                view: WebView,
+                request: WebResourceRequest,
+                error: WebResourceError,
+            ) {
+                if (!request.isForMainFrame) return
+                val failedUrl = request.url?.toString().orEmpty()
+                if (!isNavigableUrl(failedUrl)) return
+                // Ignore harmless cancellation errors when user navigates quickly.
+                if (error.errorCode == ERROR_IO && view.url != failedUrl) return
+                swipeContainer.isRefreshing = false
+                emitEvent(
+                    JSONObject()
+                        .put("tabId", tabId)
+                        .put("url", failedUrl)
+                        .put("loading", false)
+                        .put("progress", 100)
+                        .put("networkError", error.description?.toString() ?: "ERR_CONNECTION_FAILED"),
+                )
+            }
+
+            override fun onReceivedSslError(
+                view: WebView,
+                handler: SslErrorHandler,
+                error: SslError,
+            ) {
+                val targetUrl = error.url ?: view.url.orEmpty()
+                val host = runCatching { Uri.parse(targetUrl).host.orEmpty() }.getOrDefault("")
+                if (host.isNotEmpty() && host in activity.allowedInsecureHosts) {
+                    handler.proceed()
+                    return
+                }
+                handler.cancel()
+                swipeContainer.isRefreshing = false
+                if (host.isNotEmpty()) {
+                    emitEvent(
+                        JSONObject()
+                            .put("tabId", tabId)
+                            .put("url", targetUrl)
+                            .put("loading", false)
+                            .put("progress", 100)
+                            .put("sslErrorHost", host),
+                    )
+                }
+            }
+
+            override fun onReceivedHttpAuthRequest(
+                view: WebView,
+                handler: HttpAuthHandler,
+                host: String?,
+                realm: String?,
+            ) {
+                val pad = (16 * activity.resources.displayMetrics.density).toInt()
+                val layout = LinearLayout(activity).apply {
+                    orientation = LinearLayout.VERTICAL
+                    setPadding(pad, pad / 2, pad, 0)
+                }
+                val userField = EditText(activity).apply { hint = "Username" }
+                val passField = EditText(activity).apply {
+                    hint = "Password"
+                    inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+                }
+                layout.addView(userField)
+                layout.addView(passField)
+
+                AlertDialog.Builder(activity)
+                    .setTitle("Sign in to ${host ?: "site"}")
+                    .setView(layout)
+                    .setPositiveButton("Sign in") { _, _ ->
+                        handler.proceed(
+                            userField.text?.toString().orEmpty(),
+                            passField.text?.toString().orEmpty(),
+                        )
+                    }
+                    .setNegativeButton("Cancel") { _, _ -> handler.cancel() }
+                    .setOnCancelListener { handler.cancel() }
+                    .show()
             }
         }
 
@@ -173,12 +316,205 @@ internal class BrowserTab(
             override fun onReceivedTitle(view: WebView, pageTitle: String?) {
                 val clean = pageTitle?.trim().orEmpty()
                 if (clean.isNotEmpty() && clean != "about:blank") {
+                    val currentUrl = view.url.orEmpty()
+                    if (!incognito && isHttpUrl(currentUrl)) {
+                        recordHistoryWithTitle(currentUrl, clean)
+                    }
                     emitEvent(
                         JSONObject()
                             .put("tabId", tabId)
                             .put("title", clean),
                     )
                 }
+            }
+
+            override fun onShowCustomView(view: View?, callback: CustomViewCallback?) {
+                if (view != null && callback != null) {
+                    activity.enterHtmlFullscreen(view, callback)
+                }
+            }
+
+            override fun onHideCustomView() {
+                activity.exitHtmlFullscreen()
+            }
+
+            override fun onShowFileChooser(
+                webView: WebView?,
+                filePathCallback: ValueCallback<Array<Uri>>?,
+                fileChooserParams: FileChooserParams?,
+            ): Boolean {
+                if (filePathCallback == null) return false
+                return activity.launchFileChooser(filePathCallback, fileChooserParams)
+            }
+
+            override fun onPermissionRequest(request: PermissionRequest?) {
+                if (request == null) return
+                val resources = request.resources ?: run {
+                    request.deny()
+                    return
+                }
+                val grantable = mutableListOf<String>()
+                val androidPerms = mutableListOf<String>()
+                val labels = mutableListOf<String>()
+
+                for (res in resources) {
+                    when (res) {
+                        PermissionRequest.RESOURCE_PROTECTED_MEDIA_ID -> {
+                            grantable += res
+                        }
+                        PermissionRequest.RESOURCE_VIDEO_CAPTURE -> {
+                            grantable += res
+                            androidPerms += Manifest.permission.CAMERA
+                            labels += "camera"
+                        }
+                        PermissionRequest.RESOURCE_AUDIO_CAPTURE -> {
+                            grantable += res
+                            androidPerms += Manifest.permission.RECORD_AUDIO
+                            labels += "microphone"
+                        }
+                        PermissionRequest.RESOURCE_MIDI_SYSEX -> {
+                            grantable += res
+                            labels += "MIDI devices"
+                        }
+                    }
+                }
+
+                if (grantable.isEmpty()) {
+                    request.deny()
+                    return
+                }
+                // Hardware Widevine DRM alone requires no user prompt.
+                if (labels.isEmpty()) {
+                    request.grant(grantable.toTypedArray())
+                    return
+                }
+
+                val origin = request.origin?.toString().orEmpty()
+                val cacheKey = "$origin|${grantable.sorted().joinToString(",")}"
+                val proceedWithRuntimePerms = {
+                    if (androidPerms.isEmpty()) {
+                        activity.grantedOriginPermissions.add(cacheKey)
+                        request.grant(grantable.toTypedArray())
+                    } else {
+                        activity.ensureAndroidPermissions(androidPerms.distinct().toTypedArray()) { ok ->
+                            if (ok) {
+                                activity.grantedOriginPermissions.add(cacheKey)
+                                request.grant(grantable.toTypedArray())
+                            } else {
+                                request.deny()
+                            }
+                        }
+                    }
+                }
+
+                if (cacheKey in activity.grantedOriginPermissions) {
+                    proceedWithRuntimePerms()
+                    return
+                }
+
+                AlertDialog.Builder(activity)
+                    .setTitle("Site permission")
+                    .setMessage("$origin wants to use your ${labels.joinToString(" and ")}.")
+                    .setPositiveButton("Allow") { _, _ -> proceedWithRuntimePerms() }
+                    .setNegativeButton("Block") { _, _ -> request.deny() }
+                    .setOnCancelListener { request.deny() }
+                    .show()
+            }
+
+            override fun onGeolocationPermissionsShowPrompt(
+                origin: String?,
+                callback: GeolocationPermissions.Callback?,
+            ) {
+                if (origin == null || callback == null) return
+                val cacheKey = "$origin|geolocation"
+                val requestOsLocation = {
+                    activity.ensureAndroidPermissions(
+                        arrayOf(
+                            Manifest.permission.ACCESS_FINE_LOCATION,
+                            Manifest.permission.ACCESS_COARSE_LOCATION,
+                        ),
+                    ) { ok ->
+                        if (ok) {
+                            activity.grantedOriginPermissions.add(cacheKey)
+                            callback.invoke(origin, true, false)
+                        } else {
+                            callback.invoke(origin, false, false)
+                        }
+                    }
+                }
+
+                if (cacheKey in activity.grantedOriginPermissions) {
+                    requestOsLocation()
+                    return
+                }
+
+                AlertDialog.Builder(activity)
+                    .setTitle("Location request")
+                    .setMessage("$origin wants to know your location.")
+                    .setPositiveButton("Allow") { _, _ -> requestOsLocation() }
+                    .setNegativeButton("Block") { _, _ -> callback.invoke(origin, false, false) }
+                    .setOnCancelListener { callback.invoke(origin, false, false) }
+                    .show()
+            }
+
+            override fun onJsAlert(
+                view: WebView?,
+                url: String?,
+                message: String?,
+                result: JsResult?,
+            ): Boolean {
+                if (result == null) return false
+                AlertDialog.Builder(activity)
+                    .setMessage(message.orEmpty())
+                    .setPositiveButton("OK") { _, _ -> result.confirm() }
+                    .setOnCancelListener { result.cancel() }
+                    .show()
+                return true
+            }
+
+            override fun onJsConfirm(
+                view: WebView?,
+                url: String?,
+                message: String?,
+                result: JsResult?,
+            ): Boolean {
+                if (result == null) return false
+                AlertDialog.Builder(activity)
+                    .setMessage(message.orEmpty())
+                    .setPositiveButton("OK") { _, _ -> result.confirm() }
+                    .setNegativeButton("Cancel") { _, _ -> result.cancel() }
+                    .setOnCancelListener { result.cancel() }
+                    .show()
+                return true
+            }
+
+            override fun onJsPrompt(
+                view: WebView?,
+                url: String?,
+                message: String?,
+                defaultValue: String?,
+                result: JsPromptResult?,
+            ): Boolean {
+                if (result == null) return false
+                val pad = (16 * activity.resources.displayMetrics.density).toInt()
+                val input = EditText(activity).apply {
+                    setText(defaultValue.orEmpty())
+                }
+                val box = LinearLayout(activity).apply {
+                    orientation = LinearLayout.VERTICAL
+                    setPadding(pad, pad / 2, pad, 0)
+                    addView(input)
+                }
+                AlertDialog.Builder(activity)
+                    .setMessage(message.orEmpty())
+                    .setView(box)
+                    .setPositiveButton("OK") { _, _ ->
+                        result.confirm(input.text?.toString().orEmpty())
+                    }
+                    .setNegativeButton("Cancel") { _, _ -> result.cancel() }
+                    .setOnCancelListener { result.cancel() }
+                    .show()
+                return true
             }
 
             override fun onCreateWindow(
@@ -188,14 +524,14 @@ internal class BrowserTab(
                 resultMsg: Message?,
             ): Boolean {
                 val transport = resultMsg?.obj as? WebView.WebViewTransport ?: return false
-                val tempWebView = WebView(context)
+                val tempWebView = WebView(activity)
                 tempWebView.webViewClient = object : WebViewClient() {
                     override fun shouldOverrideUrlLoading(
                         tempView: WebView,
                         request: WebResourceRequest,
                     ): Boolean {
                         val target = request.url?.toString().orEmpty()
-                        if (isHttpUrl(target)) {
+                        if (isNavigableUrl(target)) {
                             onNewTabRequested(target)
                         }
                         tempView.destroy()
@@ -228,11 +564,19 @@ internal class BrowserTab(
         }
     }
 
-    private fun isHttpUrl(uri: String): Boolean =
-        uri.startsWith("http://") || uri.startsWith("https://")
+    private fun unwrapViewSource(uri: String): String =
+        if (uri.startsWith("view-source:", ignoreCase = true)) uri.substring(12) else uri
 
-    private fun isBlocked(uri: String): Boolean =
-        runCatching { store.core.isUrlBlocked(uri) }.getOrDefault(false)
+    private fun isHttpUrl(uri: String): Boolean =
+        uri.startsWith("http://", ignoreCase = true) ||
+            uri.startsWith("https://", ignoreCase = true)
+
+    private fun isNavigableUrl(uri: String): Boolean = isHttpUrl(unwrapViewSource(uri))
+
+    private fun isBlocked(uri: String): Boolean {
+        val inner = unwrapViewSource(uri)
+        return runCatching { store.core.isUrlBlocked(inner) }.getOrDefault(false)
+    }
 
     private fun emitEvent(payload: JSONObject) {
         onTabEvent(payload)
@@ -243,7 +587,7 @@ internal class BrowserTab(
             JSONObject()
                 .put("tabId", tabId)
                 .put("url", uri)
-                .put("blockedUrl", uri)
+                .put("blockedUrl", unwrapViewSource(uri))
                 .put("loading", false)
                 .put("progress", 100),
         )
@@ -251,7 +595,7 @@ internal class BrowserTab(
 
     private fun enqueueSystemDownload(url: String, name: String) {
         runCatching {
-            val dm = context.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
+            val dm = activity.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
             dm.enqueue(
                 DownloadManager.Request(Uri.parse(url))
                     .setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, name)
@@ -260,8 +604,30 @@ internal class BrowserTab(
                     ),
             )
         }
-        store.addDownload(url, name)
+        if (!incognito) {
+            store.addDownload(url, name)
+        }
         onDownloadStarted(url, name)
+    }
+
+    private fun recordIncognitoOrigin(rawUrl: String) {
+        runCatching {
+            val uri = Uri.parse(unwrapViewSource(rawUrl))
+            val scheme = uri.scheme ?: return
+            val authority = uri.authority ?: return
+            activity.visitedIncognitoOrigins.add("$scheme://$authority")
+        }
+    }
+
+    private fun recordHistoryWithTitle(url: String, title: String) {
+        runCatching {
+            val req = JSONObject()
+                .put("op", "add_history")
+                .put("url", url)
+                .put("title", title)
+                .toString()
+            store.core.dispatchRpc(req)
+        }
     }
 
     private fun handleLongPress(): Boolean {
@@ -312,7 +678,7 @@ internal class BrowserTab(
 
             labels += "Copy link address"
             actions += {
-                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                val cm = activity.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
                 cm?.setPrimaryClip(ClipData.newPlainText("url", link))
             }
 
@@ -322,7 +688,7 @@ internal class BrowserTab(
                     val send = Intent(Intent.ACTION_SEND)
                         .setType("text/plain")
                         .putExtra(Intent.EXTRA_TEXT, link)
-                    context.startActivity(
+                    activity.startActivity(
                         Intent.createChooser(send, null)
                             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
                     )
@@ -343,7 +709,7 @@ internal class BrowserTab(
 
         if (labels.isEmpty()) return
 
-        AlertDialog.Builder(context)
+        AlertDialog.Builder(activity)
             .setTitle(link ?: image)
             .setItems(labels.toTypedArray()) { _, which ->
                 actions.getOrNull(which)?.invoke()
@@ -358,7 +724,7 @@ internal class BrowserTab(
     }
 
     fun load(targetUrl: String) {
-        if (isHttpUrl(targetUrl) && isBlocked(targetUrl)) {
+        if (isNavigableUrl(targetUrl) && isBlocked(targetUrl)) {
             emitBlocked(targetUrl)
             return
         }
@@ -384,6 +750,29 @@ internal class BrowserTab(
         webView.reload()
     }
 
+    fun printPage() {
+        val pm = activity.getSystemService(Context.PRINT_SERVICE) as? PrintManager ?: return
+        val jobName = (webView.title?.takeIf { it.isNotBlank() } ?: "Webpage")
+        pm.print(
+            jobName,
+            webView.createPrintDocumentAdapter(jobName),
+            PrintAttributes.Builder().build(),
+        )
+    }
+
+    fun saveOfflineArchive() {
+        val rawTitle = (webView.title ?: "webpage")
+            .replace(Regex("[^a-zA-Z0-9._-]+"), "_")
+            .trim('_')
+            .ifEmpty { "webpage" }
+        val dir = activity.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: activity.filesDir
+        val dest = File(dir, "$rawTitle.mht").absolutePath
+        webView.saveWebArchive(dest, false) { savedPath ->
+            val msg = if (savedPath != null) "Page saved offline ($rawTitle.mht)" else "Could not save page"
+            Toast.makeText(activity, msg, Toast.LENGTH_SHORT).show()
+        }
+    }
+
     fun find(query: String, forward: Boolean) {
         if (query.isEmpty()) {
             clearFind()
@@ -402,9 +791,32 @@ internal class BrowserTab(
         webView.clearMatches()
     }
 
+    fun sampleBottomBarColor() {
+        if (webView.url.isNullOrBlank()) return
+        webView.evaluateJavascript(SAMPLE_BOTTOM_COLOR_JS) { rawResult ->
+            val hex = rawResult?.trim()?.removeSurrounding("\"")?.trim().orEmpty()
+            if (hex.startsWith("#") && hex.length == 7) {
+                runCatching { android.graphics.Color.parseColor(hex) }.onSuccess { parsed ->
+                    if (bottomBarColor != parsed) {
+                        bottomBarColor = parsed
+                        onBottomColorChanged(tabId, parsed)
+                    }
+                }
+            }
+        }
+    }
+
     fun close() {
+        mainHandler.removeCallbacksAndMessages(null)
         runCatching { scriptHandler?.remove() }
         scriptHandler = null
+        if (incognito) {
+            runCatching {
+                webView.clearCache(true)
+                webView.clearHistory()
+                webView.clearFormData()
+            }
+        }
         (swipeContainer.parent as? ViewGroup)?.removeView(swipeContainer)
         webView.stopLoading()
         webView.destroy()
@@ -413,5 +825,50 @@ internal class BrowserTab(
     private companion object {
         const val DESKTOP_UA =
             "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+
+        val SAMPLE_BOTTOM_COLOR_JS =
+            """
+            (() => {
+              try {
+                const parse = (s) => {
+                  if (!s) return null;
+                  const hex = s.trim().match(/^#([0-9a-f]{3}|[0-9a-f]{6})$/i);
+                  if (hex) {
+                    const h = hex[1].length === 3 ? hex[1].split('').map((c) => c + c).join('') : hex[1];
+                    return [parseInt(h.slice(0, 2), 16), parseInt(h.slice(2, 4), 16), parseInt(h.slice(4, 6), 16), 1];
+                  }
+                  const m = s.match(/rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)(?:\s*[,/]\s*([\d.]+))?/i);
+                  if (!m) return null;
+                  const a = m[4] !== undefined ? parseFloat(m[4]) : 1;
+                  return a <= 0.02 ? null : [parseInt(m[1], 10), parseInt(m[2], 10), parseInt(m[3], 10), Math.min(1, a)];
+                };
+                const cs = (window.getComputedStyle(document.documentElement).colorScheme || '').toLowerCase();
+                let base = cs.includes('dark') ? [18, 18, 18] : [255, 255, 255];
+                const themeMeta = document.querySelector('meta[name="theme-color"]');
+                const metaRgba = themeMeta ? parse(themeMeta.getAttribute('content')) : null;
+                if (metaRgba && metaRgba[3] >= 0.9) {
+                  base = [metaRgba[0], metaRgba[1], metaRgba[2]];
+                }
+                const chain = [];
+                const hit = document.elementFromPoint(Math.floor(window.innerWidth / 2), Math.max(0, window.innerHeight - 3));
+                for (let el = hit; el; el = el.parentElement) chain.push(el);
+                if (document.body && !chain.includes(document.body)) chain.push(document.body);
+                if (document.documentElement && !chain.includes(document.documentElement)) chain.push(document.documentElement);
+                for (let i = chain.length - 1; i >= 0; i--) {
+                  const c = parse(window.getComputedStyle(chain[i]).backgroundColor);
+                  if (!c) continue;
+                  const a = c[3];
+                  base = [
+                    Math.round(c[0] * a + base[0] * (1 - a)),
+                    Math.round(c[1] * a + base[1] * (1 - a)),
+                    Math.round(c[2] * a + base[2] * (1 - a)),
+                  ];
+                }
+                return '#' + base.map((v) => Math.max(0, Math.min(255, v)).toString(16).padStart(2, '0')).join('');
+              } catch (_) {
+                return '';
+              }
+            })()
+            """.trimIndent()
     }
 }

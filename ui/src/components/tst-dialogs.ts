@@ -33,8 +33,15 @@ export function renderModalDialog(store: StoreController): TemplateResult {
 
     return html`
       <div class="cr-dialog-scrim" @click=${onBackdropClick}>
-        <div class="cr-dialog" role="alertdialog" aria-modal="true">
-          <h2 class="cr-dialog-title">${dialog.title}</h2>
+        <div
+          class="cr-dialog"
+          role="alertdialog"
+          aria-modal="true"
+          aria-labelledby="cr-confirm-lock-title"
+        >
+          <h1 id="cr-confirm-lock-title" class="cr-dialog-title">
+            ${dialog.title}
+          </h1>
           <div class="cr-row-subtitle" style="font-size:13px">
             ${dialog.detail}
           </div>
@@ -70,6 +77,7 @@ export function renderModalDialog(store: StoreController): TemplateResult {
             <button
               type="button"
               class="cr-btn cr-btn-outline"
+              autofocus
               @click=${() => store.closeDialog()}
             >
               Cancel
@@ -219,6 +227,7 @@ export function renderModalDialog(store: StoreController): TemplateResult {
             <button
               type="button"
               class="cr-btn cr-btn-outline"
+              autofocus
               @click=${() => store.closeDialog()}
             >
               Cancel
@@ -354,6 +363,7 @@ export function renderModalDialog(store: StoreController): TemplateResult {
             <button
               type="button"
               class="cr-btn cr-btn-outline"
+              autofocus
               @click=${() => store.closeDialog()}
             >
               Cancel
@@ -446,7 +456,7 @@ export function renderModalDialog(store: StoreController): TemplateResult {
               e.currentTarget as HTMLFormElement
             ).elements.namedItem('pattern') as HTMLInputElement;
             if (input.value.trim()) {
-              store.requestLockPathRule(input.value);
+              store.requestLockPathRule(input.value, dialog.listId);
             }
           }}
         >
@@ -467,6 +477,7 @@ export function renderModalDialog(store: StoreController): TemplateResult {
             <button
               type="button"
               class="cr-btn cr-btn-outline"
+              autofocus
               @click=${() => store.closeDialog()}
             >
               Cancel
@@ -474,6 +485,128 @@ export function renderModalDialog(store: StoreController): TemplateResult {
             <button type="submit" class="cr-btn cr-btn-primary">
               Continue
             </button>
+          </div>
+        </form>
+      </div>
+    `;
+  }
+
+  if (dialog.kind === 'edit-bookmark') {
+    const existingFolders = Array.from(
+      new Set(
+        snap.bookmarks
+          .map((b) => (b.folder ?? '').trim())
+          .filter((f) => f.length > 0),
+      ),
+    ).sort((a, b) => a.localeCompare(b));
+
+    return html`
+      <div class="cr-dialog-scrim" @click=${onBackdropClick}>
+        <form
+          class="cr-dialog"
+          @submit=${(e: Event) => {
+            e.preventDefault();
+            const form = e.currentTarget as HTMLFormElement;
+            const titleVal = (
+              form.elements.namedItem('bmTitle') as HTMLInputElement
+            ).value;
+            const folderVal = (
+              form.elements.namedItem('bmFolder') as HTMLInputElement
+            ).value;
+            void store.saveBookmarkDetails(dialog.url, titleVal, folderVal);
+          }}
+        >
+          <h2 class="cr-dialog-title">
+            ${dialog.isNew ? 'Bookmark added' : 'Edit bookmark'}
+          </h2>
+
+          <div>
+            <div class="cr-row-subtitle" style="margin-bottom:4px">Name</div>
+            <input
+              type="text"
+              name="bmTitle"
+              class="cr-input"
+              .value=${dialog.title}
+              autofocus
+            />
+          </div>
+
+          <div>
+            <div class="cr-row-subtitle" style="margin-bottom:4px">
+              Folder (leave blank for Bookmarks bar)
+            </div>
+            <input
+              type="text"
+              name="bmFolder"
+              list="cr-bm-folder-options"
+              class="cr-input"
+              placeholder="Bookmarks bar"
+              .value=${dialog.folder}
+            />
+            <datalist id="cr-bm-folder-options">
+              ${existingFolders.map((f) => html`<option value=${f}></option>`)}
+            </datalist>
+            ${existingFolders.length > 0
+              ? html`
+                  <div class="cr-chip-grid" style="margin-top:8px">
+                    <button
+                      type="button"
+                      class="cr-choice-chip"
+                      @click=${(e: Event) => {
+                        const input = (e.currentTarget as HTMLElement)
+                          .closest('form')
+                          ?.querySelector<HTMLInputElement>(
+                            'input[name="bmFolder"]',
+                          );
+                        if (input) input.value = '';
+                      }}
+                    >
+                      Bookmarks bar
+                    </button>
+                    ${existingFolders.map(
+                      (f) => html`
+                        <button
+                          type="button"
+                          class="cr-choice-chip"
+                          @click=${(e: Event) => {
+                            const input = (e.currentTarget as HTMLElement)
+                              .closest('form')
+                              ?.querySelector<HTMLInputElement>(
+                                'input[name="bmFolder"]',
+                              );
+                            if (input) input.value = f;
+                          }}
+                        >
+                          ${f}
+                        </button>
+                      `,
+                    )}
+                  </div>
+                `
+              : nothing}
+          </div>
+
+          <div
+            class="cr-dialog-actions"
+            style="justify-content:space-between;align-items:center"
+          >
+            <button
+              type="button"
+              class="cr-btn cr-btn-danger"
+              @click=${() => void store.removeBookmark(dialog.url)}
+            >
+              Remove
+            </button>
+            <div style="display:flex;gap:8px">
+              <button
+                type="button"
+                class="cr-btn cr-btn-outline"
+                @click=${() => store.closeDialog()}
+              >
+                Cancel
+              </button>
+              <button type="submit" class="cr-btn cr-btn-primary">Done</button>
+            </div>
           </div>
         </form>
       </div>

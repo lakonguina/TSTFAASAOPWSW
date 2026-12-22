@@ -1,48 +1,85 @@
 /**
- * Electron (Chromium) main process for TSTFAASAOPWSW.
+ * @fileoverview Electron (Chromium) main process for TSTFAASAOPWSW.
  *
- * Thin native desktop host (~400 lines, zero UI logic):
- * - Loads the shared `@tst/ui` Google Chrome Material 3 WebUI (`Lit` + TypeScript).
- * - Secures inline `<webview>` guest tabs (`will-attach-webview`, `sandbox: true`,
- *   `contextIsolation: true`, synchronous `document_start` cosmetic script preload,
- *   top-level + redirect URL blocking, native Chrome right-click context menu,
- *   `target="_blank"` new-tab handoff, and `~/Downloads` capture).
- * - Maintains a persistent newline-delimited JSON Unix socket connection to `tst_daemon`
- *   (`/run/tstfaasaopwsw/daemon.sock` in production `.deb`, or an isolated auto-spawned
- *   `tst_daemon` sidecar in local DEV / standalone `.AppImage` mode).
+ * Thin, modular desktop host:
+ * - Enforces `requestSingleInstanceLock` so external links (default Linux browser)
+ *   open as tabs in the existing window instead of colliding on `SingletonLock`.
+ * - Hardens inline `<webview>` tabs (`sandbox: true`, `contextIsolation: true`,
+ *   synchronous `document_start` cosmetic preload, `view-source:`-aware URL
+ *   blocking, SSL bypass memory, screen sharing `getDisplayMedia`, multilingual
+ *   FR/EN spellcheck, DevTools `Inspect`, `Print`, `Save page`, and site data clear).
+ * - Routes all domain operations through a single canonical `tst:rpc` IPC channel
+ *   backed by `DaemonConnectionManager` (`tst_daemon`).
  */
 
-import { spawn } from 'node:child_process';
 import fs from 'node:fs';
-import http from 'node:http';
-import https from 'node:https';
-import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
   app,
   BrowserWindow,
   clipboard,
+  desktopCapturer,
+  dialog,
   ipcMain,
   Menu,
   net as electronNet,
   protocol,
+  screen,
   session,
   shell,
+  WebContentsView,
 } from 'electron';
+
+import {
+  DaemonConnectionManager,
+  fetchUrlText,
+  probeSocketOnce,
+  systemCandidateSockets,
+} from './daemon_client.mjs';
+import { ExtensionManager } from './extensions.mjs';
+import { buildMergedInstalledApps } from './linux_apps.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const isDev = !app.isPackaged && process.env.TST_FORCE_PROD !== '1';
 const APP_VERSION = app.getVersion();
-const SYSTEM_SOCKET = '/run/tstfaasaopwsw/daemon.sock';
 const WEBVIEW_PARTITION = isDev
   ? 'persist:tst-chromium-dev'
   : 'persist:tst-chromium';
+/** Ephemeral RAM-only partition for Incognito tabs (blocking remains enforced). */
+const INCOGNITO_PARTITION = 'tst-incognito';
+const CHROME_FULL_VERSION = process.versions.chrome || '134.0.0.0';
+const CHROME_MAJOR = CHROME_FULL_VERSION.split('.')[0] || '134';
+const CLEAN_CHROME_UA = `Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${CHROME_FULL_VERSION} Safari/537.36`;
+const CLEAN_SEC_CH_UA = `"Chromium";v="${CHROME_MAJOR}", "Google Chrome";v="${CHROME_MAJOR}", "Not-A.Brand";v="99"`;
+const CLEAN_SEC_CH_UA_FULL = `"Chromium";v="${CHROME_FULL_VERSION}", "Google Chrome";v="${CHROME_FULL_VERSION}", "Not-A.Brand";v="99.0.0.0"`;
 
-// Isolate Chromium profile in DEV mode so `pnpm dev` and the installed `.deb` run side-by-side.
+app.userAgentFallback = CLEAN_CHROME_UA;
+
+const SEARCH_ENGINE_URLS = {
+  google: { label: 'Google', prefix: 'https://www.google.com/search?q=' },
+  duckduckgo: { label: 'DuckDuckGo', prefix: 'https://duckduckgo.com/?q=' },
+  brave: { label: 'Brave Search', prefix: 'https://search.brave.com/search?q=' },
+  ecosia: { label: 'Ecosia', prefix: 'https://www.ecosia.org/search?q=' },
+  startpage: {
+    label: 'Startpage',
+    prefix: 'https://www.startpage.com/sp/search?query=',
+  },
+};
+
+// Prevent multi-second compositor/timer freeze when resuming after background music playback.
+app.commandLine.appendSwitch('disable-backgrounding-occluded-windows');
+app.commandLine.appendSwitch('disable-renderer-backgrounding');
+// Use native Wayland on GNOME/KDE Wayland sessions (like Google Chrome) so maximizing
+// respects the Linux top bar instead of triggering XWayland frameless fullscreen.
+if (process.platform === 'linux') {
+  app.commandLine.appendSwitch('ozone-platform-hint', 'auto');
+}
+
+// Isolate Chromium profile in DEV mode so `pnpm dev` and installed `.deb` coexist.
 if (isDev) {
   const devUserData = path.join(
     os.homedir(),
@@ -53,6 +90,30 @@ if (isDev) {
   );
   fs.mkdirSync(devUserData, { recursive: true });
   app.setPath('userData', devUserData);
+}
+
+/** Extracts an external URL or local file path from CLI arguments (`xdg-open`). */
+function extractLaunchUrlFromArgv(argv) {
+  const candidates = argv.slice(app.isPackaged ? 1 : 2);
+  for (const raw of candidates) {
+    if (!raw || raw.startsWith('-')) continue;
+    if (/^(https?:\/\/|view-source:https?:\/\/|file:\/\/)/i.test(raw)) {
+      return raw;
+    }
+    if (
+      (raw.endsWith('.html') || raw.endsWith('.htm') || raw.endsWith('.pdf')) &&
+      fs.existsSync(raw)
+    ) {
+      return pathToFileURL(path.resolve(raw)).toString();
+    }
+  }
+  return null;
+}
+
+// Enforce single browser instance for Linux default-browser link handoff.
+const gotSingleInstanceLock = app.requestSingleInstanceLock();
+if (!gotSingleInstanceLock) {
+  app.quit();
 }
 
 protocol.registerSchemesAsPrivileged([
@@ -67,116 +128,78 @@ protocol.registerSchemesAsPrivileged([
   },
 ]);
 
-// -----------------------------------------------------------------------------
-// Persistent Unix-socket client & local `tst_daemon` sidecar manager
-// -----------------------------------------------------------------------------
+const daemon = new DaemonConnectionManager({ isDev });
+const browserWindows = new Set();
+/** Hosts temporarily allowed past self-signed SSL warnings during this session. */
+const allowedInsecureHosts = new Set();
+/** Active DownloadItems keyed by synthetic download ID for live pause/resume/cancel. */
+const activeDownloads = new Map();
+/** Pending non-blocking Chrome omnibox permission prompts (`reqId -> entry`). */
+const pendingPermissionRequests = new Map();
+/** Staged Web Store `beginInstallWithManifest3` IDs awaiting `completeInstall`. */
+const stagedWebStoreInstalls = new Set();
+/** Docked split-pane DevTools `WebContentsView` instances keyed by guest WebContents ID. */
+const dockedDevToolsByGuestId = new Map();
+let askWhereToSave = false;
+let activeSearchEngine = 'google';
+let extensionManager = null;
 
-let devUseSystemDaemon =
-  isDev &&
-  (process.env.TST_USE_SYSTEM_DAEMON === '1' ||
-    Boolean(process.env.TST_SOCKET_PATH));
+function sitePermissionsPath() {
+  return path.join(app.getPath('userData'), 'site-permissions.json');
+}
 
-let localDaemonProc = null;
-let localSocketPath = null;
-let cachedCosmeticScript = '';
-
-class PersistentUnixClient {
-  constructor() {
-    this.socketPath = null;
-    this.socket = null;
-    this.buffer = '';
-    this.queue = [];
-    this.connecting = null;
-  }
-
-  reset() {
-    if (this.socket) {
-      try {
-        this.socket.destroy();
-      } catch {}
-    }
-    this.socket = null;
-    this.socketPath = null;
-    this.buffer = '';
-    this.connecting = null;
-    while (this.queue.length > 0) {
-      const item = this.queue.shift();
-      clearTimeout(item.timer);
-      item.reject(new Error('daemon connection reset'));
-    }
-  }
-
-  async ensureConnected(targetPath) {
-    if (this.socket && !this.socket.destroyed && this.socketPath === targetPath) {
-      return;
-    }
-    if (this.connecting && this.socketPath === targetPath) {
-      await this.connecting;
-      return;
-    }
-    this.reset();
-    this.socketPath = targetPath;
-    this.connecting = new Promise((resolve, reject) => {
-      if (!targetPath || !fs.existsSync(targetPath)) {
-        this.connecting = null;
-        reject(new Error(`socket not found: ${targetPath}`));
-        return;
-      }
-      const sock = net.createConnection(targetPath);
-      const onConnectError = (err) => {
-        this.connecting = null;
-        reject(err);
-      };
-      sock.once('error', onConnectError);
-      sock.once('connect', () => {
-        sock.removeListener('error', onConnectError);
-        this.socket = sock;
-        this.connecting = null;
-        sock.on('data', (chunk) => this.onData(chunk));
-        sock.on('error', () => this.reset());
-        sock.on('close', () => this.reset());
-        resolve();
-      });
-    });
-    await this.connecting;
-  }
-
-  onData(chunk) {
-    this.buffer += chunk.toString('utf8');
-    let nl = this.buffer.indexOf('\n');
-    while (nl !== -1) {
-      const line = this.buffer.slice(0, nl);
-      this.buffer = this.buffer.slice(nl + 1);
-      const pending = this.queue.shift();
-      if (pending) {
-        clearTimeout(pending.timer);
-        try {
-          pending.resolve(JSON.parse(line));
-        } catch (err) {
-          pending.reject(err);
-        }
-      }
-      nl = this.buffer.indexOf('\n');
-    }
-  }
-
-  async request(targetPath, reqObj, timeoutMs = 3000) {
-    await this.ensureConnected(targetPath);
-    return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => {
-        const idx = this.queue.findIndex((q) => q.timer === timer);
-        if (idx !== -1) {
-          this.queue.splice(idx, 1);
-        }
-        reject(new Error('daemon socket timeout'));
-      }, timeoutMs);
-      this.queue.push({ resolve, reject, timer });
-      this.socket.write(`${JSON.stringify(reqObj)}\n`);
-    });
+function loadPersistedSitePermissions() {
+  try {
+    const file = sitePermissionsPath();
+    if (!fs.existsSync(file)) return new Map();
+    const raw = JSON.parse(fs.readFileSync(file, 'utf8'));
+    return new Map(Object.entries(raw || {}));
+  } catch {
+    return new Map();
   }
 }
 
-const daemonClient = new PersistentUnixClient();
+let persistedSitePermissions = null;
+const incognitoSitePermissions = new Map();
+
+function getPermissionsStore(isIncognito) {
+  if (isIncognito) return incognitoSitePermissions;
+  if (!persistedSitePermissions) {
+    persistedSitePermissions = loadPersistedSitePermissions();
+  }
+  return persistedSitePermissions;
+}
+
+function persistSitePermissionsToDisk() {
+  if (!persistedSitePermissions) return;
+  try {
+    const obj = Object.fromEntries(persistedSitePermissions.entries());
+    fs.mkdirSync(app.getPath('userData'), { recursive: true });
+    fs.writeFileSync(sitePermissionsPath(), JSON.stringify(obj, null, 2));
+  } catch {}
+}
+
+function toManagementExtensionInfo(ext) {
+  return {
+    id: ext.id,
+    name: ext.name,
+    shortName: ext.name,
+    description: ext.description || '',
+    version: ext.version || '1.0',
+    enabled: Boolean(ext.enabled),
+    mayDisable: true,
+    mayEnable: true,
+    isApp: false,
+    type: 'extension',
+    installType: ext.source === 'unpacked' ? 'development' : 'normal',
+    homepageUrl: '',
+    updateUrl: '',
+    offlineEnabled: true,
+    optionsUrl: '',
+    permissions: [],
+    hostPermissions: [],
+  };
+}
 
 function downloadsDir() {
   if (process.env.XDG_DOWNLOAD_DIR && process.env.XDG_DOWNLOAD_DIR.trim()) {
@@ -185,244 +208,34 @@ function downloadsDir() {
   return path.join(os.homedir(), 'Downloads');
 }
 
-function resolveDaemonBinary() {
-  const candidates = [
-    process.env.TST_DAEMON_BIN,
-    path.resolve(__dirname, '../../../target/debug/tst_daemon'),
-    path.resolve(__dirname, '../../../target/release/tst_daemon'),
-    path.join(process.resourcesPath || '', 'tst_daemon'),
-    '/usr/bin/tst_daemon',
-  ].filter(Boolean);
-  for (const candidate of candidates) {
-    if (fs.existsSync(candidate)) {
-      return candidate;
-    }
-  }
-  return null;
+/** Strips `view-source:` so block checks always inspect the real target URL. */
+function unwrapViewSource(rawUrl) {
+  const trimmed = String(rawUrl || '').trim();
+  return /^view-source:/i.test(trimmed) ? trimmed.slice(12) : trimmed;
 }
 
-async function probeSocketOnce(socketPath, reqObj = { op: 'ping' }, timeoutMs = 600) {
-  return new Promise((resolve) => {
-    if (!socketPath || !fs.existsSync(socketPath)) {
-      resolve(null);
-      return;
-    }
-    const client = net.createConnection(socketPath);
-    let buf = '';
-    const timer = setTimeout(() => {
-      client.destroy();
-      resolve(null);
-    }, timeoutMs);
-    client.on('connect', () => client.write(`${JSON.stringify(reqObj)}\n`));
-    client.on('data', (c) => {
-      buf += c.toString('utf8');
-      const nl = buf.indexOf('\n');
-      if (nl !== -1) {
-        clearTimeout(timer);
-        client.end();
-        try {
-          resolve(JSON.parse(buf.slice(0, nl)));
-        } catch {
-          resolve(null);
-        }
-      }
-    });
-    client.on('error', () => {
-      clearTimeout(timer);
-      resolve(null);
-    });
-  });
-}
-
-async function ensureLocalSidecar() {
-  if (localSocketPath && fs.existsSync(localSocketPath) && localDaemonProc) {
-    return localSocketPath;
-  }
-  const bin = resolveDaemonBinary();
-  if (!bin) {
-    throw new Error('tst_daemon binary not found');
-  }
-
-  const stateDir = path.join(os.homedir(), '.local', 'share', 'tstfaasaopwsw');
-  fs.mkdirSync(stateDir, { recursive: true });
-  const stateFile = path.join(
-    stateDir,
-    isDev ? 'dev-state.json' : 'state.json',
+function isAllowedTabScheme(rawUrl) {
+  const inner = unwrapViewSource(rawUrl);
+  return (
+    inner.startsWith('http://') ||
+    inner.startsWith('https://') ||
+    inner.startsWith('file://') ||
+    inner.startsWith('about:')
   );
-  const runtimeDir = process.env.XDG_RUNTIME_DIR || os.tmpdir();
-  const sock = path.join(
-    runtimeDir,
-    isDev
-      ? `tstfaasaopwsw-dev-${process.pid}.sock`
-      : `tstfaasaopwsw-local-${process.pid}.sock`,
-  );
-  try {
-    fs.unlinkSync(sock);
-  } catch {}
-
-  localDaemonProc = spawn(bin, [], {
-    env: {
-      ...process.env,
-      TST_STATE_PATH: stateFile,
-      TST_SOCKET_PATH: sock,
-      TST_DRY_RUN: '1',
-      TST_DEV_SANDBOX: isDev ? '1' : '0',
-      TST_PARENT_PID: String(process.pid),
-    },
-    stdio: ['ignore', 'ignore', 'pipe'],
-  });
-  localDaemonProc.stderr?.on('data', () => {});
-  localDaemonProc.on('exit', () => {
-    localDaemonProc = null;
-  });
-  localSocketPath = sock;
-
-  for (let i = 0; i < 40; i++) {
-    const pong = await probeSocketOnce(sock);
-    if (pong && pong.status === 'pong') {
-      return sock;
-    }
-    await new Promise((r) => setTimeout(r, 40));
-  }
-  throw new Error('local tst_daemon sidecar failed to start');
-}
-
-function systemCandidateSockets() {
-  if (process.env.TST_SOCKET_PATH) {
-    return [process.env.TST_SOCKET_PATH];
-  }
-  const out = [SYSTEM_SOCKET];
-  if (process.env.XDG_RUNTIME_DIR) {
-    out.push(path.join(process.env.XDG_RUNTIME_DIR, 'tstfaasaopwsw.sock'));
-  }
-  return out;
-}
-
-let cachedActiveTarget = null;
-
-async function resolveActiveSocket(forceProbe = false) {
-  if (cachedActiveTarget && !forceProbe && fs.existsSync(cachedActiveTarget.socket)) {
-    return cachedActiveTarget;
-  }
-  const wantSystem = !isDev || devUseSystemDaemon;
-  if (wantSystem) {
-    for (const sock of systemCandidateSockets()) {
-      const pong = await probeSocketOnce(sock);
-      if (pong && pong.status === 'pong') {
-        cachedActiveTarget = { socket: sock, mode: 'daemon' };
-        return cachedActiveTarget;
-      }
-    }
-  }
-  const localSock = await ensureLocalSidecar();
-  cachedActiveTarget = { socket: localSock, mode: 'local' };
-  return cachedActiveTarget;
-}
-
-async function dispatchDaemon(reqObj) {
-  let effectiveReq = reqObj;
-  if (isDev && devUseSystemDaemon) {
-    if (reqObj.op === 'request_delay') {
-      effectiveReq = { op: 'request_delay', minutes: 0 };
-    } else if (reqObj.op === 'request_list_delay') {
-      effectiveReq = {
-        op: 'request_list_delay',
-        list_id: reqObj.list_id,
-        minutes: reqObj.minutes === null ? null : 0,
-      };
-    }
-  }
-
-  let target = await resolveActiveSocket(false);
-  let resp;
-  try {
-    resp = await daemonClient.request(target.socket, effectiveReq);
-  } catch {
-    target = await resolveActiveSocket(true);
-    resp = await daemonClient.request(target.socket, effectiveReq);
-  }
-  if (resp.status === 'error') {
-    throw new Error(resp.message || 'daemon error');
-  }
-  return resp;
-}
-
-async function refreshCosmeticScriptCache() {
-  try {
-    const resp = await dispatchDaemon({ op: 'get_cosmetic_script' });
-    if (resp.status === 'cosmetic_script') {
-      cachedCosmeticScript = resp.script || '';
-    }
-  } catch {}
-}
-
-async function snapshotFrom(reqObj, updatesCosmetics = false) {
-  const resp = await dispatchDaemon(reqObj);
-  if (updatesCosmetics) {
-    await refreshCosmeticScriptCache();
-    broadcastUiEvent('browser:cosmetics-updated', undefined);
-  }
-  if (resp.status === 'snapshot' || resp.status === 'created_list') {
-    return resp.snapshot;
-  }
-  throw new Error(`unexpected daemon response: ${JSON.stringify(resp)}`);
 }
 
 async function checkUrlBlocked(urlStr) {
+  const inner = unwrapViewSource(urlStr);
+  if (!inner.startsWith('http://') && !inner.startsWith('https://')) {
+    return false;
+  }
   try {
-    const resp = await dispatchDaemon({ op: 'check_url', url: urlStr });
+    const resp = await daemon.dispatch({ op: 'check_url', url: inner });
     return Boolean(resp.blocked);
   } catch {
     return false;
   }
 }
-
-function fetchUrlText(targetUrl, timeoutMs = 15000) {
-  return new Promise((resolve, reject) => {
-    const client = targetUrl.startsWith('https://') ? https : http;
-    const req = client.get(
-      targetUrl,
-      {
-        timeout: timeoutMs,
-        headers: { 'User-Agent': 'Mozilla/5.0 Chrome/135.0.0.0' },
-      },
-      (res) => {
-        if (
-          res.statusCode &&
-          res.statusCode >= 300 &&
-          res.statusCode < 400 &&
-          res.headers.location
-        ) {
-          fetchUrlText(
-            new URL(res.headers.location, targetUrl).toString(),
-            timeoutMs,
-          )
-            .then(resolve)
-            .catch(reject);
-          return;
-        }
-        if (res.statusCode !== 200) {
-          reject(new Error(`HTTP ${res.statusCode}`));
-          return;
-        }
-        const chunks = [];
-        res.on('data', (c) => chunks.push(c));
-        res.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
-      },
-    );
-    req.on('timeout', () => {
-      req.destroy();
-      reject(new Error('Request timed out'));
-    });
-    req.on('error', reject);
-  });
-}
-
-// -----------------------------------------------------------------------------
-// Chromium session, inline `<webview>` hardening & native Chrome context menu
-// -----------------------------------------------------------------------------
-
-const browserWindows = new Set();
 
 function ownerWindowFor(contents) {
   if (contents) {
@@ -456,6 +269,8 @@ function broadcastUiEvent(name, payload) {
   }
 }
 
+const guestContentsById = new Map();
+
 async function createBrowserWindow({
   initialUrl = null,
   freshWindow = false,
@@ -476,6 +291,7 @@ async function createBrowserWindow({
       nodeIntegration: false,
       sandbox: true,
       webviewTag: true,
+      backgroundThrottling: false,
     },
   };
 
@@ -493,11 +309,36 @@ async function createBrowserWindow({
 
   const win = new BrowserWindow(opts);
   browserWindows.add(win);
+  win.on('enter-full-screen', () => {
+    sendToWindow(win, 'browser:fullscreen', { fullscreen: true });
+  });
+  win.on('leave-full-screen', () => {
+    sendToWindow(win, 'browser:fullscreen', { fullscreen: false });
+  });
+  if (process.platform === 'linux') {
+    win.on('maximize', () => {
+      try {
+        const wa = screen.getDisplayMatching(win.getBounds()).workArea;
+        const b = win.getBounds();
+        // Guard X11/XWayland frameless windows that span full monitor height (covering the Linux
+        // top panel); native Wayland already constrains b.height <= wa.height.
+        if (wa.height > 0 && b.height > wa.height) {
+          win.unmaximize();
+          win.setBounds(wa);
+          win.__tstWorkAreaMaximized = true;
+        }
+      } catch {}
+    });
+  }
   win.on('closed', () => {
     browserWindows.delete(win);
+    for (const [guestId, entry] of dockedDevToolsByGuestId.entries()) {
+      if (entry.hostWin === win) {
+        closeDockedDevTools(guestId, false);
+      }
+    }
   });
 
-  // Authoritatively lock down every attached `<webview>` in the main process.
   win.webContents.on(
     'will-attach-webview',
     (_event, webPreferences, params) => {
@@ -506,7 +347,11 @@ async function createBrowserWindow({
       webPreferences.nodeIntegration = false;
       webPreferences.contextIsolation = true;
       webPreferences.sandbox = true;
-      params.partition = WEBVIEW_PARTITION;
+      webPreferences.backgroundThrottling = false;
+      params.partition =
+        params.partition === INCOGNITO_PARTITION
+          ? INCOGNITO_PARTITION
+          : WEBVIEW_PARTITION;
     },
   );
 
@@ -517,57 +362,478 @@ async function createBrowserWindow({
   const entry = new URL(baseUrl);
   if (freshWindow) {
     entry.searchParams.set('freshWindow', '1');
-    if (initialUrl) {
-      entry.searchParams.set('initialUrl', String(initialUrl));
-    }
+  }
+  if (initialUrl) {
+    entry.searchParams.set('initialUrl', String(initialUrl));
   }
   await win.loadURL(entry.toString());
   return win;
 }
 
-async function configureBrowserSession() {
-  const browserSession = session.fromPartition(WEBVIEW_PARTITION);
+async function configurePartitionSession(
+  partitionName,
+  { isIncognito = false, proxyUrl = null } = {},
+) {
+  const partSession = session.fromPartition(partitionName);
+  partSession.setUserAgent(CLEAN_CHROME_UA);
 
+  // Normalize Sec-CH-UA client hints so Chrome Web Store & Google services recognize Chrome.
+  partSession.webRequest.onBeforeSendHeaders((details, callback) => {
+    const requestHeaders = { ...details.requestHeaders };
+    for (const key of Object.keys(requestHeaders)) {
+      const lower = key.toLowerCase();
+      if (lower === 'sec-ch-ua') {
+        requestHeaders[key] = CLEAN_SEC_CH_UA;
+      } else if (lower === 'sec-ch-ua-full-version-list') {
+        requestHeaders[key] = CLEAN_SEC_CH_UA_FULL;
+      }
+    }
+    if (!requestHeaders['Sec-CH-UA'] && !requestHeaders['sec-ch-ua']) {
+      requestHeaders['Sec-CH-UA'] = CLEAN_SEC_CH_UA;
+    }
+    callback({ requestHeaders });
+  });
+
+  // Multilingual Chrome spellchecker (French + English).
+  try {
+    partSession.setSpellCheckerEnabled(true);
+    partSession.setSpellCheckerLanguages(['fr', 'en-US']);
+  } catch {}
+
+  if (proxyUrl) {
+    await partSession.setProxy({
+      proxyRules: proxyUrl,
+      proxyBypassRules: 'localhost,127.0.0.1,::1',
+    });
+  }
+
+  // Screen & window sharing (`navigator.mediaDevices.getDisplayMedia`) for Meet / Discord / Teams.
+  partSession.setDisplayMediaRequestHandler(async (request, callback) => {
+    try {
+      const sources = await desktopCapturer.getSources({
+        types: ['screen', 'window'],
+      });
+      if (sources.length === 0) {
+        callback({});
+        return;
+      }
+      if (sources.length === 1) {
+        callback({ video: sources[0], audio: 'loopback' });
+        return;
+      }
+      const hostWin = ownerWindowFor(request.frame?.top);
+      let resolved = false;
+      const pick = (source) => {
+        if (resolved) return;
+        resolved = true;
+        callback(source ? { video: source, audio: 'loopback' } : {});
+      };
+      const menu = Menu.buildFromTemplate([
+        ...sources.slice(0, 12).map((src) => ({
+          label: src.name.length > 52 ? `${src.name.slice(0, 52)}…` : src.name,
+          click: () => pick(src),
+        })),
+        { type: 'separator' },
+        { label: 'Cancel screen share', click: () => pick(null) },
+      ]);
+      menu.once('menu-will-close', () => {
+        setTimeout(() => pick(null), 120);
+      });
+      menu.popup(hostWin ? { window: hostWin } : {});
+    } catch {
+      callback({});
+    }
+  });
+
+  // Standard Web permissions — non-blocking Chrome Omnibox permission chip (zero OS modal popups!).
+  const autoAllowedPermissions = new Set([
+    'fullscreen',
+    'clipboard-sanitized-write',
+    'pointerLock',
+  ]);
+  const promptablePermissions = new Set([
+    'media',
+    'geolocation',
+    'notifications',
+    'clipboard-read',
+    'midi',
+    'midiSysex',
+    'hid',
+    'serial',
+    'usb',
+  ]);
+
+  partSession.setPermissionCheckHandler(
+    (_webContents, permission, requestingOrigin) => {
+      if (String(requestingOrigin || '').startsWith('chrome-extension://')) {
+        return true;
+      }
+      if (autoAllowedPermissions.has(permission)) {
+        return true;
+      }
+      let origin = '';
+      try {
+        origin = new URL(requestingOrigin).origin;
+      } catch {
+        return false;
+      }
+      const store = getPermissionsStore(isIncognito);
+      return store.get(`${origin}|${permission}`) === 'allow';
+    },
+  );
+
+  partSession.setPermissionRequestHandler(
+    (webContents, permission, callback, details) => {
+      const reqUrl = details.requestingUrl || webContents?.getURL() || '';
+      if (reqUrl.startsWith('chrome-extension://')) {
+        callback(true);
+        return;
+      }
+      if (autoAllowedPermissions.has(permission)) {
+        callback(true);
+        return;
+      }
+      if (!promptablePermissions.has(permission)) {
+        callback(false);
+        return;
+      }
+      let origin = '';
+      try {
+        origin = new URL(reqUrl).origin;
+      } catch {
+        callback(false);
+        return;
+      }
+
+      const permStore = getPermissionsStore(isIncognito);
+      const cacheKey = `${origin}|${permission}`;
+      const saved = permStore.get(cacheKey);
+      if (saved === 'allow') {
+        callback(true);
+        return;
+      }
+      if (saved === 'block') {
+        callback(false);
+        return;
+      }
+
+      const guestId = webContents?.id ?? 0;
+      // Coalesce duplicate concurrent probes from the same tab+origin+permission.
+      for (const existing of pendingPermissionRequests.values()) {
+        if (
+          existing.guestId === guestId &&
+          existing.cacheKey === cacheKey
+        ) {
+          existing.callbacks.push(callback);
+          return;
+        }
+      }
+
+      const hostWin = ownerWindowFor(webContents);
+      if (!hostWin) {
+        callback(false);
+        return;
+      }
+
+      const reqId = `perm-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+      const timer = setTimeout(() => {
+        const expired = pendingPermissionRequests.get(reqId);
+        if (!expired) return;
+        pendingPermissionRequests.delete(reqId);
+        for (const cb of expired.callbacks) {
+          try {
+            cb(false);
+          } catch {}
+        }
+        sendToWindow(hostWin, 'browser:permission-dismissed', { id: reqId });
+      }, 60000);
+
+      pendingPermissionRequests.set(reqId, {
+        id: reqId,
+        guestId,
+        origin,
+        permission,
+        cacheKey,
+        isIncognito,
+        hostWin,
+        callbacks: [callback],
+        timer,
+      });
+
+      sendToWindow(hostWin, 'browser:permission-request', {
+        id: reqId,
+        guestId,
+        origin,
+        permission,
+      });
+    },
+  );
+
+  partSession.on('will-download', (_event, item) => {
+    const dir = downloadsDir();
+    fs.mkdirSync(dir, { recursive: true });
+    const fileName = item.getFilename() || 'download';
+    if (!askWhereToSave) {
+      item.setSavePath(path.join(dir, fileName));
+    }
+    const urlStr = item.getURL();
+    const dlId = `dl-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    activeDownloads.set(dlId, item);
+
+    if (!isIncognito) {
+      void daemon
+        .dispatch({
+          op: 'add_download',
+          url: urlStr,
+          name: fileName,
+        })
+        .catch(() => {});
+    }
+    broadcastUiEvent('browser:download', { url: urlStr, name: fileName });
+
+    let lastEmitMs = 0;
+    const emitProgress = (stateOverride = null) => {
+      const savePath = item.getSavePath() || path.join(dir, fileName);
+      broadcastUiEvent('browser:download-progress', {
+        id: dlId,
+        url: urlStr,
+        name: path.basename(savePath) || fileName,
+        receivedBytes: item.getReceivedBytes(),
+        totalBytes: item.getTotalBytes(),
+        state: stateOverride || item.getState(),
+        paused: item.isPaused(),
+        savePath,
+      });
+    };
+
+    emitProgress('progressing');
+    item.on('updated', (_ev, state) => {
+      const now = Date.now();
+      if (now - lastEmitMs >= 180 || item.isPaused()) {
+        lastEmitMs = now;
+        emitProgress(state);
+      }
+    });
+    item.once('done', (_ev, state) => {
+      activeDownloads.delete(dlId);
+      emitProgress(state);
+    });
+  });
+
+  return partSession;
+}
+
+async function configureBrowserSession() {
+  let proxyUrl = null;
   for (const sock of systemCandidateSockets()) {
     const resp = await probeSocketOnce(sock, { op: 'get_proxy_info' }, 600);
     if (resp && resp.status === 'proxy_info' && resp.proxy_url) {
-      await browserSession.setProxy({
-        proxyRules: resp.proxy_url,
-        proxyBypassRules: 'localhost,127.0.0.1,::1',
-      });
+      proxyUrl = resp.proxy_url;
       break;
     }
   }
 
-  browserSession.on('will-download', (_event, item) => {
-    const dir = downloadsDir();
-    fs.mkdirSync(dir, { recursive: true });
-    const fileName = item.getFilename() || 'download';
-    item.setSavePath(path.join(dir, fileName));
-    const urlStr = item.getURL();
-    void dispatchDaemon({
-      op: 'add_download',
-      url: urlStr,
-      name: fileName,
-    }).catch(() => {});
-    broadcastUiEvent('browser:download', { url: urlStr, name: fileName });
+  const [browserSession] = await Promise.all([
+    configurePartitionSession(WEBVIEW_PARTITION, {
+      isIncognito: false,
+      proxyUrl,
+    }),
+    configurePartitionSession(INCOGNITO_PARTITION, {
+      isIncognito: true,
+      proxyUrl,
+    }),
+  ]);
+
+  extensionManager = new ExtensionManager({
+    userDataDir: app.getPath('userData'),
+    checkUrlBlocked,
+    onOpenTab: (win, url) => sendToWindow(win, 'browser:new-tab', { url }),
+    onChanged: (extensions) =>
+      broadcastUiEvent('browser:extensions-changed', { extensions }),
   });
+  await extensionManager.init(browserSession);
+}
+
+async function saveGuestPageAs(contents) {
+  const hostWin = ownerWindowFor(contents);
+  const rawTitle = (contents.getTitle() || 'webpage')
+    .replace(/[/\\?%*:|"<>]/g, '-')
+    .trim();
+  const { canceled, filePath } = await dialog.showSaveDialog(
+    hostWin ?? undefined,
+    {
+      title: 'Save page as',
+      defaultPath: path.join(downloadsDir(), `${rawTitle || 'webpage'}.html`),
+      filters: [
+        { name: 'Webpage, Complete', extensions: ['html', 'htm'] },
+        { name: 'Webpage, Single File', extensions: ['mhtml'] },
+      ],
+    },
+  );
+  if (canceled || !filePath) return false;
+  const saveType = filePath.toLowerCase().endsWith('.mhtml')
+    ? 'MHTML'
+    : 'HTMLComplete';
+  await contents.savePage(filePath, saveType);
+  return true;
+}
+
+/** Closes and detaches the docked split-pane DevTools `WebContentsView` for `guestId`. */
+function closeDockedDevTools(guestId, notifyUi = true) {
+  const entry = dockedDevToolsByGuestId.get(guestId);
+  if (!entry) return;
+  dockedDevToolsByGuestId.delete(guestId);
+
+  try {
+    if (entry.guest && !entry.guest.isDestroyed() && entry.guest.isDevToolsOpened()) {
+      entry.guest.closeDevTools();
+    }
+  } catch {}
+  try {
+    if (entry.hostWin && !entry.hostWin.isDestroyed()) {
+      entry.hostWin.contentView.removeChildView(entry.dtView);
+    }
+  } catch {}
+  try {
+    if (!entry.dtView.webContents.isDestroyed()) {
+      entry.dtView.webContents.close();
+    }
+  } catch {}
+
+  if (notifyUi && entry.hostWin && !entry.hostWin.isDestroyed()) {
+    sendToWindow(entry.hostWin, 'browser:devtools-state', {
+      guestId,
+      open: false,
+    });
+  }
+}
+
+/** Opens (or toggles) authentic Chrome docked split-pane DevTools inside the active window. */
+function openOrToggleDockedDevTools(
+  guest,
+  { mode = 'toggle', x, y } = {},
+) {
+  if (!guest || guest.isDestroyed()) return false;
+  const hostWin = ownerWindowFor(guest);
+  if (!hostWin) return false;
+
+  let entry = dockedDevToolsByGuestId.get(guest.id);
+  if (entry && mode === 'toggle') {
+    closeDockedDevTools(guest.id, true);
+    return false;
+  }
+
+  if (!entry) {
+    const dtView = new WebContentsView({
+      webPreferences: {
+        contextIsolation: true,
+        nodeIntegration: false,
+        sandbox: true,
+      },
+    });
+    const winBounds = hostWin.getContentBounds();
+    const initWidth = Math.min(480, Math.max(280, Math.floor(winBounds.width * 0.4)));
+    hostWin.contentView.addChildView(dtView);
+    dtView.setBounds({
+      x: Math.max(0, winBounds.width - initWidth),
+      y: 112,
+      width: initWidth,
+      height: Math.max(120, winBounds.height - 112),
+    });
+    dtView.setVisible(true);
+
+    // Allow closing DevTools via F12 / Ctrl+Shift+I even when focus is inside DevTools itself.
+    dtView.webContents.on('before-input-event', (ev, input) => {
+      if (input.type !== 'keyDown') return;
+      const ctrl = input.control || input.meta;
+      const key = String(input.key || '').toLowerCase();
+      if (
+        input.key === 'F12' ||
+        (ctrl && input.shift && (key === 'i' || key === 'j'))
+      ) {
+        ev.preventDefault();
+        closeDockedDevTools(guest.id, true);
+      }
+    });
+
+    guest.setDevToolsWebContents(dtView.webContents);
+    entry = { guestId: guest.id, guest, hostWin, dtView };
+    dockedDevToolsByGuestId.set(guest.id, entry);
+
+    guest.once('devtools-closed', () => {
+      closeDockedDevTools(guest.id, true);
+    });
+    guest.openDevTools({ activate: true });
+  }
+
+  if (Number.isFinite(x) && Number.isFinite(y)) {
+    guest.inspectElement(Math.round(x), Math.round(y));
+  }
+
+  sendToWindow(hostWin, 'browser:devtools-state', {
+    guestId: guest.id,
+    open: true,
+  });
+  return true;
 }
 
 function attachGuestWebContentsHandlers() {
+  app.on('certificate-error', (event, webContents, url, _error, _cert, callback) => {
+    try {
+      const parsed = new URL(url);
+      if (allowedInsecureHosts.has(parsed.host)) {
+        event.preventDefault();
+        callback(true);
+        return;
+      }
+      sendToWindow(ownerWindowFor(webContents), 'browser:ssl-error', {
+        guestId: webContents.id,
+        url,
+        host: parsed.host,
+      });
+    } catch {}
+    callback(false);
+  });
+
   app.on('web-contents-created', (_event, contents) => {
     if (contents.getType() !== 'webview') {
       return;
     }
+    guestContentsById.set(contents.id, contents);
+    const dismissPendingPermissionsForGuest = () => {
+      for (const [reqId, pending] of pendingPermissionRequests.entries()) {
+        if (pending.guestId === contents.id) {
+          clearTimeout(pending.timer);
+          pendingPermissionRequests.delete(reqId);
+          for (const cb of pending.callbacks) {
+            try {
+              cb(false);
+            } catch {}
+          }
+          sendToWindow(pending.hostWin, 'browser:permission-dismissed', {
+            id: reqId,
+          });
+        }
+      }
+    };
+    contents.on('did-navigate', dismissPendingPermissionsForGuest);
+    contents.once('destroyed', () => {
+      dismissPendingPermissionsForGuest();
+      closeDockedDevTools(contents.id, false);
+      guestContentsById.delete(contents.id);
+    });
 
     const guardNavigation = async (navEvent, targetUrl) => {
       if (
-        !targetUrl.startsWith('http://') &&
-        !targetUrl.startsWith('https://')
+        targetUrl.startsWith('mailto:') ||
+        targetUrl.startsWith('tel:')
       ) {
-        if (!targetUrl.startsWith('about:')) {
-          navEvent.preventDefault();
-        }
+        navEvent.preventDefault();
+        void shell.openExternal(targetUrl);
+        return;
+      }
+      if (!isAllowedTabScheme(targetUrl)) {
+        navEvent.preventDefault();
         return;
       }
       if (await checkUrlBlocked(targetUrl)) {
@@ -582,17 +848,81 @@ function attachGuestWebContentsHandlers() {
       void guardNavigation(ev, url);
     });
 
+    contents.on('enter-html-full-screen', () => {
+      sendToWindow(ownerWindowFor(contents), 'browser:fullscreen', {
+        fullscreen: true,
+      });
+    });
+    contents.on('leave-html-full-screen', () => {
+      sendToWindow(ownerWindowFor(contents), 'browser:fullscreen', {
+        fullscreen: false,
+      });
+    });
+
+    // Forward global Chrome shortcuts (F12, Ctrl+Shift+I, Ctrl+W, Ctrl+T, Ctrl+L) when focus is inside webpage.
+    contents.on('before-input-event', (ev, input) => {
+      if (input.type !== 'keyDown') return;
+      const ctrl = input.control || input.meta;
+      const key = String(input.key || '').toLowerCase();
+      if (
+        input.key === 'F12' ||
+        (ctrl && input.shift && (key === 'i' || key === 'j' || key === 'c'))
+      ) {
+        ev.preventDefault();
+        openOrToggleDockedDevTools(contents, { mode: 'toggle' });
+        return;
+      }
+      if (
+        (ctrl && !input.alt && ['t', 'w', 'n', 'l', 'h', 'j', 'd'].includes(key)) ||
+        (ctrl && input.shift && ['b', 'o'].includes(key)) ||
+        input.key === 'F11'
+      ) {
+        ev.preventDefault();
+        sendToWindow(ownerWindowFor(contents), 'browser:shortcut', {
+          key: input.key,
+          ctrl,
+          shift: Boolean(input.shift),
+          alt: Boolean(input.alt),
+        });
+      }
+    });
+
     contents.setWindowOpenHandler(({ url }) => {
-      if (url.startsWith('http://') || url.startsWith('https://')) {
+      if (url.startsWith('mailto:') || url.startsWith('tel:')) {
+        void shell.openExternal(url);
+      } else if (isAllowedTabScheme(url) && !url.startsWith('about:')) {
         sendToWindow(ownerWindowFor(contents), 'browser:new-tab', { url });
       }
       return { action: 'deny' };
     });
 
-    // Native Google Chrome right-click context menu on every web tab.
+    // Authentic Google Chrome right-click context menu (Spellcheck, Links, Images, Page Source, Inspect).
     contents.on('context-menu', (_ev, params) => {
       const hostWin = ownerWindowFor(contents);
       const template = [];
+
+      if (params.misspelledWord) {
+        if (params.dictionarySuggestions.length > 0) {
+          for (const suggestion of params.dictionarySuggestions.slice(0, 5)) {
+            template.push({
+              label: suggestion,
+              click: () => contents.replaceMisspelling(suggestion),
+            });
+          }
+        } else {
+          template.push({ label: 'No spelling suggestions', enabled: false });
+        }
+        template.push(
+          {
+            label: 'Add to dictionary',
+            click: () =>
+              contents.session.addWordToSpellCheckerDictionary(
+                params.misspelledWord,
+              ),
+          },
+          { type: 'separator' },
+        );
+      }
 
       if (
         params.linkURL &&
@@ -629,7 +959,7 @@ function attachGuestWebContentsHandlers() {
               sendToWindow(hostWin, 'browser:new-tab', { url: params.srcURL }),
           },
           {
-            label: 'Save image',
+            label: 'Save image as…',
             click: () => contents.downloadURL(params.srcURL),
           },
           {
@@ -652,18 +982,21 @@ function attachGuestWebContentsHandlers() {
           { role: 'cut' },
           { role: 'copy' },
           { role: 'paste' },
+          { role: 'pasteAndMatchStyle', label: 'Paste as plain text' },
           { role: 'selectAll' },
         );
       } else if (params.selectionText && params.selectionText.trim()) {
         const text = params.selectionText.trim();
         const preview = text.length > 28 ? `${text.slice(0, 28)}…` : text;
+        const engine =
+          SEARCH_ENGINE_URLS[activeSearchEngine] || SEARCH_ENGINE_URLS.google;
         template.push(
           { role: 'copy' },
           {
-            label: `Search Google for “${preview}”`,
+            label: `Search ${engine.label} for “${preview}”`,
             click: () =>
               sendToWindow(hostWin, 'browser:new-tab', {
-                url: `https://www.google.com/search?q=${encodeURIComponent(text)}`,
+                url: `${engine.prefix}${encodeURIComponent(text)}`,
               }),
           },
           { type: 'separator' },
@@ -671,6 +1004,9 @@ function attachGuestWebContentsHandlers() {
       }
 
       if (!params.isEditable) {
+        const currentUrl = contents.getURL();
+        const canViewSource =
+          currentUrl.startsWith('http://') || currentUrl.startsWith('https://');
         template.push(
           {
             label: 'Back',
@@ -686,18 +1022,40 @@ function attachGuestWebContentsHandlers() {
             label: 'Reload',
             click: () => contents.reload(),
           },
-        );
-      }
-
-      if (isDev) {
-        template.push(
           { type: 'separator' },
           {
-            label: 'Inspect',
-            click: () => contents.inspectElement(params.x, params.y),
+            label: 'Save as…',
+            enabled: canViewSource,
+            click: () => void saveGuestPageAs(contents),
+          },
+          {
+            label: 'Print…',
+            click: () => contents.print(),
+          },
+          { type: 'separator' },
+          {
+            label: 'View page source',
+            enabled: canViewSource,
+            click: () =>
+              sendToWindow(hostWin, 'browser:new-tab', {
+                url: `view-source:${currentUrl}`,
+              }),
           },
         );
       }
+
+      template.push(
+        { type: 'separator' },
+        {
+          label: 'Inspect',
+          click: () =>
+            openOrToggleDockedDevTools(contents, {
+              mode: 'inspect',
+              x: params.x,
+              y: params.y,
+            }),
+        },
+      );
 
       if (template.length > 0 && hostWin) {
         Menu.buildFromTemplate(template).popup({ window: hostWin });
@@ -706,14 +1064,10 @@ function attachGuestWebContentsHandlers() {
   });
 }
 
-// -----------------------------------------------------------------------------
-// IPC handlers matching `@tst/ui` `HostBridge`
-// -----------------------------------------------------------------------------
-
 async function buildHostInfo() {
   const [{ mode }, meta] = await Promise.all([
-    resolveActiveSocket(false),
-    dispatchDaemon({ op: 'get_desktop_meta' }),
+    daemon.resolveActiveSocket(false),
+    daemon.dispatch({ op: 'get_desktop_meta' }),
   ]);
   const summary =
     mode === 'daemon'
@@ -727,7 +1081,7 @@ async function buildHostInfo() {
     appVersion: APP_VERSION,
     coreVersion: meta.core_version,
     isDev,
-    devSystemDaemon: isDev && devUseSystemDaemon,
+    devSystemDaemon: isDev && daemon.devUseSystemDaemon,
     enforcementActive: mode === 'daemon' || isDev,
     enforcementSummary: summary,
     webviewPartition: WEBVIEW_PARTITION,
@@ -736,8 +1090,427 @@ async function buildHostInfo() {
 
 function registerIpcHandlers() {
   ipcMain.on('tst:sync-cosmetic-script', (event) => {
-    event.returnValue = cachedCosmeticScript;
+    event.returnValue = daemon.cachedCosmeticScript;
   });
+
+  // Single unified Core RPC channel replacing 30 repetitive per-op IPC handlers.
+  ipcMain.handle('tst:rpc', async (_e, { req, updatesCosmetics = false }) => {
+    if (req?.op === 'check_url' && typeof req.url === 'string') {
+      return {
+        status: 'url_check',
+        blocked: await checkUrlBlocked(req.url),
+      };
+    }
+    const resp = await daemon.dispatch(req);
+    if (
+      updatesCosmetics ||
+      (resp.newly_hidden_elements && resp.newly_hidden_elements.length > 0)
+    ) {
+      await daemon.refreshCosmeticScriptCache();
+      if (updatesCosmetics) {
+        broadcastUiEvent('browser:cosmetics-updated', undefined);
+      }
+    }
+    if (
+      req?.op === 'get_meta' &&
+      isDev &&
+      daemon.devUseSystemDaemon &&
+      resp.status === 'meta'
+    ) {
+      return { ...resp, delay_choices: [0] };
+    }
+    return resp;
+  });
+
+  ipcMain.handle('tst:get_host_info', () => buildHostInfo());
+
+  ipcMain.handle('tst:get_installed_apps', async () => {
+    const meta = await daemon.dispatch({ op: 'get_desktop_meta' });
+    return buildMergedInstalledApps(meta.installed_apps || []);
+  });
+
+  ipcMain.handle('tst:import_blocklist_url', async (_e, { name, url }) => {
+    const trimmed = String(url ?? '').trim();
+    if (!trimmed.startsWith('https://') && !trimmed.startsWith('http://')) {
+      throw new Error('URL must start with http:// or https://');
+    }
+    const rawText = await fetchUrlText(trimmed, 20000);
+    const resp = await daemon.dispatch({
+      op: 'import_blocklist_text',
+      name: String(name ?? '').trim() || 'Imported list',
+      source_url: trimmed,
+      raw_text: rawText,
+    });
+    return resp.snapshot;
+  });
+
+  ipcMain.handle('tst:fetch_suggestions', async (_e, { query }) => {
+    const q = String(query ?? '').trim();
+    if (q.length < 2) return [];
+    try {
+      const body = await fetchUrlText(
+        `https://suggestqueries.google.com/complete/search?client=chrome&q=${encodeURIComponent(q)}`,
+        1500,
+      );
+      const parsed = JSON.parse(body);
+      return Array.isArray(parsed?.[1]) ? parsed[1].slice(0, 6) : [];
+    } catch {
+      return [];
+    }
+  });
+
+  ipcMain.handle('tst:check_for_updates', async () => {
+    const { mode } = await daemon.resolveActiveSocket(false);
+    const op = mode === 'daemon' ? 'check_update' : 'check_standalone_update';
+    const resp = await daemon.dispatch({ op });
+    const o = resp.outcome;
+    if (o.kind === 'up_to_date') return `Up to date (v${o.current_version})`;
+    if (o.kind === 'installing') {
+      return `Installing update v${o.target_version} in background…`;
+    }
+    if (o.kind === 'app_image_updated') {
+      return `Updated to v${o.target_version} — restart app to apply`;
+    }
+    if (o.kind === 'available') {
+      return `Update v${o.target_version} available on GitHub Releases`;
+    }
+    return `Update check failed: ${o.message || 'unknown error'}`;
+  });
+
+  ipcMain.handle('tst:open_downloads_folder', async () => {
+    const dir = downloadsDir();
+    fs.mkdirSync(dir, { recursive: true });
+    await shell.openPath(dir);
+  });
+
+  ipcMain.handle('tst:copy_text', (_e, { text }) => {
+    clipboard.writeText(String(text ?? ''));
+  });
+
+  ipcMain.handle('tst:read_clipboard_text', () => clipboard.readText());
+
+  ipcMain.handle('tst:clear_site_data', async (_e, { url }) => {
+    const inner = unwrapViewSource(url);
+    const origin = new URL(inner).origin;
+    const browserSession = session.fromPartition(WEBVIEW_PARTITION);
+    await browserSession.clearStorageData({ origin });
+    const permStore = getPermissionsStore(false);
+    for (const key of [...permStore.keys()]) {
+      if (key.startsWith(`${origin}|`)) {
+        permStore.delete(key);
+      }
+    }
+    persistSitePermissionsToDisk();
+  });
+
+  ipcMain.handle('tst:clear_incognito_data', async () => {
+    incognitoSitePermissions.clear();
+    const incSession = session.fromPartition(INCOGNITO_PARTITION);
+    await Promise.all([
+      incSession.clearStorageData(),
+      incSession.clearCache(),
+      incSession.clearAuthCache(),
+    ]);
+  });
+
+  ipcMain.handle('tst:resolve_permission', (_e, { id, decision }) => {
+    const pending = pendingPermissionRequests.get(String(id ?? ''));
+    if (!pending) return false;
+    clearTimeout(pending.timer);
+    pendingPermissionRequests.delete(pending.id);
+
+    const granted = decision === 'allow';
+    if (decision === 'allow' || decision === 'block') {
+      const store = getPermissionsStore(pending.isIncognito);
+      store.set(pending.cacheKey, decision);
+      if (!pending.isIncognito) {
+        persistSitePermissionsToDisk();
+      }
+    }
+    for (const cb of pending.callbacks) {
+      try {
+        cb(granted);
+      } catch {}
+    }
+    return true;
+  });
+
+  ipcMain.handle('tst:allow_insecure_host', (_e, { host }) => {
+    if (host) {
+      allowedInsecureHosts.add(String(host));
+    }
+  });
+
+  ipcMain.handle(
+    'tst:set_browser_prefs',
+    (_e, { askDownloadPath, searchEngine } = {}) => {
+      if (typeof askDownloadPath === 'boolean') {
+        askWhereToSave = askDownloadPath;
+      }
+      if (typeof searchEngine === 'string' && SEARCH_ENGINE_URLS[searchEngine]) {
+        activeSearchEngine = searchEngine;
+      }
+    },
+  );
+
+  ipcMain.handle(
+    'tst:download_control',
+    (_e, { id, action, savePath } = {}) => {
+      if (action === 'show' && typeof savePath === 'string' && savePath) {
+        if (fs.existsSync(savePath)) {
+          shell.showItemInFolder(savePath);
+          return true;
+        }
+        return false;
+      }
+      const item = activeDownloads.get(String(id ?? ''));
+      if (!item) return false;
+      if (action === 'pause' && !item.isPaused()) {
+        item.pause();
+        return true;
+      }
+      if (action === 'resume' && item.canResume()) {
+        item.resume();
+        return true;
+      }
+      if (action === 'cancel') {
+        item.cancel();
+        return true;
+      }
+      return false;
+    },
+  );
+
+  // Chrome Extensions & Chrome Web Store 1-click installation (Desktop PC)
+  ipcMain.handle('tst:get_extensions', () =>
+    extensionManager ? extensionManager.listExtensions() : [],
+  );
+
+  ipcMain.handle('tst:install_webstore_extension', async (_e, { storeId }) => {
+    if (!extensionManager) return [];
+    const browserSession = session.fromPartition(WEBVIEW_PARTITION);
+    return extensionManager.installFromWebStore(storeId, browserSession);
+  });
+
+  ipcMain.handle('tst:install_unpacked_extension', async (event) => {
+    if (!extensionManager) return [];
+    const hostWin = ownerWindowFor(event.sender);
+    const browserSession = session.fromPartition(WEBVIEW_PARTITION);
+    return extensionManager.installUnpacked(hostWin, browserSession);
+  });
+
+  ipcMain.handle('tst:toggle_extension', async (_e, { id, enabled }) => {
+    if (!extensionManager) return [];
+    const browserSession = session.fromPartition(WEBVIEW_PARTITION);
+    return extensionManager.setEnabled(id, Boolean(enabled), browserSession);
+  });
+
+  ipcMain.handle('tst:remove_extension', (_e, { id }) => {
+    if (!extensionManager) return [];
+    const browserSession = session.fromPartition(WEBVIEW_PARTITION);
+    return extensionManager.remove(id, browserSession);
+  });
+
+  ipcMain.handle('tst:open_extension_popup', (event, { id }) => {
+    if (!extensionManager) return false;
+    const hostWin = ownerWindowFor(event.sender);
+    const browserSession = session.fromPartition(WEBVIEW_PARTITION);
+    return extensionManager.openPopup(id, hostWin, browserSession);
+  });
+
+  // Chrome Web Store `chrome.webstorePrivate` & `chrome.management` RPC (origin-locked)
+  ipcMain.handle('tst:cws-rpc', async (event, { op, args } = {}) => {
+    const senderUrl = event.senderFrame?.url || event.sender.getURL() || '';
+    let trusted = false;
+    try {
+      const parsed = new URL(senderUrl);
+      trusted =
+        parsed.protocol === 'https:' &&
+        (parsed.hostname === 'chromewebstore.google.com' ||
+          (parsed.hostname === 'chrome.google.com' &&
+            parsed.pathname.startsWith('/webstore')));
+    } catch {}
+    if (!trusted || !extensionManager) {
+      throw new Error('Unauthorized webstorePrivate caller');
+    }
+
+    const browserSession = session.fromPartition(WEBVIEW_PARTITION);
+    const hostWin = ownerWindowFor(event.sender);
+
+    if (op === 'getExtensionStatus') {
+      const targetId = String(args?.id ?? '').toLowerCase();
+      const found = extensionManager
+        .listExtensions()
+        .find((e) => e.id === targetId);
+      if (!found) return 'installable';
+      return found.enabled ? 'enabled' : 'disabled';
+    }
+
+    if (op === 'beginInstall') {
+      const targetId = String(args?.id ?? '').toLowerCase();
+      if (!/^[a-p]{32}$/.test(targetId)) {
+        return 'invalid_id';
+      }
+      stagedWebStoreInstalls.add(targetId);
+      sendToWindow(hostWin, 'browser:extension-install-status', {
+        status: 'Installing extension from Chrome Web Store…',
+      });
+      return '';
+    }
+
+    if (op === 'completeInstall') {
+      const targetId = String(args?.id ?? '').toLowerCase();
+      stagedWebStoreInstalls.delete(targetId);
+      try {
+        const list = await extensionManager.installFromWebStore(
+          targetId,
+          browserSession,
+        );
+        const added = list.find((e) => e.id === targetId);
+        sendToWindow(hostWin, 'browser:extension-install-status', {
+          status: added ? `Added "${added.name}"` : 'Extension installed',
+        });
+        return added ? toManagementExtensionInfo(added) : null;
+      } catch (err) {
+        const msg = err?.message || 'unknown error';
+        sendToWindow(hostWin, 'browser:extension-install-status', {
+          status: `Extension install failed: ${msg}`,
+        });
+        throw new Error(msg);
+      }
+    }
+
+    if (op === 'getAllExtensions') {
+      return extensionManager.listExtensions().map(toManagementExtensionInfo);
+    }
+
+    if (op === 'getExtensionInfo') {
+      const targetId = String(args?.id ?? '').toLowerCase();
+      const found = extensionManager
+        .listExtensions()
+        .find((e) => e.id === targetId);
+      if (!found) throw new Error('Failed to find extension');
+      return toManagementExtensionInfo(found);
+    }
+
+    if (op === 'setEnabled') {
+      const targetId = String(args?.id ?? '').toLowerCase();
+      const list = await extensionManager.setEnabled(
+        targetId,
+        Boolean(args?.enabled),
+        browserSession,
+      );
+      const updated = list.find((e) => e.id === targetId);
+      return updated ? toManagementExtensionInfo(updated) : null;
+    }
+
+    if (op === 'uninstall') {
+      const targetId = String(args?.id ?? '').toLowerCase();
+      extensionManager.remove(targetId, browserSession);
+      sendToWindow(hostWin, 'browser:extension-install-status', {
+        status: 'Extension removed',
+      });
+      return true;
+    }
+
+    return null;
+  });
+
+  ipcMain.handle('tst:guest_action', async (event, { guestId, action }) => {
+    if (action === 'close-devtools') {
+      const idNum = Number(guestId);
+      if (idNum && dockedDevToolsByGuestId.has(idNum)) {
+        closeDockedDevTools(idNum, true);
+      } else {
+        const hostWin = ownerWindowFor(event.sender);
+        for (const [gid, entry] of dockedDevToolsByGuestId.entries()) {
+          if (entry.hostWin === hostWin) {
+            closeDockedDevTools(gid, true);
+          }
+        }
+      }
+      return true;
+    }
+    const guest = guestContentsById.get(Number(guestId));
+    if (!guest || guest.isDestroyed()) {
+      if (action === 'devtools') {
+        event.sender.toggleDevTools();
+      }
+      return false;
+    }
+    if (action === 'devtools') {
+      return openOrToggleDockedDevTools(guest, { mode: 'toggle' });
+    }
+    if (action === 'print') {
+      guest.print();
+      return true;
+    }
+    if (action === 'save') {
+      return saveGuestPageAs(guest);
+    }
+    return false;
+  });
+
+  // Zero-latency fire-and-forget bounds update during 120Hz mouse splitter drag.
+  ipcMain.on('tst:devtools_fast_resize', (event, { activeGuestId, bounds } = {}) => {
+    if (!bounds || bounds.width < 40 || bounds.height < 40) return;
+    const entry = dockedDevToolsByGuestId.get(Number(activeGuestId));
+    if (!entry || entry.hostWin !== ownerWindowFor(event.sender)) return;
+    entry.dtView.setBounds({
+      x: Math.round(bounds.x),
+      y: Math.round(bounds.y),
+      width: Math.round(bounds.width),
+      height: Math.round(bounds.height),
+    });
+    if (!entry.dtView.getVisible()) {
+      entry.dtView.setVisible(true);
+    }
+  });
+
+  ipcMain.handle(
+    'tst:sync_devtools_layout',
+    async (event, { activeGuestId, bounds, occluded } = {}) => {
+      const hostWin = ownerWindowFor(event.sender);
+      if (!hostWin) return null;
+      let previewDataUrl = null;
+
+      for (const entry of dockedDevToolsByGuestId.values()) {
+        if (entry.hostWin !== hostWin) continue;
+        const isActive =
+          entry.guestId === Number(activeGuestId) &&
+          bounds &&
+          bounds.width >= 40 &&
+          bounds.height >= 40;
+
+        if (!isActive) {
+          entry.dtView.setVisible(false);
+          continue;
+        }
+
+        entry.dtView.setBounds({
+          x: Math.round(bounds.x),
+          y: Math.round(bounds.y),
+          width: Math.round(bounds.width),
+          height: Math.round(bounds.height),
+        });
+
+        if (occluded) {
+          if (entry.dtView.getVisible()) {
+            try {
+              const snap = await entry.dtView.webContents.capturePage();
+              if (!snap.isEmpty()) {
+                previewDataUrl = snap.toDataURL();
+              }
+            } catch {}
+            entry.dtView.setVisible(false);
+          }
+        } else {
+          entry.dtView.setVisible(true);
+        }
+      }
+      return previewDataUrl;
+    },
+  );
 
   ipcMain.handle(
     'tst:open_new_window',
@@ -756,652 +1529,67 @@ function registerIpcHandlers() {
   ipcMain.handle('tst:window_toggle_maximize', (event) => {
     const win = ownerWindowFor(event.sender);
     if (!win) return false;
-    if (win.isMaximized()) {
-      win.unmaximize();
+    // If window is in OS fullscreen (F11 / HTML5 video), exit fullscreen first so Linux top bar returns.
+    if (win.isFullScreen()) {
+      win.setFullScreen(false);
+      sendToWindow(win, 'browser:fullscreen', { fullscreen: false });
       return false;
     }
+    if (win.isMaximized() || win.__tstWorkAreaMaximized) {
+      win.__tstWorkAreaMaximized = false;
+      if (win.isMaximized()) {
+        win.unmaximize();
+      } else if (win.__tstNormalBounds) {
+        win.setBounds(win.__tstNormalBounds);
+      }
+      return false;
+    }
+    win.__tstNormalBounds = win.getBounds();
     win.maximize();
     return true;
+  });
+  ipcMain.handle('tst:window_toggle_fullscreen', (event) => {
+    const win = ownerWindowFor(event.sender);
+    if (!win) return false;
+    const next = !win.isFullScreen();
+    win.setFullScreen(next);
+    sendToWindow(win, 'browser:fullscreen', { fullscreen: next });
+    return next;
   });
   ipcMain.handle('tst:window_close', (event) =>
     ownerWindowFor(event.sender)?.close(),
   );
-  ipcMain.handle('tst:copy_text', (_e, { text }) => {
-    clipboard.writeText(String(text ?? ''));
-  });
-
-  ipcMain.handle('tst:get_host_info', () => buildHostInfo());
-  ipcMain.handle('tst:get_meta', async () => {
-    const meta = await dispatchDaemon({ op: 'get_desktop_meta' });
-    return {
-      core_version: meta.core_version,
-      element_catalog: meta.element_catalog,
-      delay_choices: isDev && devUseSystemDaemon ? [0] : meta.delay_choices,
-      blocklist_presets: meta.blocklist_presets,
-    };
-  });
-  const iconDataUriCache = new Map();
-  const iconMimeByExt = new Map([
-    ['.png', 'image/png'],
-    ['.svg', 'image/svg+xml'],
-    ['.webp', 'image/webp'],
-    ['.ico', 'image/x-icon'],
-  ]);
-
-  function sniffImageMime(buf, ext) {
-    const byExt = iconMimeByExt.get(ext);
-    if (byExt) return byExt;
-    if (!buf || buf.length < 4) return null;
-    if (
-      buf.length >= 8 &&
-      buf[0] === 0x89 &&
-      buf[1] === 0x50 &&
-      buf[2] === 0x4e &&
-      buf[3] === 0x47
-    ) {
-      return 'image/png';
-    }
-    if (
-      buf.length >= 12 &&
-      buf.toString('ascii', 0, 4) === 'RIFF' &&
-      buf.toString('ascii', 8, 12) === 'WEBP'
-    ) {
-      return 'image/webp';
-    }
-    if (buf[0] === 0x00 && buf[1] === 0x00 && buf[2] === 0x01 && buf[3] === 0x00) {
-      return 'image/x-icon';
-    }
-    const head = buf.subarray(0, 256).toString('utf8').trimStart();
-    if (head.startsWith('<svg') || (head.startsWith('<?xml') && head.includes('<svg'))) {
-      return 'image/svg+xml';
-    }
-    return null;
-  }
-
-  function rankIconSubdir(name) {
-    const lower = name.toLowerCase();
-    if (lower === 'scalable') return 0;
-    if (lower.startsWith('256')) return 1;
-    if (lower.startsWith('192')) return 2;
-    if (lower.startsWith('128')) return 3;
-    if (lower.startsWith('512')) return 4;
-    if (lower.startsWith('96')) return 5;
-    if (lower.startsWith('64')) return 6;
-    if (lower.startsWith('48')) return 7;
-    if (lower === '0x0' || lower.startsWith('1024')) return 8;
-    if (lower.startsWith('36') || lower.startsWith('32')) return 9;
-    if (lower.startsWith('24') || lower.startsWith('22')) return 10;
-    if (lower.startsWith('16')) return 11;
-    if (lower.includes('symbolic')) return 30;
-    return 15;
-  }
-
-  function rankThemeName(name) {
-    const lower = name.toLowerCase();
-    if (lower === 'hicolor') return 0;
-    if (lower === 'papirus' || lower === 'papirus-dark') return 1;
-    if (lower === 'adwaita') return 2;
-    if (lower === 'breeze' || lower === 'yaru') return 3;
-    return 5;
-  }
-
-  let cachedUserIconDirs = null;
-  function getUserIconSearchDirs() {
-    if (cachedUserIconDirs) return cachedUserIconDirs;
-    const xdgDataHome =
-      process.env.XDG_DATA_HOME?.trim() || path.join(os.homedir(), '.local/share');
-    const extraXdg = (process.env.XDG_DATA_DIRS || '')
-      .split(':')
-      .map((s) => s.trim())
-      .filter(Boolean);
-    const roots = [
-      ...new Set([
-        xdgDataHome,
-        '/usr/local/share',
-        '/usr/share',
-        '/var/lib/flatpak/exports/share',
-        '/var/lib/snapd/desktop',
-        ...extraXdg,
-      ]),
-    ];
-
-    const iconRoots = [];
-    const legacyHomeIcons = path.join(os.homedir(), '.icons');
-    if (fs.existsSync(legacyHomeIcons)) iconRoots.push(legacyHomeIcons);
-    for (const r of roots) {
-      const ir = path.join(r, 'icons');
-      if (fs.existsSync(ir)) iconRoots.push(ir);
-    }
-
-    const dirs = [];
-    const symbolicDirs = [];
-    const safeDirs = (p) => {
-      try {
-        return fs
-          .readdirSync(p, { withFileTypes: true })
-          .filter((d) => d.isDirectory() && d.name !== 'cursors')
-          .map((d) => d.name);
-      } catch {
-        return [];
-      }
-    };
-
-    for (const ir of iconRoots) {
-      const themes = safeDirs(ir).sort(
-        (a, b) => rankThemeName(a) - rankThemeName(b),
-      );
-      for (const theme of themes) {
-        const tp = path.join(ir, theme);
-        const sub1List = safeDirs(tp).sort(
-          (a, b) => rankIconSubdir(a) - rankIconSubdir(b),
-        );
-        for (const sub1 of sub1List) {
-          const p1 = path.join(tp, sub1);
-          const isSym1 = sub1.toLowerCase().includes('symbolic');
-          const sub2List = safeDirs(p1).sort(
-            (a, b) => rankIconSubdir(a) - rankIconSubdir(b),
-          );
-          for (const sub2 of sub2List) {
-            const p2 = path.join(p1, sub2);
-            if (isSym1 || sub2.toLowerCase().includes('symbolic')) {
-              symbolicDirs.push(p2);
-            } else {
-              dirs.push(p2);
-            }
-          }
-          if (isSym1) symbolicDirs.push(p1);
-          else dirs.push(p1);
-        }
-      }
-      dirs.push(ir);
-    }
-
-    for (const r of roots) {
-      const pix = path.join(r, 'pixmaps');
-      if (fs.existsSync(pix)) dirs.push(pix);
-    }
-    dirs.push(...symbolicDirs);
-    cachedUserIconDirs = dirs;
-    return dirs;
-  }
-
-  function resolveDesktopIconPath(iconRaw) {
-    const trimmed = String(iconRaw || '').trim();
-    if (!trimmed) return null;
-    if (path.isAbsolute(trimmed)) {
-      try {
-        return fs.existsSync(trimmed) && fs.statSync(trimmed).isFile()
-          ? trimmed
-          : null;
-      } catch {
-        return null;
-      }
-    }
-    const ext = path.extname(trimmed).toLowerCase();
-    const hasImgExt = iconMimeByExt.has(ext);
-    const dirs = getUserIconSearchDirs();
-    for (const dir of dirs) {
-      if (hasImgExt) {
-        const p = path.join(dir, trimmed);
-        if (fs.existsSync(p)) return p;
-      } else {
-        for (const candidateExt of ['.png', '.svg', '.webp', '.ico']) {
-          const p = path.join(dir, `${trimmed}${candidateExt}`);
-          if (fs.existsSync(p)) return p;
-        }
-      }
-    }
-    if (!hasImgExt && !trimmed.endsWith('-symbolic')) {
-      for (const dir of dirs) {
-        const p = path.join(dir, `${trimmed}-symbolic.svg`);
-        if (fs.existsSync(p)) return p;
-      }
-    }
-    return null;
-  }
-
-  function tokenizeDesktopExec(execRaw) {
-    const tokens = [];
-    let cur = '';
-    let quote = null;
-    let escaped = false;
-    for (const ch of String(execRaw || '')) {
-      if (escaped) {
-        cur += ch;
-        escaped = false;
-        continue;
-      }
-      if (ch === '\\') {
-        escaped = true;
-        continue;
-      }
-      if (quote) {
-        if (ch === quote) quote = null;
-        else cur += ch;
-        continue;
-      }
-      if (ch === '"' || ch === "'") {
-        quote = ch;
-        continue;
-      }
-      if (/\s/.test(ch)) {
-        if (cur) {
-          tokens.push(cur);
-          cur = '';
-        }
-        continue;
-      }
-      cur += ch;
-    }
-    if (cur) tokens.push(cur);
-    return tokens;
-  }
-
-  function parseExecBasename(execRaw) {
-    const tokens = tokenizeDesktopExec(execRaw);
-    const ignored = new Set([
-      'tst-desktop',
-      'tst_daemon',
-      'tstfaasaopwsw',
-      'tstfaasaopwsw-desktop',
-      'electron',
-      'env',
-      'sh',
-      'bash',
-      'dash',
-      'zsh',
-      'xdg-open',
-      'gio',
-      'gtk-launch',
-      'dex',
-    ]);
-    for (let i = 0; i < tokens.length; i++) {
-      const t = tokens[i];
-      const base = path.basename(t).toLowerCase();
-      if (base === 'env' || (t.includes('=') && !t.startsWith('/') && !t.startsWith('-'))) {
-        continue;
-      }
-      if (t.startsWith('%')) continue;
-      if (base === 'flatpak') {
-        const cmdArg = tokens.slice(i + 1).find((a) => a.startsWith('--command='));
-        if (cmdArg) {
-          const cmdBase = path.basename(cmdArg.slice('--command='.length)).toLowerCase();
-          if (cmdBase && !ignored.has(cmdBase)) return cmdBase;
-        }
-        const ref = [...tokens.slice(i + 1)]
-          .reverse()
-          .find((a) => !a.startsWith('-') && !a.startsWith('%') && a.includes('.'));
-        if (ref) return ref.split('.').pop().toLowerCase();
-        return null;
-      }
-      if (!base || ignored.has(base)) return null;
-      return base;
-    }
-    return null;
-  }
-
-  function scanUserDesktopEntries() {
-    const xdgDataHome =
-      process.env.XDG_DATA_HOME?.trim() || path.join(os.homedir(), '.local/share');
-    const appDirs = [
-      path.join(xdgDataHome, 'applications'),
-      '/usr/local/share/applications',
-      '/usr/share/applications',
-      '/var/lib/flatpak/exports/share/applications',
-      '/var/lib/snapd/desktop/applications',
-    ];
-    const byId = new Map();
-    for (const dir of appDirs) {
-      if (!fs.existsSync(dir)) continue;
-      let files = [];
-      try {
-        files = fs.readdirSync(dir);
-      } catch {
-        continue;
-      }
-      for (const f of files) {
-        if (!f.endsWith('.desktop')) continue;
-        let text = '';
-        try {
-          text = fs.readFileSync(path.join(dir, f), 'utf8');
-        } catch {
-          continue;
-        }
-        let inEntry = false;
-        let entryType = 'Application';
-        let noDisplay = false;
-        let hidden = false;
-        let name = '';
-        let exec = '';
-        let icon = '';
-        for (const rawLine of text.split('\n')) {
-          const line = rawLine.trim();
-          if (!line || line.startsWith('#')) continue;
-          if (line.startsWith('[') && line.endsWith(']')) {
-            if (line === '[Desktop Entry]') {
-              inEntry = true;
-              continue;
-            }
-            if (inEntry) break;
-            continue;
-          }
-          if (!inEntry) continue;
-          const eq = line.indexOf('=');
-          if (eq === -1) continue;
-          const k = line.slice(0, eq).trim();
-          const v = line.slice(eq + 1).trim();
-          if (k === 'Type' && v) entryType = v;
-          else if (k === 'NoDisplay') noDisplay = v.toLowerCase() === 'true';
-          else if (k === 'Hidden') hidden = v.toLowerCase() === 'true';
-          else if (k === 'Name' && !name) name = v;
-          else if (k === 'Exec' && !exec) exec = v;
-          else if (k === 'Icon' && !icon) icon = v;
-        }
-        if (
-          !inEntry ||
-          entryType !== 'Application' ||
-          noDisplay ||
-          hidden ||
-          !name ||
-          !exec
-        ) {
-          continue;
-        }
-        const appId = parseExecBasename(exec);
-        if (!appId || byId.has(appId)) continue;
-        byId.set(appId, {
-          app_id: appId,
-          label: name,
-          icon_path: resolveDesktopIconPath(icon),
-        });
-      }
-    }
-    return byId;
-  }
-
-  function resolveIconPayload(iconPath) {
-    if (!iconPath || typeof iconPath !== 'string') {
-      return { icon_url: null, icon_symbolic: false };
-    }
-    if (iconDataUriCache.has(iconPath)) {
-      return iconDataUriCache.get(iconPath);
-    }
-    if (!path.isAbsolute(iconPath)) {
-      const empty = { icon_url: null, icon_symbolic: false };
-      iconDataUriCache.set(iconPath, empty);
-      return empty;
-    }
-    try {
-      const stat = fs.statSync(iconPath);
-      if (!stat.isFile() || stat.size === 0 || stat.size > 2 * 1024 * 1024) {
-        const empty = { icon_url: null, icon_symbolic: false };
-        iconDataUriCache.set(iconPath, empty);
-        return empty;
-      }
-      const buf = fs.readFileSync(iconPath);
-      const ext = path.extname(iconPath).toLowerCase();
-      const mime = sniffImageMime(buf, ext);
-      if (!mime) {
-        const empty = { icon_url: null, icon_symbolic: false };
-        iconDataUriCache.set(iconPath, empty);
-        return empty;
-      }
-      const payload = {
-        icon_url: `data:${mime};base64,${buf.toString('base64')}`,
-        icon_symbolic: iconPath.endsWith('-symbolic.svg'),
-      };
-      iconDataUriCache.set(iconPath, payload);
-      return payload;
-    } catch {
-      const empty = { icon_url: null, icon_symbolic: false };
-      iconDataUriCache.set(iconPath, empty);
-      return empty;
-    }
-  }
-
-  ipcMain.handle('tst:get_installed_apps', async () => {
-    const meta = await dispatchDaemon({ op: 'get_desktop_meta' });
-    const daemonApps = meta.installed_apps || [];
-    const userSessionMap = scanUserDesktopEntries();
-    const merged = new Map();
-
-    for (const item of daemonApps) {
-      const sessionEntry = userSessionMap.get(item.app_id);
-      const bestIconPath = item.icon_path || sessionEntry?.icon_path || null;
-      merged.set(item.app_id, {
-        app_id: item.app_id,
-        label: item.label,
-        ...resolveIconPayload(bestIconPath),
-      });
-    }
-    for (const [appId, entry] of userSessionMap.entries()) {
-      if (!merged.has(appId)) {
-        merged.set(appId, {
-          app_id: entry.app_id,
-          label: entry.label,
-          ...resolveIconPayload(entry.icon_path),
-        });
-      }
-    }
-    return [...merged.values()].sort((a, b) =>
-      a.label.toLowerCase().localeCompare(b.label.toLowerCase()),
-    );
-  });
-
-  ipcMain.handle('tst:get_snapshot', () =>
-    snapshotFrom({ op: 'get_snapshot' }),
-  );
-  ipcMain.handle('tst:check_url', (_e, { url }) => checkUrlBlocked(url));
-  ipcMain.handle('tst:tick_usage', async (_e, { url, seconds }) => {
-    const resp = await dispatchDaemon({ op: 'tick_usage', url, seconds });
-    if (resp.newly_hidden_elements && resp.newly_hidden_elements.length > 0) {
-      await refreshCosmeticScriptCache();
-    }
-    return {
-      newly_hidden_elements: resp.newly_hidden_elements || [],
-      url_now_blocked: Boolean(resp.url_now_blocked),
-    };
-  });
-
-  ipcMain.handle('tst:request_delay', (_e, { minutes }) =>
-    snapshotFrom({ op: 'request_delay', minutes }),
-  );
-  ipcMain.handle('tst:block_app', (_e, { appId }) =>
-    snapshotFrom({ op: 'block_app', app_id: appId }),
-  );
-  ipcMain.handle('tst:unblock_app', (_e, { appId }) =>
-    snapshotFrom({ op: 'unblock_app', app_id: appId }),
-  );
-  ipcMain.handle('tst:block_web', (_e, { pattern }) =>
-    snapshotFrom({ op: 'block_web', pattern }),
-  );
-  ipcMain.handle('tst:unblock_web', (_e, { pattern }) =>
-    snapshotFrom({ op: 'unblock_web', pattern }),
-  );
-  ipcMain.handle('tst:add_user_rule', (_e, { pattern }) =>
-    snapshotFrom({ op: 'add_user_rule', pattern }),
-  );
-  ipcMain.handle('tst:delete_user_rule', (_e, { pattern }) =>
-    snapshotFrom({ op: 'delete_user_rule', pattern }),
-  );
-  ipcMain.handle('tst:enable_element', (_e, { id }) =>
-    snapshotFrom({ op: 'enable_element', id }, true),
-  );
-  ipcMain.handle('tst:disable_element', (_e, { id }) =>
-    snapshotFrom({ op: 'disable_element', id }, true),
-  );
-  ipcMain.handle('tst:set_remote_cosmetics', (_e, { enabled }) =>
-    snapshotFrom({ op: 'set_remote_cosmetics', enabled }, true),
-  );
-  ipcMain.handle('tst:set_firewall_lockdown', (_e, { enabled }) =>
-    snapshotFrom({ op: 'set_firewall_lockdown', enabled }),
-  );
-
-  ipcMain.handle('tst:create_list', (_e, { name }) =>
-    snapshotFrom({ op: 'create_list', name, source_url: null }),
-  );
-  ipcMain.handle('tst:rename_list', (_e, { listId, name }) =>
-    snapshotFrom({ op: 'rename_list', list_id: listId, name }),
-  );
-  ipcMain.handle('tst:delete_list', (_e, { listId }) =>
-    snapshotFrom({ op: 'delete_list', list_id: listId }),
-  );
-  ipcMain.handle('tst:assign_to_list', (_e, { facet, listId }) =>
-    snapshotFrom({ op: 'assign_to_list', facet, list_id: listId }),
-  );
-  ipcMain.handle('tst:unassign_facet', (_e, { facet }) =>
-    snapshotFrom({ op: 'unassign', facet }),
-  );
-  ipcMain.handle('tst:request_list_delay', (_e, { listId, minutes }) =>
-    snapshotFrom({ op: 'request_list_delay', list_id: listId, minutes }),
-  );
-  ipcMain.handle('tst:request_window', (_e, { key, window }) =>
-    snapshotFrom({ op: 'request_window', key, window }),
-  );
-  ipcMain.handle('tst:request_quota', (_e, { key, minutes }) =>
-    snapshotFrom({ op: 'request_quota', key, minutes }),
-  );
-  ipcMain.handle('tst:import_blocklist_url', async (_e, { name, url }) => {
-    const trimmed = String(url ?? '').trim();
-    if (!trimmed.startsWith('https://') && !trimmed.startsWith('http://')) {
-      throw new Error('URL must start with http:// or https://');
-    }
-    const rawText = await fetchUrlText(trimmed, 20000);
-    return snapshotFrom({
-      op: 'import_blocklist_text',
-      name: String(name ?? '').trim() || 'Imported list',
-      source_url: trimmed,
-      raw_text: rawText,
-    });
-  });
-  ipcMain.handle('tst:remove_imported_list', (_e, { listId }) =>
-    snapshotFrom({ op: 'remove_imported_list', list_id: listId }),
-  );
-  ipcMain.handle('tst:upsert_service', (_e, { service }) =>
-    snapshotFrom({ op: 'upsert_service', service }),
-  );
-  ipcMain.handle('tst:remove_service', (_e, { id }) =>
-    snapshotFrom({ op: 'remove_service', id }),
-  );
-
-  ipcMain.handle('tst:add_history', (_e, { url }) =>
-    snapshotFrom({ op: 'add_history', url }),
-  );
-  ipcMain.handle('tst:clear_history', () =>
-    snapshotFrom({ op: 'clear_history' }),
-  );
-  ipcMain.handle('tst:add_bookmark', (_e, { url, title }) =>
-    snapshotFrom({ op: 'add_bookmark', url, title }),
-  );
-  ipcMain.handle('tst:remove_bookmark', (_e, { url }) =>
-    snapshotFrom({ op: 'remove_bookmark', url }),
-  );
-  ipcMain.handle('tst:clear_downloads', () =>
-    snapshotFrom({ op: 'clear_downloads' }),
-  );
-  ipcMain.handle('tst:open_downloads_folder', async () => {
-    const dir = downloadsDir();
-    fs.mkdirSync(dir, { recursive: true });
-    await shell.openPath(dir);
-  });
-  ipcMain.handle('tst:save_tabs', (_e, { urls, current }) =>
-    snapshotFrom({ op: 'save_tabs', urls, current }),
-  );
-
-  ipcMain.handle('tst:fetch_suggestions', async (_e, { query }) => {
-    const q = String(query ?? '').trim();
-    if (q.length < 2) return [];
-    try {
-      const body = await fetchUrlText(
-        `https://suggestqueries.google.com/complete/search?client=chrome&q=${encodeURIComponent(q)}`,
-        1500,
-      );
-      const parsed = JSON.parse(body);
-      return Array.isArray(parsed?.[1]) ? parsed[1].slice(0, 6) : [];
-    } catch {
-      return [];
-    }
-  });
-
-  ipcMain.handle('tst:check_for_updates', async () => {
-    const { mode } = await resolveActiveSocket(false);
-    const op = mode === 'daemon' ? 'check_update' : 'check_standalone_update';
-    const resp = await dispatchDaemon({ op });
-    const o = resp.outcome;
-    if (o.kind === 'up_to_date') return `Up to date (v${o.current_version})`;
-    if (o.kind === 'installing') {
-      return `Installing update v${o.target_version} in background…`;
-    }
-    if (o.kind === 'app_image_updated') {
-      return `Updated to v${o.target_version} — restart app to apply`;
-    }
-    if (o.kind === 'available') {
-      return `Update v${o.target_version} available on GitHub Releases`;
-    }
-    return `Update check failed: ${o.message || 'unknown error'}`;
-  });
 
   if (isDev) {
     ipcMain.handle('tst:dev_set_system_daemon', async (_e, { enabled }) => {
-      devUseSystemDaemon = Boolean(enabled);
-      cachedActiveTarget = null;
-      daemonClient.reset();
-      await refreshCosmeticScriptCache();
+      await daemon.setDevSystemDaemon(enabled);
       return buildHostInfo();
     });
-
-    ipcMain.handle('tst:dev_fast_forward_pending', () => {
-      if (devUseSystemDaemon) {
+    ipcMain.handle('tst:dev_fast_forward_pending', async () => {
+      if (daemon.devUseSystemDaemon) {
         throw new Error('Switch to Local DEV sandbox to skip pending timers');
       }
-      return snapshotFrom({ op: 'dev_fast_forward_pending' }, true);
+      const resp = await daemon.dispatch({ op: 'dev_fast_forward_pending' });
+      await daemon.refreshCosmeticScriptCache();
+      broadcastUiEvent('browser:cosmetics-updated', undefined);
+      return resp.snapshot;
     });
-
-    ipcMain.handle('tst:dev_reset_state', () => {
-      if (devUseSystemDaemon) {
+    ipcMain.handle('tst:dev_reset_state', async () => {
+      if (daemon.devUseSystemDaemon) {
         throw new Error('Switch to Local DEV sandbox to reset DEV state');
       }
-      return snapshotFrom({ op: 'dev_reset_state' }, true);
+      const resp = await daemon.dispatch({ op: 'dev_reset_state' });
+      await daemon.refreshCosmeticScriptCache();
+      broadcastUiEvent('browser:cosmetics-updated', undefined);
+      return resp.snapshot;
     });
   }
 }
 
-// -----------------------------------------------------------------------------
-// App lifecycle & custom `app://bundle/` protocol
-// -----------------------------------------------------------------------------
-
 function registerBundleProtocol() {
   const distDir = path.resolve(__dirname, '../dist');
-  const iconMimeTypes = new Map([
-    ['.png', 'image/png'],
-    ['.svg', 'image/svg+xml'],
-    ['.webp', 'image/webp'],
-    ['.ico', 'image/x-icon'],
-  ]);
-
   protocol.handle('app', (request) => {
     const u = new URL(request.url);
-    if (u.hostname === 'app-icon') {
-      const iconPath = u.searchParams.get('path') || '';
-      const ext = path.extname(iconPath).toLowerCase();
-      const mime = iconMimeTypes.get(ext);
-      if (!path.isAbsolute(iconPath) || !mime || !fs.existsSync(iconPath)) {
-        return new Response('Not Found', { status: 404 });
-      }
-      try {
-        const data = fs.readFileSync(iconPath);
-        return new Response(data, {
-          status: 200,
-          headers: {
-            'Content-Type': mime,
-            'Cache-Control': 'public, max-age=86400',
-          },
-        });
-      } catch {
-        return new Response('Not Found', { status: 404 });
-      }
-    }
-
     let relPath = decodeURIComponent(u.pathname || '/');
     if (relPath === '/' || relPath === '') {
       relPath = '/index.html';
@@ -1414,34 +1602,44 @@ function registerBundleProtocol() {
   });
 }
 
-app.whenReady().then(async () => {
-  registerBundleProtocol();
-  attachGuestWebContentsHandlers();
-  await refreshCosmeticScriptCache();
-  await configureBrowserSession();
-  registerIpcHandlers();
-
-  await createBrowserWindow({ freshWindow: false });
-
-  if (!isDev) {
-    const { mode } = await resolveActiveSocket(false);
-    if (mode === 'local') {
-      void dispatchDaemon({ op: 'check_standalone_update' }).catch(() => {});
+if (gotSingleInstanceLock) {
+  app.on('second-instance', (_event, argv) => {
+    const externalUrl = extractLaunchUrlFromArgv(argv);
+    const win = ownerWindowFor(null);
+    if (win) {
+      if (win.isMinimized()) win.restore();
+      win.focus();
+      if (externalUrl) {
+        sendToWindow(win, 'browser:new-tab', { url: externalUrl });
+      }
+    } else {
+      void createBrowserWindow({
+        initialUrl: externalUrl,
+        freshWindow: false,
+      });
     }
-  }
-});
+  });
 
-app.on('window-all-closed', () => {
-  daemonClient.reset();
-  if (localDaemonProc) {
-    try {
-      localDaemonProc.kill('SIGTERM');
-    } catch {}
-  }
-  if (localSocketPath) {
-    try {
-      fs.unlinkSync(localSocketPath);
-    } catch {}
-  }
-  app.quit();
-});
+  app.whenReady().then(async () => {
+    registerBundleProtocol();
+    attachGuestWebContentsHandlers();
+    await daemon.refreshCosmeticScriptCache();
+    await configureBrowserSession();
+    registerIpcHandlers();
+
+    const cliUrl = extractLaunchUrlFromArgv(process.argv);
+    await createBrowserWindow({ initialUrl: cliUrl, freshWindow: false });
+
+    if (!isDev) {
+      const { mode } = await daemon.resolveActiveSocket(false);
+      if (mode === 'local') {
+        void daemon.dispatch({ op: 'check_standalone_update' }).catch(() => {});
+      }
+    }
+  });
+
+  app.on('window-all-closed', () => {
+    daemon.shutdown();
+    app.quit();
+  });
+}

@@ -6,10 +6,10 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
-use tst_core::{time, ScheduleKeys, Store, Window};
+use tst_core::{time, CoreRpcRequest, CoreRpcResponse, ScheduleKeys, Store, Window};
 use tst_daemon::dns::{parse_question, start_dns_filter};
 use tst_daemon::enforcer::{LinuxEnforcer, PlatformEnforcer};
-use tst_daemon::protocol::{Request, Response};
+use tst_daemon::protocol::{DaemonControlRequest, DaemonControlResponse, Request, Response};
 use tst_daemon::proxy::start_browser_proxy;
 use tst_daemon::usage::meter_apps_with_snapshot;
 use tst_daemon::{bind_socket, handle_connection, DaemonState};
@@ -75,28 +75,33 @@ fn unix_socket_ipc_roundtrip_and_hosts_enforcement() {
 
     let mut client = UnixStream::connect(&sock_path).unwrap();
     assert!(matches!(
-        send_req(&mut client, &Request::Ping),
-        Response::Pong
+        send_req(&mut client, &Request::Daemon(DaemonControlRequest::Ping)),
+        Response::Daemon(DaemonControlResponse::Pong)
     ));
 
     let resp = send_req(
         &mut client,
-        &Request::BlockWeb {
+        &Request::Core(CoreRpcRequest::BlockWeb {
             pattern: "x.com".into(),
-        },
+        }),
     );
     match resp {
-        Response::Snapshot { snapshot } => assert!(snapshot.blocked_web.contains("x.com")),
+        Response::Core(CoreRpcResponse::Snapshot { snapshot }) => {
+            assert!(snapshot.blocked_web.contains("x.com"))
+        }
         other => panic!("unexpected response: {other:?}"),
     }
 
     let check = send_req(
         &mut client,
-        &Request::CheckUrl {
+        &Request::Core(CoreRpcRequest::CheckUrl {
             url: "https://x.com/home".into(),
-        },
+        }),
     );
-    assert!(matches!(check, Response::UrlCheck { blocked: true }));
+    assert!(matches!(
+        check,
+        Response::Core(CoreRpcResponse::UrlCheck { blocked: true })
+    ));
 
     let hosts = std::fs::read_to_string(&hosts_path).unwrap();
     assert!(hosts.contains("127.0.0.1 localhost"));
@@ -302,13 +307,13 @@ fn desktop_meta_cosmetic_script_and_dev_sandbox_gating() {
         state_path.clone(),
         Box::new(LinuxEnforcer::new(true, None)),
     );
-    match prod.handle(Request::GetDesktopMeta) {
-        Response::DesktopMeta {
+    match prod.handle(Request::Daemon(DaemonControlRequest::GetDesktopMeta)) {
+        Response::Daemon(DaemonControlResponse::DesktopMeta {
             delay_choices,
             element_catalog,
             blocklist_presets,
             ..
-        } => {
+        }) => {
             assert!(delay_choices.contains(&5));
             assert!(!element_catalog.is_empty());
             assert!(!blocklist_presets.is_empty());
@@ -316,11 +321,11 @@ fn desktop_meta_cosmetic_script_and_dev_sandbox_gating() {
         other => panic!("expected DesktopMeta, got {other:?}"),
     }
 
-    let _ = prod.handle(Request::EnableElement {
+    let _ = prod.handle(Request::Core(CoreRpcRequest::EnableElement {
         id: "x.com|Feed".into(),
-    });
-    match prod.handle(Request::GetCosmeticScript) {
-        Response::CosmeticScript { script } => {
+    }));
+    match prod.handle(Request::Core(CoreRpcRequest::GetCosmeticScript)) {
+        Response::Core(CoreRpcResponse::CosmeticScript { script }) => {
             assert!(script.contains("__tstCosmeticsApplied"));
             assert!(script.contains("tst-rule-feedx"));
         }
@@ -328,12 +333,12 @@ fn desktop_meta_cosmetic_script_and_dev_sandbox_gating() {
     }
 
     assert!(matches!(
-        prod.handle(Request::DevFastForwardPending),
-        Response::Error { .. }
+        prod.handle(Request::Daemon(DaemonControlRequest::DevFastForwardPending)),
+        Response::Core(CoreRpcResponse::Error { .. })
     ));
     assert!(matches!(
-        prod.handle(Request::DevResetState),
-        Response::Error { .. }
+        prod.handle(Request::Daemon(DaemonControlRequest::DevResetState)),
+        Response::Core(CoreRpcResponse::Error { .. })
     ));
 
     // 2. Local DEV sandbox allows 30s-capped delays, fast-forwarding, and full state reset.
@@ -345,29 +350,29 @@ fn desktop_meta_cosmetic_script_and_dev_sandbox_gating() {
     )
     .with_dev_sandbox(true);
 
-    let _ = dev.handle(Request::RequestDelay { minutes: 60 });
-    let _ = dev.handle(Request::BlockWeb {
+    let _ = dev.handle(Request::Core(CoreRpcRequest::RequestDelay { minutes: 60 }));
+    let _ = dev.handle(Request::Core(CoreRpcRequest::BlockWeb {
         pattern: "youtube.com".into(),
-    });
+    }));
     std::thread::sleep(Duration::from_millis(20));
     // Force beyond grace by setting delay then requesting lowering to 0:
-    match dev.handle(Request::RequestDelay { minutes: 0 }) {
-        Response::Snapshot { snapshot } => {
+    match dev.handle(Request::Core(CoreRpcRequest::RequestDelay { minutes: 0 })) {
+        Response::Core(CoreRpcResponse::Snapshot { snapshot }) => {
             assert!(snapshot.pending_delay.is_some());
         }
         other => panic!("expected Snapshot, got {other:?}"),
     }
 
-    match dev.handle(Request::DevFastForwardPending) {
-        Response::Snapshot { snapshot } => {
+    match dev.handle(Request::Daemon(DaemonControlRequest::DevFastForwardPending)) {
+        Response::Core(CoreRpcResponse::Snapshot { snapshot }) => {
             assert!(snapshot.pending_delay.is_none());
             assert_eq!(snapshot.delay_minutes, 0);
         }
         other => panic!("expected Snapshot, got {other:?}"),
     }
 
-    match dev.handle(Request::DevResetState) {
-        Response::Snapshot { snapshot } => {
+    match dev.handle(Request::Daemon(DaemonControlRequest::DevResetState)) {
+        Response::Core(CoreRpcResponse::Snapshot { snapshot }) => {
             assert!(!snapshot.blocked_web.contains("youtube.com"));
         }
         other => panic!("expected Snapshot, got {other:?}"),

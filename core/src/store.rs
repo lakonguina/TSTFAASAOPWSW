@@ -9,8 +9,8 @@ use crate::catalog::{default_services, ServiceDef, BUNDLED_NITTER_LIST, NITTER_S
 use crate::cosmetics::build_cosmetic_script;
 use crate::imported::{parse_blocklist, suffix_match};
 use crate::model::{
-    Bookmark, DownloadEntry, PendingAction, PendingKind, ReconcilePlan, RuleList, ScheduleKeys,
-    Snapshot, StoreState, Window, DEFAULT_LIST_ID,
+    Bookmark, DownloadEntry, HistoryEntry, PendingAction, PendingKind, ReconcilePlan, RuleList,
+    ScheduleKeys, Snapshot, StoreState, Window, DEFAULT_LIST_ID,
 };
 use crate::pending::{at_slice, by_kind_slice, delay_slice, PendingQueue};
 use crate::time;
@@ -208,14 +208,60 @@ impl Store {
     }
 
     pub fn add_history(&mut self, url: impl Into<String>) {
+        self.add_history_entry(url, "", time::now_ms());
+    }
+
+    pub fn add_history_entry(
+        &mut self,
+        url: impl Into<String>,
+        title: impl Into<String>,
+        visited_ms: i64,
+    ) {
         let url = url.into();
+        let title = title.into();
+        if url.trim().is_empty() {
+            return;
+        }
         self.state.history.retain(|u| u != &url);
-        self.state.history.insert(0, url);
-        self.state.history.truncate(200);
+        self.state.history.insert(0, url.clone());
+        self.state.history.truncate(300);
+
+        if let Some(front) = self.state.history_entries.first_mut() {
+            if front.url == url && (visited_ms - front.visited_ms).abs() < 60_000 {
+                front.visited_ms = visited_ms;
+                if !title.trim().is_empty() {
+                    front.title = title;
+                }
+                return;
+            }
+        }
+        self.state.history_entries.insert(
+            0,
+            HistoryEntry {
+                url,
+                title,
+                visited_ms,
+            },
+        );
+        self.state.history_entries.truncate(500);
+    }
+
+    pub fn remove_history_entry(&mut self, url: &str, visited_ms: Option<i64>) {
+        if let Some(ts) = visited_ms {
+            self.state
+                .history_entries
+                .retain(|e| !(e.url == url && e.visited_ms == ts));
+        } else {
+            self.state.history_entries.retain(|e| e.url != url);
+        }
+        if !self.state.history_entries.iter().any(|e| e.url == url) {
+            self.state.history.retain(|u| u != url);
+        }
     }
 
     pub fn clear_history(&mut self) {
         self.state.history.clear();
+        self.state.history_entries.clear();
     }
 
     pub fn bookmarks(&self) -> &[Bookmark] {
@@ -227,10 +273,34 @@ impl Store {
     }
 
     pub fn add_bookmark(&mut self, url: impl Into<String>, title: impl Into<String>) {
+        self.add_bookmark_in_folder(url, title, "");
+    }
+
+    pub fn add_bookmark_in_folder(
+        &mut self,
+        url: impl Into<String>,
+        title: impl Into<String>,
+        folder: impl Into<String>,
+    ) {
         let url = url.into();
         let title = title.into();
-        self.state.bookmarks.retain(|b| b.url != url);
-        self.state.bookmarks.insert(0, Bookmark { url, title });
+        let folder = folder.into().trim().to_string();
+        let existing_idx = self.state.bookmarks.iter().position(|b| b.url == url);
+        let entry = Bookmark { url, title, folder };
+        if let Some(idx) = existing_idx {
+            self.state.bookmarks[idx] = entry;
+        } else {
+            self.state.bookmarks.insert(0, entry);
+        }
+    }
+
+    pub fn import_bookmarks(&mut self, items: Vec<Bookmark>) {
+        for item in items {
+            if item.url.trim().is_empty() {
+                continue;
+            }
+            self.add_bookmark_in_folder(item.url, item.title, item.folder);
+        }
     }
 
     pub fn remove_bookmark(&mut self, url: &str) {
@@ -1025,10 +1095,28 @@ impl Store {
     }
 
     pub fn tick_usage_for_day(&mut self, url: &str, seconds: i32, today: i32) -> Vec<String> {
+        self.tick_usage_detailed_for_day(url, seconds, today).0
+    }
+
+    /// Increments matching quota counters for `url` and returns `(newly_hidden_elements, changed)`.
+    /// When no quota matches `url`, returns `(Vec::new(), false)` without mutating state.
+    pub fn tick_usage_detailed(&mut self, url: &str, seconds: i32) -> (Vec<String>, bool) {
+        self.tick_usage_detailed_for_day(url, seconds, time::today_stamp())
+    }
+
+    pub fn tick_usage_detailed_for_day(
+        &mut self,
+        url: &str,
+        seconds: i32,
+        today: i32,
+    ) -> (Vec<String>, bool) {
         if self.state.quotas.is_empty() {
-            return Vec::new();
+            return (Vec::new(), false);
         }
         let host = url_rules::host(url);
+        if host.is_empty() {
+            return (Vec::new(), false);
+        }
         let mut candidate_keys: BTreeSet<String> = self
             .state
             .quotas
@@ -1053,11 +1141,11 @@ impl Store {
         }
 
         if candidate_keys.is_empty() {
-            return Vec::new();
+            return (Vec::new(), false);
         }
 
-        self.ensure_usage_day(today);
         let mut newly_hidden_elems = Vec::new();
+        let mut changed = false;
 
         for key in candidate_keys {
             let matched = if let Some(pattern) = key.strip_prefix("web:") {
@@ -1071,6 +1159,10 @@ impl Store {
             if !matched {
                 continue;
             }
+            if !changed {
+                self.ensure_usage_day(today);
+                changed = true;
+            }
             let before = self.state.usage_seconds.get(&key).copied().unwrap_or(0);
             let after = before + seconds;
             self.state.usage_seconds.insert(key.clone(), after);
@@ -1083,7 +1175,7 @@ impl Store {
                 }
             }
         }
-        newly_hidden_elems
+        (newly_hidden_elems, changed)
     }
 
     // -------------------------------------------------------------------------
@@ -1514,6 +1606,21 @@ impl Store {
             BTreeMap::new()
         };
 
+        let history_entries =
+            if self.state.history_entries.is_empty() && !self.state.history.is_empty() {
+                self.state
+                    .history
+                    .iter()
+                    .map(|u| HistoryEntry {
+                        url: u.clone(),
+                        title: String::new(),
+                        visited_ms: 0,
+                    })
+                    .collect()
+            } else {
+                self.state.history_entries.clone()
+            };
+
         Snapshot {
             delay_minutes: self.state.delay_minutes,
             pending_delay: self.pending_delay(),
@@ -1543,6 +1650,7 @@ impl Store {
             firewall_lockdown: self.state.firewall_lockdown,
             bookmarks: self.state.bookmarks.clone(),
             history: self.state.history.clone(),
+            history_entries,
             downloads: self.state.downloads.clone(),
             saved_tabs: self.state.saved_tabs.clone(),
             saved_tab_index: self.state.saved_tab_index,

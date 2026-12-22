@@ -3,7 +3,7 @@
   "productName": "TSTFAASAOPWSW",
   "desktopName": "tst-desktop.desktop",
   "private": true,
-  "version": "0.5.2",
+  "version": "0.6.0",
   "description": "Self-commitment browser and app/domain blocker powered by Chromium and Rust",
   "homepage": "https://github.com/lakonguina/TSTFAASAOPWSW",
   "author": "lakonguina <laury.akonguina@icloud.com>",
@@ -50,7 +50,16 @@
       "icon": "build/icon.png",
       "category": "Network;WebBrowser;Utility",
       "executableName": "tst-desktop",
+      "executableArgs": [
+        "--ozone-platform-hint=auto"
+      ],
       "syncDesktopName": true,
+      "mimeTypes": [
+        "x-scheme-handler/http",
+        "x-scheme-handler/https",
+        "text/html",
+        "application/xhtml+xml"
+      ],
       "artifactName": "TSTFAASAOPWSW_${version}_amd64.${ext}",
       "target": [
         "deb",
