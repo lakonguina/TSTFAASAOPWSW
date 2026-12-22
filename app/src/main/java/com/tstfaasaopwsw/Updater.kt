@@ -1,14 +1,17 @@
 package com.tstfaasaopwsw
 
 import android.content.Context
+import android.content.pm.PackageInstaller
 import android.os.Handler
 import android.os.Looper
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import org.json.JSONArray
 
 /**
  * Automatic update from GitHub Releases, no USB. As Device Owner, [ApkInstaller] installs
- * silently. Queries `releases/latest`: if tag `vN` is newer than [BuildConfig.VERSION_CODE],
- * downloads the attached APK and installs it.
+ * silently. Queries recent releases: if tag `vN` is newer than [BuildConfig.VERSION_CODE],
+ * downloads the attached APK, streams progress to the UI, and awaits [UpdateReceiver].
  */
 object Updater {
 
@@ -22,26 +25,59 @@ object Updater {
         Thread { runCatching { check(app) } }.apply { isDaemon = true }.start()
     }
 
-    /** Immediate user-triggered update check (bypasses the 6 h throttle and reports status). */
+    /** Immediate user-triggered update check with live download & PackageInstaller feedback. */
     fun checkNow(context: Context, onResult: (String) -> Unit) {
         val app = context.applicationContext
         val main = Handler(Looper.getMainLooper())
+        val emit = { msg: String -> main.post { onResult(msg) } }
+
         Thread {
-            val status = runCatching {
+            val finalStatus = runCatching {
                 val sp = app.getSharedPreferences(PREF, Context.MODE_PRIVATE)
                 sp.edit().putLong(K_LAST, System.currentTimeMillis()).apply()
                 val (code, url) = latestRelease()
                     ?: return@runCatching "Could not reach GitHub Releases"
                 if (code <= BuildConfig.VERSION_CODE) {
-                    "Up to date (v${BuildConfig.VERSION_NAME})"
-                } else {
-                    val apk = Downloads.toApk(app, url)
-                        ?: return@runCatching "Failed to download v$code APK"
-                    ApkInstaller.install(app, apk)
-                    "Installing update v$code…"
+                    return@runCatching "Up to date (v${BuildConfig.VERSION_NAME})"
                 }
-            }.getOrElse { "Update check failed" }
-            main.post { onResult(status) }
+
+                emit("Downloading update v$code…")
+                val apk = Downloads.toApk(app, url)
+                    ?: return@runCatching "Failed to download v$code APK"
+
+                emit("Installing update v$code (~5s)…")
+                val latch = CountDownLatch(1)
+                var installCode = -1
+                var installDetail: String? = null
+                UpdateReceiver.setListener { st, detail ->
+                    installCode = st
+                    installDetail = detail
+                    latch.countDown()
+                }
+                try {
+                    ApkInstaller.install(app, apk)
+                    val completed = latch.await(25, TimeUnit.SECONDS)
+                    if (!completed) {
+                        "Update v$code handed to Android installer…"
+                    } else {
+                        when (installCode) {
+                            PackageInstaller.STATUS_SUCCESS ->
+                                "Update v$code installed — restarting…"
+                            PackageInstaller.STATUS_PENDING_USER_ACTION ->
+                                "Confirm update v$code in Android prompt…"
+                            PackageInstaller.STATUS_FAILURE_INCOMPATIBLE ->
+                                "Install failed: APK signature mismatch with installed app"
+                            else ->
+                                "Install failed: ${installDetail ?: "code $installCode"}"
+                        }
+                    }
+                } finally {
+                    UpdateReceiver.setListener(null)
+                }
+            }.getOrElse { err ->
+                "Update check failed: ${err.message ?: "unknown error"}"
+            }
+            emit(finalStatus)
         }.apply { isDaemon = true }.start()
     }
 

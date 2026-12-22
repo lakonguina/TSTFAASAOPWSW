@@ -35,6 +35,7 @@ export interface HostEventHandlers {
   onDownloadStarted(url: string, name: string): void;
   onCosmeticScriptUpdated(): void;
   onSnapshotPushed(snapshot: Snapshot): void;
+  onUpdateStatus(status: string): void;
 }
 
 /** Abstract contract implemented by Electron, Android, and local dev preview. */
@@ -668,9 +669,13 @@ class AndroidHostBridge implements HostBridge {
         );
       } else if (eventName === 'snapshot') {
         handlers.onSnapshotPushed(payload as Snapshot);
-      } else if (eventName === 'update-result' && this.pendingUpdateResolver) {
-        this.pendingUpdateResolver(String(p['status'] ?? ''));
-        this.pendingUpdateResolver = null;
+      } else if (eventName === 'update-result') {
+        const status = String(p['status'] ?? '');
+        handlers.onUpdateStatus(status);
+        if (this.pendingUpdateResolver) {
+          this.pendingUpdateResolver(status);
+          this.pendingUpdateResolver = null;
+        }
       }
     };
     return () => {

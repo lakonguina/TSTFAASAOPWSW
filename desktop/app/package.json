@@ -3,7 +3,7 @@
   "productName": "TSTFAASAOPWSW",
   "desktopName": "tst-desktop.desktop",
   "private": true,
-  "version": "0.4.0",
+  "version": "0.4.1",
   "description": "Self-commitment browser and app/domain blocker powered by Chromium and Rust",
   "homepage": "https://github.com/lakonguina/TSTFAASAOPWSW",
   "author": "lakonguina <laury.akonguina@icloud.com>",

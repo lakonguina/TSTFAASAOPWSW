@@ -75,14 +75,14 @@ jobs:
 
       - name: Write keystore.properties (when keystore is non-empty)
         if: hashFiles('release.keystore') != ''
+        env:
+          KS_STORE_PASS: ${{ secrets.STORE_PASSWORD }}
+          KS_KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KS_KEY_PASS: ${{ secrets.KEY_PASSWORD }}
         run: |
           if [ -s release.keystore ]; then
-            cat > keystore.properties <<EOF
-          storeFile=release.keystore
-          storePassword=${{ secrets.STORE_PASSWORD }}
-          keyAlias=${{ secrets.KEY_ALIAS }}
-          keyPassword=${{ secrets.KEY_PASSWORD }}
-          EOF
+            printf 'storeFile=release.keystore\nstorePassword=%s\nkeyAlias=%s\nkeyPassword=%s\n' \
+              "${KS_STORE_PASS}" "${KS_KEY_ALIAS}" "${KS_KEY_PASS}" > keystore.properties
           fi
 
       - name: Build signed APK (versionCode from tag)

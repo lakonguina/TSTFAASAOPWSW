@@ -17,6 +17,7 @@
 /app/src/main/java/com/tstfaasaopwsw/core/tst_core_ffi.kt
 /ui/node_modules/
 /ui/dist/
+/ui/.vite/
 /desktop/app/node_modules/
 /desktop/app/dist/
 /desktop/app/release/

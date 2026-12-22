@@ -273,6 +273,10 @@ export class StoreController {
       onSnapshotPushed: (snap) => {
         this.applySnapshot(snap);
       },
+      onUpdateStatus: (status) => {
+        this.updateStatus = status;
+        this.notify();
+      },
     });
 
     const initialUrls =
