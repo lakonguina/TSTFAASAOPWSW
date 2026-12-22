@@ -1,7 +1,7 @@
 {
   "name": "@tst/ui",
   "private": true,
-  "version": "0.4.1",
+  "version": "0.5.0",
   "description": "Unified Google Chrome Material 3 WebUI (Lit + TypeScript) shared by Desktop (Electron) and Android (WebView)",
   "type": "module",
   "scripts": {

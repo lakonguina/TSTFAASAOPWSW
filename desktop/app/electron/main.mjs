@@ -360,7 +360,7 @@ async function snapshotFrom(reqObj, updatesCosmetics = false) {
   const resp = await dispatchDaemon(reqObj);
   if (updatesCosmetics) {
     await refreshCosmeticScriptCache();
-    emitUiEvent('browser:cosmetics-updated', undefined);
+    broadcastUiEvent('browser:cosmetics-updated', undefined);
   }
   if (resp.status === 'snapshot' || resp.status === 'created_list') {
     return resp.snapshot;
@@ -422,12 +422,107 @@ function fetchUrlText(targetUrl, timeoutMs = 15000) {
 // Chromium session, inline `<webview>` hardening & native Chrome context menu
 // -----------------------------------------------------------------------------
 
-let mainWindow = null;
+const browserWindows = new Set();
 
-function emitUiEvent(name, payload) {
-  if (mainWindow && !mainWindow.isDestroyed()) {
-    mainWindow.webContents.send(`tst-event:${name}`, payload);
+function ownerWindowFor(contents) {
+  if (contents) {
+    const direct = BrowserWindow.fromWebContents(contents);
+    if (direct && !direct.isDestroyed()) return direct;
+    if (contents.hostWebContents) {
+      const hostWin = BrowserWindow.fromWebContents(contents.hostWebContents);
+      if (hostWin && !hostWin.isDestroyed()) return hostWin;
+    }
   }
+  const focused = BrowserWindow.getFocusedWindow();
+  if (focused && !focused.isDestroyed()) return focused;
+  for (const w of browserWindows) {
+    if (!w.isDestroyed()) return w;
+  }
+  return null;
+}
+
+function sendToWindow(win, name, payload) {
+  const target = win && !win.isDestroyed() ? win : ownerWindowFor(null);
+  if (target && !target.isDestroyed()) {
+    target.webContents.send(`tst-event:${name}`, payload);
+  }
+}
+
+function broadcastUiEvent(name, payload) {
+  for (const win of browserWindows) {
+    if (!win.isDestroyed()) {
+      win.webContents.send(`tst-event:${name}`, payload);
+    }
+  }
+}
+
+async function createBrowserWindow({
+  initialUrl = null,
+  freshWindow = false,
+  screenX,
+  screenY,
+} = {}) {
+  const opts = {
+    width: 1220,
+    height: 800,
+    minWidth: 520,
+    minHeight: 420,
+    frame: false,
+    title: isDev ? 'TSTFAASAOPWSW [DEV]' : 'TSTFAASAOPWSW',
+    icon: path.resolve(__dirname, '../build/icon.png'),
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.cjs'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+      webviewTag: true,
+    },
+  };
+
+  if (Number.isFinite(screenX) && Number.isFinite(screenY)) {
+    opts.x = Math.max(0, Math.round(screenX - 160));
+    opts.y = Math.max(0, Math.round(screenY - 18));
+  } else {
+    const ref = BrowserWindow.getFocusedWindow();
+    if (ref && !ref.isDestroyed()) {
+      const [rx, ry] = ref.getPosition();
+      opts.x = rx + 34;
+      opts.y = ry + 34;
+    }
+  }
+
+  const win = new BrowserWindow(opts);
+  browserWindows.add(win);
+  win.on('closed', () => {
+    browserWindows.delete(win);
+  });
+
+  // Authoritatively lock down every attached `<webview>` in the main process.
+  win.webContents.on(
+    'will-attach-webview',
+    (_event, webPreferences, params) => {
+      delete webPreferences.preloadURL;
+      webPreferences.preload = path.join(__dirname, 'tab_preload.cjs');
+      webPreferences.nodeIntegration = false;
+      webPreferences.contextIsolation = true;
+      webPreferences.sandbox = true;
+      params.partition = WEBVIEW_PARTITION;
+    },
+  );
+
+  const baseUrl =
+    isDev && process.env.TST_DEV_URL
+      ? process.env.TST_DEV_URL
+      : 'app://bundle/index.html';
+  const entry = new URL(baseUrl);
+  if (freshWindow) {
+    entry.searchParams.set('freshWindow', '1');
+    if (initialUrl) {
+      entry.searchParams.set('initialUrl', String(initialUrl));
+    }
+  }
+  await win.loadURL(entry.toString());
+  return win;
 }
 
 async function configureBrowserSession() {
@@ -455,7 +550,7 @@ async function configureBrowserSession() {
       url: urlStr,
       name: fileName,
     }).catch(() => {});
-    emitUiEvent('browser:download', { url: urlStr, name: fileName });
+    broadcastUiEvent('browser:download', { url: urlStr, name: fileName });
   });
 }
 
@@ -489,13 +584,14 @@ function attachGuestWebContentsHandlers() {
 
     contents.setWindowOpenHandler(({ url }) => {
       if (url.startsWith('http://') || url.startsWith('https://')) {
-        emitUiEvent('browser:new-tab', { url });
+        sendToWindow(ownerWindowFor(contents), 'browser:new-tab', { url });
       }
       return { action: 'deny' };
     });
 
     // Native Google Chrome right-click context menu on every web tab.
     contents.on('context-menu', (_ev, params) => {
+      const hostWin = ownerWindowFor(contents);
       const template = [];
 
       if (
@@ -506,7 +602,16 @@ function attachGuestWebContentsHandlers() {
         template.push(
           {
             label: 'Open link in new tab',
-            click: () => emitUiEvent('browser:new-tab', { url: params.linkURL }),
+            click: () =>
+              sendToWindow(hostWin, 'browser:new-tab', { url: params.linkURL }),
+          },
+          {
+            label: 'Open link in new window',
+            click: () =>
+              void createBrowserWindow({
+                initialUrl: params.linkURL,
+                freshWindow: true,
+              }),
           },
           {
             label: 'Copy link address',
@@ -520,7 +625,8 @@ function attachGuestWebContentsHandlers() {
         template.push(
           {
             label: 'Open image in new tab',
-            click: () => emitUiEvent('browser:new-tab', { url: params.srcURL }),
+            click: () =>
+              sendToWindow(hostWin, 'browser:new-tab', { url: params.srcURL }),
           },
           {
             label: 'Save image',
@@ -556,7 +662,7 @@ function attachGuestWebContentsHandlers() {
           {
             label: `Search Google for “${preview}”`,
             click: () =>
-              emitUiEvent('browser:new-tab', {
+              sendToWindow(hostWin, 'browser:new-tab', {
                 url: `https://www.google.com/search?q=${encodeURIComponent(text)}`,
               }),
           },
@@ -593,8 +699,8 @@ function attachGuestWebContentsHandlers() {
         );
       }
 
-      if (template.length > 0) {
-        Menu.buildFromTemplate(template).popup({ window: mainWindow });
+      if (template.length > 0 && hostWin) {
+        Menu.buildFromTemplate(template).popup({ window: hostWin });
       }
     });
   });
@@ -633,17 +739,33 @@ function registerIpcHandlers() {
     event.returnValue = cachedCosmeticScript;
   });
 
-  ipcMain.handle('tst:window_minimize', () => mainWindow?.minimize());
-  ipcMain.handle('tst:window_toggle_maximize', () => {
-    if (!mainWindow) return false;
-    if (mainWindow.isMaximized()) {
-      mainWindow.unmaximize();
+  ipcMain.handle(
+    'tst:open_new_window',
+    async (_event, { url, screenX, screenY } = {}) => {
+      await createBrowserWindow({
+        initialUrl: url || null,
+        freshWindow: true,
+        screenX,
+        screenY,
+      });
+    },
+  );
+  ipcMain.handle('tst:window_minimize', (event) =>
+    ownerWindowFor(event.sender)?.minimize(),
+  );
+  ipcMain.handle('tst:window_toggle_maximize', (event) => {
+    const win = ownerWindowFor(event.sender);
+    if (!win) return false;
+    if (win.isMaximized()) {
+      win.unmaximize();
       return false;
     }
-    mainWindow.maximize();
+    win.maximize();
     return true;
   });
-  ipcMain.handle('tst:window_close', () => mainWindow?.close());
+  ipcMain.handle('tst:window_close', (event) =>
+    ownerWindowFor(event.sender)?.close(),
+  );
   ipcMain.handle('tst:copy_text', (_e, { text }) => {
     clipboard.writeText(String(text ?? ''));
   });
@@ -1299,41 +1421,7 @@ app.whenReady().then(async () => {
   await configureBrowserSession();
   registerIpcHandlers();
 
-  mainWindow = new BrowserWindow({
-    width: 1260,
-    height: 800,
-    minWidth: 640,
-    minHeight: 480,
-    frame: false,
-    title: isDev ? 'TSTFAASAOPWSW [DEV]' : 'TSTFAASAOPWSW',
-    icon: path.resolve(__dirname, '../build/icon.png'),
-    webPreferences: {
-      preload: path.join(__dirname, 'preload.cjs'),
-      contextIsolation: true,
-      nodeIntegration: false,
-      sandbox: true,
-      webviewTag: true,
-    },
-  });
-
-  // Authoritatively lock down every attached `<webview>` in the main process.
-  mainWindow.webContents.on(
-    'will-attach-webview',
-    (_event, webPreferences, params) => {
-      delete webPreferences.preloadURL;
-      webPreferences.preload = path.join(__dirname, 'tab_preload.cjs');
-      webPreferences.nodeIntegration = false;
-      webPreferences.contextIsolation = true;
-      webPreferences.sandbox = true;
-      params.partition = WEBVIEW_PARTITION;
-    },
-  );
-
-  if (isDev && process.env.TST_DEV_URL) {
-    await mainWindow.loadURL(process.env.TST_DEV_URL);
-  } else {
-    await mainWindow.loadURL('app://bundle/index.html');
-  }
+  await createBrowserWindow({ freshWindow: false });
 
   if (!isDev) {
     const { mode } = await resolveActiveSocket(false);

@@ -1,14 +1,18 @@
 /**
- * @fileoverview Tier 1 Google Chrome "Page Info" (`tune` icon) popover.
- * Lets the user control blocking, distraction-free cosmetic rules, path blocks,
- * list assignment, and schedule for the currently open website in 1 click.
+ * @fileoverview Tier 1 Google Chrome Site Controls (`tune` icon):
+ * - Desktop: floating Page Info popover anchored under the Omnibox.
+ * - Android: thumb-friendly Material 3 Bottom Sheet with drag handle.
  */
 
 import {html, nothing, type TemplateResult} from 'lit';
 
 import {CHROME_ICONS} from '../icons/chrome_icons.ts';
 import type {StoreController} from '../state/store_controller.ts';
-import {assignedListForFacet, formatScheduleSummary} from '../utils/format.ts';
+import {
+  assignedListForFacet,
+  displayListName,
+  formatScheduleSummary,
+} from '../utils/format.ts';
 import {hostOf, isHttpUrl, matchesDomain, pathOf} from '../utils/url.ts';
 import {renderCommitmentSwitch} from './tst-switch.ts';
 
@@ -18,14 +22,21 @@ export function renderSitePopover(store: StoreController): TemplateResult {
   if (!snap || !store.sitePopoverOpen) {
     return html`${nothing}`;
   }
+  const isMobile = store.hostInfo.platform === 'android';
 
   const domain = hostOf(tab.url);
   if (!isHttpUrl(tab.url) || !domain) {
     return html`
-      <div class="cr-popover cr-site-popover" role="dialog" aria-label="Site controls">
-        <div class="cr-row-title">Internal browser page</div>
-        <div class="cr-row-subtitle" style="margin:4px 0 12px">
-          Open any website to manage its feed filters, daily timer, or blocking rules here.
+      <div
+        class="cr-popover cr-site-popover"
+        role="dialog"
+        aria-label="Site controls"
+      >
+        ${isMobile ? html`<div class="cr-sheet-handle"></div>` : nothing}
+        <div class="cr-row-title">New tab page</div>
+        <div class="cr-row-subtitle" style="margin:4px 0 14px">
+          Open any website to hide its feed, set a daily limit, or block it
+          here.
         </div>
         <button
           type="button"
@@ -33,7 +44,7 @@ export function renderSitePopover(store: StoreController): TemplateResult {
           style="width:100%"
           @click=${() => store.openSidePanel('focus')}
         >
-          ${CHROME_ICONS.lists}
+          ${CHROME_ICONS.shield}
           <span>Open Blocking</span>
         </button>
       </div>
@@ -59,40 +70,54 @@ export function renderSitePopover(store: StoreController): TemplateResult {
   );
 
   return html`
-    <div class="cr-popover cr-site-popover" role="dialog" aria-label="Site controls">
-      <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:12px">
+    <div
+      class="cr-popover cr-site-popover"
+      role="dialog"
+      aria-label="Site controls"
+    >
+      ${isMobile ? html`<div class="cr-sheet-handle"></div>` : nothing}
+      <div
+        style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:12px"
+      >
         <div style="min-width:0">
-          <div style="font-size:14.5px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">
+          <div
+            style="font-size:15px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap"
+          >
             ${domain}
           </div>
           <div class="cr-row-subtitle">${scheduleSummary}</div>
         </div>
-        <select
-          class="cr-side-select"
-          style="flex:0 0 auto;width:auto;max-width:136px;height:30px;font-size:12px"
-          title="Assigned list"
-          @change=${(e: Event) => {
-            const val = (e.target as HTMLSelectElement).value;
-            void store.assignFacetToList(webFacet, val);
-          }}
-        >
-          ${editableLists.map(
-            (list) => html`
-              <option value=${list.id} ?selected=${list.id === currentListId}>
-                ${list.is_default && list.name.toLowerCase() === 'my rules'
-                  ? 'Default rules'
-                  : list.name}
-              </option>
-            `,
-          )}
-        </select>
+        ${editableLists.length > 1
+          ? html`
+              <select
+                class="cr-side-select"
+                style="flex:0 0 auto;width:auto;max-width:136px;height:30px;font-size:12px"
+                title="Assigned list"
+                @change=${(e: Event) => {
+                  const val = (e.target as HTMLSelectElement).value;
+                  void store.assignFacetToList(webFacet, val);
+                }}
+              >
+                ${editableLists.map(
+                  (list) => html`
+                    <option
+                      value=${list.id}
+                      ?selected=${list.id === currentListId}
+                    >
+                      ${displayListName(list)}
+                    </option>
+                  `,
+                )}
+              </select>
+            `
+          : nothing}
       </div>
 
       <div class="cr-card">
         <div class="cr-row">
           <div class="cr-row-body">
             <div class="cr-row-title">Block website</div>
-            <div class="cr-row-subtitle">Blocks ${domain} across browser &amp; DNS</div>
+            <div class="cr-row-subtitle">Blocks ${domain} on this device</div>
           </div>
           ${renderCommitmentSwitch({
             locked: isSiteBlocked,
@@ -100,7 +125,7 @@ export function renderSitePopover(store: StoreController): TemplateResult {
             busy: store.isRuleBusy(webFacet),
             nowMs: store.nowMs,
             ariaLabel: `Block ${domain}`,
-            onLock: () => void store.setWebBlocked(domain, true),
+            onLock: () => store.requestLockWeb(domain),
             onUnlock: () => void store.setWebBlocked(domain, false),
           })}
         </div>
@@ -109,8 +134,8 @@ export function renderSitePopover(store: StoreController): TemplateResult {
           ? html`
               <div class="cr-row">
                 <div class="cr-row-body">
-                  <div class="cr-row-title">Block path ${currentPath}</div>
-                  <div class="cr-row-subtitle">Only lock this section</div>
+                  <div class="cr-row-title">Block page ${currentPath}</div>
+                  <div class="cr-row-subtitle">Only block this section</div>
                 </div>
                 ${renderCommitmentSwitch({
                   locked: isPathBlocked,
@@ -118,7 +143,7 @@ export function renderSitePopover(store: StoreController): TemplateResult {
                   busy: store.isRuleBusy(`web:${pathPattern}`),
                   nowMs: store.nowMs,
                   ariaLabel: `Block ${pathPattern}`,
-                  onLock: () => void store.addPathRule(pathPattern),
+                  onLock: () => store.requestLockPathRule(pathPattern),
                   onUnlock: () => void store.deletePathRule(pathPattern),
                 })}
               </div>
@@ -129,7 +154,7 @@ export function renderSitePopover(store: StoreController): TemplateResult {
       ${siteElements.length > 0
         ? html`
             <div class="cr-section-label" style="margin:14px 2px 6px">
-              Hide distractions on ${domain}
+              Hide distracting parts
             </div>
             <div class="cr-card">
               ${siteElements.map((elem) => {
@@ -138,7 +163,7 @@ export function renderSitePopover(store: StoreController): TemplateResult {
                 return html`
                   <div class="cr-row">
                     <div class="cr-row-body">
-                      <div class="cr-row-title">${elem.name}</div>
+                      <div class="cr-row-title">Hide ${elem.name}</div>
                     </div>
                     ${renderCommitmentSwitch({
                       locked: enabled,
@@ -146,7 +171,7 @@ export function renderSitePopover(store: StoreController): TemplateResult {
                       busy: store.isRuleBusy(`elem:${elemId}`),
                       nowMs: store.nowMs,
                       ariaLabel: `Hide ${elem.name}`,
-                      onLock: () => void store.setElementEnabled(elemId, true),
+                      onLock: () => store.requestLockElement(elemId, elem.name),
                       onUnlock: () =>
                         void store.setElementEnabled(elemId, false),
                     })}
@@ -170,7 +195,7 @@ export function renderSitePopover(store: StoreController): TemplateResult {
             })}
         >
           ${CHROME_ICONS.schedule}
-          <span>Hours &amp; Quota</span>
+          <span>Daily limit</span>
         </button>
         <button
           type="button"
@@ -178,8 +203,8 @@ export function renderSitePopover(store: StoreController): TemplateResult {
           style="flex:1"
           @click=${() => store.openSidePanel('focus')}
         >
-          ${CHROME_ICONS.sidePanel}
-          <span>Blocking</span>
+          ${CHROME_ICONS.shield}
+          <span>All blocks</span>
         </button>
       </div>
     </div>

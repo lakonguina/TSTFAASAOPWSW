@@ -1,10 +1,17 @@
 /**
  * @fileoverview Root `<tst-app>` Lit Web Component orchestrating the Google
- * Chrome Material 3 browser shell, persistent live `<webview>` pool (Desktop),
- * transparent native WebView viewport integration (Android), and shortcuts.
+ * Chrome Material 3 browser shell, persistent live `<webview>` pool (Desktop
+ * including media audio/mute events), transparent native WebView viewport
+ * integration (Android), and Chrome keyboard shortcuts.
  */
 
-import {html, LitElement, nothing, type PropertyValues, type TemplateResult} from 'lit';
+import {
+  html,
+  LitElement,
+  nothing,
+  type PropertyValues,
+  type TemplateResult,
+} from 'lit';
 import {customElement} from 'lit/decorators.js';
 import {repeat} from 'lit/directives/repeat.js';
 
@@ -26,6 +33,7 @@ import {
   renderDesktopTabStrip,
   renderFindBar,
   renderMobileTabGrid,
+  renderTabContextMenu,
 } from './tst-chrome-bars.ts';
 import {renderModalDialog} from './tst-dialogs.ts';
 import {renderBlockedPage, renderNewTabPage} from './tst-new-tab.ts';
@@ -34,7 +42,7 @@ import {renderSidePanel} from './tst-side-panel.ts';
 import {renderSitePopover} from './tst-site-popover.ts';
 
 const MOBILE_CHROME_UA =
-  'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36';
+  'Mozilla/5.0 (Linux; Android 14; Pixel 9) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36';
 
 interface ElectronWebviewElement extends HTMLElement {
   src: string;
@@ -48,6 +56,9 @@ interface ElectronWebviewElement extends HTMLElement {
   goForward(): void;
   getURL(): string;
   setZoomFactor(factor: number): void;
+  setAudioMuted(muted: boolean): void;
+  isAudioMuted(): boolean;
+  isCurrentlyAudible(): boolean;
   setUserAgent(ua: string): void;
   getUserAgent(): string;
   findInPage(
@@ -114,7 +125,7 @@ export class TstAppElement extends LitElement implements InlineWebviewDriver {
   }
 
   // ---------------------------------------------------------------------------
-  // Inline Electron `<webview>` Driver (0ms tab switch, zero DOM teardown)
+  // Inline Electron `<webview>` Driver (0ms tab switch + audio/mute tracking)
   // ---------------------------------------------------------------------------
 
   private getWebview(tabId: string): ElectronWebviewElement | null {
@@ -124,7 +135,9 @@ export class TstAppElement extends LitElement implements InlineWebviewDriver {
   }
 
   private wireWebviewElements(): void {
-    const els = this.querySelectorAll<ElectronWebviewElement>('webview[data-tab-id]');
+    const els = this.querySelectorAll<ElectronWebviewElement>(
+      'webview[data-tab-id]',
+    );
     els.forEach((wv) => {
       if (this.boundWebviews.has(wv)) {
         return;
@@ -141,6 +154,23 @@ export class TstAppElement extends LitElement implements InlineWebviewDriver {
           });
         } catch {}
       };
+
+      wv.addEventListener('dom-ready', () => {
+        const tab = this.store.tabs.find((t) => t.id === tabId);
+        if (tab?.muted) {
+          try {
+            wv.setAudioMuted(true);
+          } catch {}
+        }
+      });
+
+      wv.addEventListener('media-started-playing', () => {
+        this.store.applyNativeTabEvent({tabId, audible: true});
+      });
+
+      wv.addEventListener('media-paused', () => {
+        this.store.applyNativeTabEvent({tabId, audible: false});
+      });
 
       wv.addEventListener('did-start-loading', () => {
         this.store.applyNativeTabEvent({tabId, loading: true, progress: 25});
@@ -286,6 +316,14 @@ export class TstAppElement extends LitElement implements InlineWebviewDriver {
     } catch {}
   }
 
+  setAudioMuted(tabId: string, muted: boolean): void {
+    const wv = this.getWebview(tabId);
+    if (!wv) return;
+    try {
+      wv.setAudioMuted(muted);
+    } catch {}
+  }
+
   setDesktopMode(tabId: string, desktopMode: boolean): void {
     const wv = this.getWebview(tabId);
     if (!wv) return;
@@ -338,32 +376,37 @@ export class TstAppElement extends LitElement implements InlineWebviewDriver {
 
   private readonly handleGlobalKeyDown = (e: KeyboardEvent): void => {
     const ctrl = e.ctrlKey || e.metaKey;
-    if (ctrl && !e.shiftKey && e.key.toLowerCase() === 't') {
+    const keyLower = e.key.toLowerCase();
+
+    if (ctrl && !e.shiftKey && keyLower === 't') {
       e.preventDefault();
       void this.store.openTab(NEW_TAB_URL, true);
-    } else if (ctrl && e.shiftKey && e.key.toLowerCase() === 't') {
+    } else if (ctrl && !e.shiftKey && keyLower === 'n') {
+      e.preventDefault();
+      this.store.openNewWindow(NEW_TAB_URL);
+    } else if (ctrl && e.shiftKey && keyLower === 't') {
       e.preventDefault();
       this.store.reopenClosedTab();
-    } else if (ctrl && !e.shiftKey && e.key.toLowerCase() === 'w') {
+    } else if (ctrl && !e.shiftKey && keyLower === 'w') {
       e.preventDefault();
       this.store.closeTab(this.store.activeTabId);
+    } else if (ctrl && !e.shiftKey && keyLower === 'm') {
+      e.preventDefault();
+      this.store.toggleTabMuted(this.store.activeTabId);
+    } else if (ctrl && !e.shiftKey && /^[1-9]$/.test(e.key)) {
+      e.preventDefault();
+      this.store.selectTabByOrdinal(Number(e.key) - 1);
     } else if (ctrl && e.key === 'Tab') {
       e.preventDefault();
       this.store.cycleTab(e.shiftKey ? -1 : 1);
-    } else if (
-      (ctrl && e.key.toLowerCase() === 'l') ||
-      (e.altKey && e.key.toLowerCase() === 'd')
-    ) {
+    } else if ((ctrl && keyLower === 'l') || (e.altKey && keyLower === 'd')) {
       e.preventDefault();
       const input = document.getElementById(
         'cr-omnibox-input',
       ) as HTMLInputElement | null;
       input?.focus();
       input?.select();
-    } else if (
-      (ctrl && e.key.toLowerCase() === 'r') ||
-      e.key === 'F5'
-    ) {
+    } else if ((ctrl && keyLower === 'r') || e.key === 'F5') {
       e.preventDefault();
       this.store.reloadOrStop();
     } else if (e.altKey && e.key === 'ArrowLeft') {
@@ -372,19 +415,19 @@ export class TstAppElement extends LitElement implements InlineWebviewDriver {
     } else if (e.altKey && e.key === 'ArrowRight') {
       e.preventDefault();
       this.store.goForward();
-    } else if (ctrl && e.key.toLowerCase() === 'f') {
+    } else if (ctrl && keyLower === 'f') {
       e.preventDefault();
       this.store.openFindBar();
       queueMicrotask(() => {
         document.getElementById('cr-find-input')?.focus();
       });
-    } else if (ctrl && e.key.toLowerCase() === 'd') {
+    } else if (ctrl && keyLower === 'd') {
       e.preventDefault();
       void this.store.toggleBookmarkActiveTab();
-    } else if (ctrl && e.key.toLowerCase() === 'h') {
+    } else if (ctrl && keyLower === 'h') {
       e.preventDefault();
       this.store.toggleSidePanel('history');
-    } else if (ctrl && e.key.toLowerCase() === 'j') {
+    } else if (ctrl && keyLower === 'j') {
       e.preventDefault();
       this.store.toggleSidePanel('downloads');
     } else if (ctrl && (e.key === '+' || e.key === '=')) {
@@ -399,7 +442,11 @@ export class TstAppElement extends LitElement implements InlineWebviewDriver {
     } else if (e.key === 'Escape') {
       if (this.store.dialog.kind !== 'none') {
         this.store.closeDialog();
-      } else if (this.store.sitePopoverOpen || this.store.appMenuOpen) {
+      } else if (
+        this.store.sitePopoverOpen ||
+        this.store.appMenuOpen ||
+        this.store.tabContextMenu !== null
+      ) {
         this.store.closeTransientMenus();
         this.requestUpdate();
       } else if (this.store.findBarOpen) {
@@ -419,6 +466,7 @@ export class TstAppElement extends LitElement implements InlineWebviewDriver {
     const hasClickAway =
       this.store.sitePopoverOpen ||
       this.store.appMenuOpen ||
+      this.store.tabContextMenu !== null ||
       this.store.omniboxFocused ||
       (isMobile && this.store.sidePanelOpen);
 
@@ -491,7 +539,12 @@ export class TstAppElement extends LitElement implements InlineWebviewDriver {
         ${hasClickAway
           ? html`
               <div
-                class="cr-click-away"
+                class="cr-click-away ${isMobile &&
+                (this.store.sidePanelOpen ||
+                  this.store.sitePopoverOpen ||
+                  this.store.appMenuOpen)
+                  ? 'has-scrim'
+                  : ''}"
                 @mousedown=${() => {
                   this.store.closeTransientMenus();
                   if (isMobile && this.store.sidePanelOpen) {
@@ -506,6 +559,7 @@ export class TstAppElement extends LitElement implements InlineWebviewDriver {
         ${isMobile ? renderSidePanel(this.store) : nothing}
         ${renderSitePopover(this.store)}
         ${renderAppMenu(this.store)}
+        ${renderTabContextMenu(this.store)}
         ${renderMobileTabGrid(this.store)}
         ${renderModalDialog(this.store)}
 

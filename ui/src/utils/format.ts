@@ -1,6 +1,6 @@
 /**
- * @fileoverview Pure formatting and domain-aggregation helpers for delays,
- * live countdowns, daily quotas, schedules, and unified service catalogs.
+ * @fileoverview Pure formatting, system-utility safety classification, and
+ * unified catalog helpers shared across Desktop and Android.
  */
 
 import type {
@@ -12,10 +12,10 @@ import type {
 } from '../model/types.ts';
 import {hostOf} from './url.ts';
 
-/** Formats a reflection delay in minutes (respecting 30s local DEV sandbox). */
+/** Formats a reflection wait time in minutes (respecting 30s local DEV sandbox). */
 export function formatDelay(minutes: number, isDevSandbox = false): string {
   if (minutes <= 0) {
-    return 'None';
+    return 'Off';
   }
   if (isDevSandbox) {
     return `${Math.min(30, minutes)} sec (DEV)`;
@@ -25,6 +25,9 @@ export function formatDelay(minutes: number, isDevSandbox = false): string {
   }
   if (minutes < 60) {
     return `${minutes} min`;
+  }
+  if (minutes === 1440) {
+    return '24 hours';
   }
   if (minutes % 60 === 0) {
     return `${minutes / 60} h`;
@@ -77,10 +80,10 @@ export function formatScheduleSummary(
   usedSeconds = 0,
 ): string {
   const hoursLabel = windowRule
-    ? `${minutesToHhMm(windowRule.start_min)}–${minutesToHhMm(windowRule.end_min)}`
-    : 'Always allowed';
+    ? `Allowed ${minutesToHhMm(windowRule.start_min)}–${minutesToHhMm(windowRule.end_min)}`
+    : 'Anytime';
   if (quotaMinutes === undefined) {
-    return windowRule ? `${hoursLabel} · No daily limit` : 'No schedule limit';
+    return windowRule ? hoursLabel : 'No time limit';
   }
   const remainingSec = Math.max(0, quotaMinutes * 60 - usedSeconds);
   let remainingLabel = '';
@@ -91,7 +94,9 @@ export function formatScheduleSummary(
   } else {
     remainingLabel = `${Math.ceil(remainingSec / 60)} min left`;
   }
-  return `${hoursLabel} · ${quotaMinutes} min/day (${remainingLabel})`;
+  return windowRule
+    ? `${hoursLabel} · ${quotaMinutes}m/day (${remainingLabel})`
+    : `${quotaMinutes} min/day (${remainingLabel})`;
 }
 
 /** Returns remaining quota seconds for a domain (checking direct + list quota). */
@@ -139,7 +144,27 @@ export function assignedListForFacet(facet: string, snap: Snapshot): string {
   return 'default';
 }
 
-/** Returns true when `facet` (`app:..`, `web:..`, `elem:..`) is active. */
+/** Returns the human display name of a RuleList (`"Default"` for built-in default). */
+export function displayListName(list: {
+  readonly is_default: boolean;
+  readonly name: string;
+}): string {
+  if (list.is_default && list.name.toLowerCase() === 'my rules') {
+    return 'Default';
+  }
+  return list.name;
+}
+
+/** Computes the exact wait time in minutes governing `facet` (`tst_core` parity). */
+export function effectiveDelayForFacet(facet: string, snap: Snapshot): number {
+  const listId = facet.startsWith('list:')
+    ? facet.slice(5)
+    : assignedListForFacet(facet, snap);
+  const override = snap.list_delays[listId];
+  return override !== undefined ? override : snap.delay_minutes;
+}
+
+/** Returns true when `facet` (`app:..`, `web:..`, `elem:..`) is locked. */
 export function isFacetActive(facet: string, snap: Snapshot): boolean {
   if (facet.startsWith('app:')) {
     return snap.blocked_apps.includes(facet.slice(4));
@@ -158,7 +183,7 @@ export function formatFacetLabel(
   facet: string,
   snap: Snapshot,
   installedApps: readonly InstalledApp[],
-): {readonly kind: 'App' | 'Web' | 'Element'; readonly label: string} {
+): {readonly kind: 'App' | 'Website' | 'Filter'; readonly label: string} {
   if (facet.startsWith('app:')) {
     const appId = facet.slice(4);
     const installed = installedApps.find((a) => a.app_id === appId);
@@ -171,17 +196,150 @@ export function formatFacetLabel(
     return {kind: 'App', label: svc ? svc.label : appId};
   }
   if (facet.startsWith('web:')) {
-    return {kind: 'Web', label: facet.slice(4)};
+    return {kind: 'Website', label: facet.slice(4)};
   }
   if (facet.startsWith('elem:')) {
     const raw = facet.slice(5);
     const [site, name] = raw.split('|');
     return {
-      kind: 'Element',
-      label: name ? `${site} · ${name}` : raw,
+      kind: 'Filter',
+      label: name ? `${site} · Hide ${name}` : raw,
     };
   }
-  return {kind: 'Web', label: facet};
+  return {kind: 'Website', label: facet};
+}
+
+const LINUX_SYSTEM_APP_IDS: ReadonlySet<string> = new Set([
+  'nm-connection-editor',
+  'gnome-control-center',
+  'systemsettings',
+  'systemsettings5',
+  'systemsettings6',
+  'gnome-disks',
+  'gparted',
+  'baobab',
+  'gnome-system-monitor',
+  'ksysguard',
+  'plasma-systemmonitor',
+  'gnome-terminal',
+  'kgx',
+  'konsole',
+  'xfce4-terminal',
+  'xterm',
+  'uxterm',
+  'nautilus',
+  'dolphin',
+  'thunar',
+  'nemo',
+  'pcmanfm',
+  'ibus-setup',
+  'im-config',
+  'malcontent-control',
+  'seahorse',
+  'gnome-tweaks',
+  'gnome-logs',
+  'dconf-editor',
+  'pavucontrol',
+  'blueman-manager',
+  'timeshift-gtk',
+  'software-properties-gtk',
+  'gnome-software',
+  'discover',
+  'synaptic',
+  'yelp',
+  'evince',
+  'okular',
+  'loupe',
+  'eog',
+  'file-roller',
+  'ark',
+  'simple-scan',
+  'gnome-calculator',
+  'kcalc',
+  'gnome-calendar',
+  'gnome-characters',
+  'gnome-clocks',
+  'gnome-connections',
+  'gnome-contacts',
+  'gnome-font-viewer',
+  'gnome-maps',
+  'gnome-tour',
+  'gnome-weather',
+  'snapshot',
+  'cheese',
+]);
+
+const LINUX_SYSTEM_LABEL_PATTERNS: readonly RegExp[] = [
+  /^advanced network configuration$/i,
+  /^(gnome |kde )?system (settings|monitor)$/i,
+  /^settings$/i,
+  /^parental controls$/i,
+  /^input method$/i,
+  /^ibus preferences$/i,
+  /^passwords and keys$/i,
+  /^disks?$/i,
+  /^disk usage analyzer$/i,
+  /^terminal$/i,
+  /^files$/i,
+  /^help$/i,
+  /^software$/i,
+  /^tweaks$/i,
+  /^logs$/i,
+];
+
+const ANDROID_SYSTEM_PACKAGES: ReadonlySet<string> = new Set([
+  'com.android.settings',
+  'com.android.dialer',
+  'com.google.android.dialer',
+  'com.android.contacts',
+  'com.google.android.contacts',
+  'com.android.documentsui',
+  'com.google.android.documentsui',
+  'com.google.android.apps.nbu.files',
+  'com.android.packageinstaller',
+  'com.google.android.packageinstaller',
+  'com.google.android.permissioncontroller',
+  'com.android.permissioncontroller',
+  'com.google.android.apps.safetyhub',
+  'com.google.android.gms',
+  'com.android.vending',
+  'com.google.android.deskclock',
+  'com.google.android.calculator',
+  'com.google.android.calendar',
+  'com.google.android.GoogleCamera',
+  'com.google.android.inputmethod.latin',
+  'com.google.android.apps.restore',
+  'com.google.android.apps.pixel.support',
+  'com.google.android.apps.wallpaper',
+  'com.google.android.apps.wellbeing',
+  'com.android.stk',
+]);
+
+/**
+ * Classifies OS configuration / administrative utilities so they stay hidden
+ * by default behind "Show system tools", preventing dangerous accidental locks.
+ */
+export function isSystemUtilityApp(
+  appId: string,
+  label: string,
+  platform: HostPlatform,
+): boolean {
+  const id = appId.trim().toLowerCase();
+  const cleanLabel = label.trim();
+  if (platform === 'android') {
+    if (ANDROID_SYSTEM_PACKAGES.has(id)) {
+      return true;
+    }
+    return (
+      id.startsWith('com.android.') &&
+      id !== 'com.android.chrome' &&
+      !id.includes('browser')
+    );
+  }
+  if (LINUX_SYSTEM_APP_IDS.has(id)) {
+    return true;
+  }
+  return LINUX_SYSTEM_LABEL_PATTERNS.some((re) => re.test(cleanLabel));
 }
 
 /** Unified service row combining catalog services, OS apps, and custom domains. */
@@ -191,9 +349,10 @@ export interface UnifiedServiceItem {
   readonly domain: string | null;
   readonly appIds: readonly string[];
   readonly customPathRules: readonly string[];
+  readonly isSystemTool: boolean;
 }
 
-/** Builds the sorted unified catalog for the active platform. */
+/** Builds the sorted unified catalog (`Sites & apps`) for the active platform. */
 export function buildUnifiedServices(
   snap: Snapshot,
   installedApps: readonly InstalledApp[],
@@ -205,9 +364,7 @@ export function buildUnifiedServices(
   const items: UnifiedServiceItem[] = [];
 
   const pathRulesFor = (domain: string): string[] =>
-    snap.user_rules.filter(
-      (r) => hostOf(r) === domain && r.includes('/'),
-    );
+    snap.user_rules.filter((r) => hostOf(r) === domain && r.includes('/'));
 
   for (const svc of snap.services) {
     const baseApps =
@@ -232,6 +389,7 @@ export function buildUnifiedServices(
       domain: svc.domain,
       appIds: mergedApps,
       customPathRules: svc.domain ? pathRulesFor(svc.domain) : [],
+      isSystemTool: false,
     });
   }
 
@@ -244,6 +402,7 @@ export function buildUnifiedServices(
         domain: null,
         appIds: [app.app_id],
         customPathRules: [],
+        isSystemTool: isSystemUtilityApp(app.app_id, app.label, platform),
       });
     }
   }
@@ -257,6 +416,7 @@ export function buildUnifiedServices(
         domain: null,
         appIds: [blockedId],
         customPathRules: [],
+        isSystemTool: isSystemUtilityApp(blockedId, blockedId, platform),
       });
     }
   }
@@ -275,6 +435,7 @@ export function buildUnifiedServices(
       domain,
       appIds: [],
       customPathRules: pathRulesFor(domain),
+      isSystemTool: false,
     });
   }
 
@@ -307,6 +468,7 @@ export function buildUnifiedServices(
       domain: candidateDomain,
       appIds: [],
       customPathRules: pathRulesFor(candidateDomain),
+      isSystemTool: false,
     });
   }
   return filtered;

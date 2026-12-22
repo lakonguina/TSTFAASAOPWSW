@@ -1,8 +1,9 @@
 /**
- * @fileoverview Tier 3 Google Chrome Settings internal page (`tst://settings`),
- * modeled after `chrome://settings` with Commitment, Material You Appearance
- * ("Customize Chrome"), Applications, Lists & Blocklists, Network & DNS,
- * About & Updates, and isolated DEV sandbox tools.
+ * @fileoverview Tier 3 Google Chrome Settings internal page (`tst://settings`).
+ *
+ * Strictly scoped to global browser & device preferences (Wait time, Material You
+ * Appearance, Device Protection, About & Updates, and DEV tools) — zero
+ * duplication with the `Blocking` panel.
  */
 
 import {html, nothing, type TemplateResult} from 'lit';
@@ -15,14 +16,7 @@ import type {
   ThemeSeed,
 } from '../model/types.ts';
 import type {StoreController} from '../state/store_controller.ts';
-import {
-  assignedListForFacet,
-  formatCountdown,
-  formatDelay,
-  formatScheduleSummary,
-} from '../utils/format.ts';
-import {renderAppIconTile, renderListSummaryRow} from './tst-side-panel.ts';
-import {renderCommitmentSwitch} from './tst-switch.ts';
+import {formatCountdown, formatDelay} from '../utils/format.ts';
 
 export function renderSettingsPage(store: StoreController): TemplateResult {
   const snap = store.snapshot;
@@ -35,24 +29,20 @@ export function renderSettingsPage(store: StoreController): TemplateResult {
     label: string;
     icon: TemplateResult | unknown;
   }> = [
-    {id: 'commitment', label: 'Commitment', icon: CHROME_ICONS.schedule},
+    {id: 'commitment', label: 'Wait time', icon: CHROME_ICONS.schedule},
     {id: 'appearance', label: 'Appearance', icon: CHROME_ICONS.palette},
-    {id: 'apps', label: 'Applications', icon: CHROME_ICONS.apps},
-    {id: 'lists', label: 'Lists & Blocklists', icon: CHROME_ICONS.lists},
-    {id: 'network', label: 'Network & DNS', icon: CHROME_ICONS.shield},
-    {id: 'about', label: 'About & Updates', icon: CHROME_ICONS.info},
+    {id: 'network', label: 'Protection', icon: CHROME_ICONS.shield},
+    {id: 'about', label: 'About', icon: CHROME_ICONS.info},
   ];
   if (store.hostInfo.isDev) {
-    navItems.push({id: 'dev', label: 'Developer DEV', icon: CHROME_ICONS.bug});
+    navItems.push({id: 'dev', label: 'Developer', icon: CHROME_ICONS.bug});
   }
 
   return html`
     <div class="cr-internal-page">
       <div class="cr-settings-layout">
         <nav class="cr-settings-rail" aria-label="Settings sections">
-          <div style="font-size:18px;font-weight:700;padding:4px 14px 14px">
-            Settings
-          </div>
+          <div class="cr-settings-rail-title">Settings</div>
           ${navItems.map(
             (item) => html`
               <button
@@ -71,31 +61,27 @@ export function renderSettingsPage(store: StoreController): TemplateResult {
 
         <main class="cr-settings-main">
           ${store.settingsSection === 'commitment'
-            ? renderCommitmentSettings(store, snap)
+            ? renderWaitTimeSettings(store, snap)
             : store.settingsSection === 'appearance'
               ? renderAppearanceSettings(store)
-              : store.settingsSection === 'apps'
-                ? renderAppsSettings(store, snap)
-                : store.settingsSection === 'lists'
-                  ? renderListsSettings(store, snap)
-                  : store.settingsSection === 'network'
-                    ? renderNetworkSettings(store, snap)
-                    : store.settingsSection === 'dev' && store.hostInfo.isDev
-                      ? renderDevSettings(store)
-                      : renderAboutSettings(store)}
+              : store.settingsSection === 'network'
+                ? renderProtectionSettings(store, snap)
+                : store.settingsSection === 'dev' && store.hostInfo.isDev
+                  ? renderDevSettings(store)
+                  : renderAboutSettings(store)}
         </main>
       </div>
     </div>
   `;
 }
 
-function renderCommitmentSettings(
+function renderWaitTimeSettings(
   store: StoreController,
   snap: Snapshot,
 ): TemplateResult {
   const pendingDelay = snap.pending_delay;
   return html`
-    <div class="cr-section-header">One-way Commitment</div>
+    <div class="cr-section-header">Unlock wait time</div>
     <div class="cr-card">
       <div
         class="cr-row clickable"
@@ -103,19 +89,19 @@ function renderCommitmentSettings(
           store.openDialog({
             kind: 'delay',
             listId: null,
-            title: 'Global reflection delay',
+            title: 'Default unlock wait time',
           })}
       >
         <span class="cr-icon-tile blue">${CHROME_ICONS.schedule}</span>
         <div class="cr-row-body">
-          <div class="cr-row-title">Global reflection delay</div>
+          <div class="cr-row-title">Default unlock wait time</div>
           <div class="cr-row-subtitle">
-            Tightening rules is immediate. Loosening always waits out this cooldown.
+            Blocking is instant. Unblocking a site or app waits out this timer.
           </div>
           ${pendingDelay !== null
             ? html`<div style="margin-top:6px">
                 <span class="cr-pending-chip">
-                  Lowering to ${formatDelay(pendingDelay[0], store.isDevSandbox)}
+                  Changes to ${formatDelay(pendingDelay[0], store.isDevSandbox)}
                   in ${formatCountdown(pendingDelay[1], store.nowMs)}
                 </span>
               </div>`
@@ -126,13 +112,27 @@ function renderCommitmentSettings(
         </span>
         ${CHROME_ICONS.chevronRight}
       </div>
+
+      <div
+        class="cr-row clickable"
+        @click=${() => store.openSidePanel('focus')}
+      >
+        <span class="cr-icon-tile surface">${CHROME_ICONS.shield}</span>
+        <div class="cr-row-body">
+          <div class="cr-row-title">Manage blocked sites, apps &amp; lists</div>
+          <div class="cr-row-subtitle">
+            All websites, feed filters, apps, and schedules live in Blocking.
+          </div>
+        </div>
+        ${CHROME_ICONS.chevronRight}
+      </div>
     </div>
   `;
 }
 
 function renderAppearanceSettings(store: StoreController): TemplateResult {
   const modes: Array<{id: ColorMode; label: string}> = [
-    {id: 'system', label: 'Device default'},
+    {id: 'system', label: 'Auto'},
     {id: 'light', label: 'Light'},
     {id: 'dark', label: 'Dark'},
   ];
@@ -161,30 +161,30 @@ function renderAppearanceSettings(store: StoreController): TemplateResult {
     {
       id: 'lavender',
       name: 'Lavender',
-      subtitle: 'Material violet',
+      subtitle: 'Soft violet',
       topColor: '#6750a4',
       bottomColor: '#eaddff',
     },
     {
       id: 'terracotta',
       name: 'Terracotta',
-      subtitle: 'Warm slate',
+      subtitle: 'Warm earth',
       topColor: '#9c4327',
       bottomColor: '#ffdbd0',
     },
   ];
 
   return html`
-    <div class="cr-section-header">Appearance &amp; Material You</div>
+    <div class="cr-section-header">Appearance</div>
     <div class="cr-card">
       <div class="cr-row" style="flex-wrap:wrap">
         <div class="cr-row-body">
-          <div class="cr-row-title">Mode</div>
+          <div class="cr-row-title">Theme mode</div>
           <div class="cr-row-subtitle">
-            Choose Light, Dark, or follow your system theme automatically
+            Follow your device automatically or pick Light or Dark
           </div>
         </div>
-        <div class="cr-segmented" style="min-width:260px">
+        <div class="cr-segmented" style="min-width:220px">
           ${modes.map(
             (m) => html`
               <button
@@ -201,9 +201,9 @@ function renderAppearanceSettings(store: StoreController): TemplateResult {
 
       <div style="border-top:1px solid var(--cr-divider)">
         <div style="padding:14px 16px 2px">
-          <div class="cr-row-title">Browser theme color</div>
+          <div class="cr-row-title">Color palette</div>
           <div class="cr-row-subtitle">
-            Tints tabs, address bar, cards, and switches using Material You tonal surfaces
+            Material You colors applied across tabs, toolbar, and controls
           </div>
         </div>
         <div class="cr-theme-grid">
@@ -233,167 +233,24 @@ function renderAppearanceSettings(store: StoreController): TemplateResult {
   `;
 }
 
-function renderAppsSettings(
-  store: StoreController,
-  snap: Snapshot,
-): TemplateResult {
-  const q = store.settingsSearchQuery.trim().toLowerCase();
-  const apps = store.installedApps.filter(
-    (a) =>
-      !q ||
-      a.label.toLowerCase().includes(q) ||
-      a.app_id.toLowerCase().includes(q),
-  );
-  const editableLists = snap.rule_lists.filter((l) => l.source_url === null);
-
-  return html`
-    <div class="cr-section-header">
-      Installed Applications (${store.installedApps.length})
-    </div>
-    <div class="cr-search-box">
-      <span style="color:var(--cr-text-muted)">${CHROME_ICONS.search}</span>
-      <input
-        type="text"
-        placeholder="Search installed applications…"
-        .value=${store.settingsSearchQuery}
-        @input=${(e: Event) => {
-          store.setSettingsSearchQuery((e.target as HTMLInputElement).value);
-        }}
-      />
-      ${store.settingsSearchQuery
-        ? html`
-            <button
-              type="button"
-              class="cr-search-clear"
-              title="Clear search"
-              @click=${() => store.setSettingsSearchQuery('')}
-            >
-              ${CHROME_ICONS.close}
-            </button>
-          `
-        : nothing}
-    </div>
-
-    <div class="cr-card">
-      ${apps.length === 0
-        ? html`<div class="cr-row">
-            <span class="cr-row-subtitle">No installed applications found.</span>
-          </div>`
-        : apps.map((app) => {
-            const blocked = snap.blocked_apps.includes(app.app_id);
-            const pendingAt = snap.pending_unblocks[app.app_id];
-            const facet = `app:${app.app_id}`;
-            const win = snap.windows[facet];
-            const quota = snap.quotas[facet];
-            const hasSchedule = win !== undefined || quota !== undefined;
-            const schedule = hasSchedule
-              ? formatScheduleSummary(
-                  win,
-                  quota,
-                  snap.usage_seconds[facet] ?? 0,
-                )
-              : blocked
-                ? 'Blocked'
-                : 'Allowed';
-            return html`
-              <div class="cr-row">
-                ${renderAppIconTile(app)}
-                <div class="cr-row-body">
-                  <div class="cr-row-title">${app.label}</div>
-                  <div class="cr-row-subtitle">${schedule}</div>
-                </div>
-                <select
-                  class="cr-side-select"
-                  style="width:118px;height:30px;font-size:12px;flex:0 0 auto"
-                  @change=${(e: Event) =>
-                    void store.assignFacetToList(
-                      facet,
-                      (e.target as HTMLSelectElement).value,
-                    )}
-                >
-                  ${editableLists.map(
-                    (l) => html`
-                      <option
-                        value=${l.id}
-                        ?selected=${l.id === assignedListForFacet(facet, snap)}
-                      >
-                        ${l.is_default && l.name.toLowerCase() === 'my rules'
-                          ? 'Default rules'
-                          : l.name}
-                      </option>
-                    `,
-                  )}
-                </select>
-                <button
-                  type="button"
-                  class="cr-icon-btn"
-                  title="Schedule & daily quota"
-                  @click=${() =>
-                    store.openDialog({
-                      kind: 'schedule',
-                      key: facet,
-                      title: `Schedule · ${app.label}`,
-                    })}
-                >
-                  ${CHROME_ICONS.schedule}
-                </button>
-                ${renderCommitmentSwitch({
-                  locked: blocked,
-                  pendingAt,
-                  busy: store.isRuleBusy(facet),
-                  nowMs: store.nowMs,
-                  ariaLabel: `Block ${app.label}`,
-                  onLock: () => void store.setAppBlocked(app.app_id, true),
-                  onUnlock: () => void store.setAppBlocked(app.app_id, false),
-                })}
-              </div>
-            `;
-          })}
-    </div>
-  `;
-}
-
-function renderListsSettings(
-  store: StoreController,
-  snap: Snapshot,
-): TemplateResult {
-  return html`
-    <div style="display:flex;align-items:center;justify-content:space-between">
-      <div class="cr-section-header">Rule Lists &amp; Imported Blocklists</div>
-      <div style="display:flex;gap:8px">
-        <button
-          type="button"
-          class="cr-btn cr-btn-tonal"
-          @click=${() => store.openDialog({kind: 'new-list'})}
-        >
-          ${CHROME_ICONS.add}
-          <span>New list</span>
-        </button>
-        <button
-          type="button"
-          class="cr-btn cr-btn-outline"
-          @click=${() => store.openDialog({kind: 'import-blocklist'})}
-        >
-          ${CHROME_ICONS.download}
-          <span>Import blocklist</span>
-        </button>
-      </div>
-    </div>
-    <div class="cr-card">
-      ${snap.rule_lists.map((l) => renderListSummaryRow(store, snap, l))}
-    </div>
-  `;
-}
-
-function renderNetworkSettings(
+function renderProtectionSettings(
   store: StoreController,
   snap: Snapshot,
 ): TemplateResult {
   const host = store.hostInfo;
-  const cleanSummary = host.enforcementSummary.replace(/\s+/g, ' ').trim();
+  const isPhone = host.platform === 'android';
+  const friendlyStatus = host.isDev
+    ? host.devSystemDaemon
+      ? 'Connected to your computer protection service (0s test wait time).'
+      : 'Developer test mode · separate test rules (max 30s wait time).'
+    : host.enforcementActive
+      ? isPhone
+        ? 'Active across your entire phone (websites and apps).'
+        : 'Active across your entire computer (websites and apps).'
+      : host.enforcementSummary.replace(/\s+/g, ' ').trim();
 
   return html`
-    <div class="cr-section-header">System Enforcement &amp; DNS Firewall</div>
+    <div class="cr-section-header">Device protection</div>
     <div class="cr-card">
       <div class="cr-row">
         <span
@@ -404,24 +261,27 @@ function renderNetworkSettings(
         <div class="cr-row-body">
           <div class="cr-row-title">
             ${host.enforcementActive
-              ? 'System-wide protection active'
-              : 'System enforcement inactive'}
+              ? 'Protection active on this device'
+              : 'Device-wide protection inactive'}
           </div>
-          <div class="cr-row-subtitle">${cleanSummary}</div>
+          <div class="cr-row-subtitle">${friendlyStatus}</div>
         </div>
       </div>
 
       <div class="cr-row">
         <div class="cr-row-body">
-          <div class="cr-row-title">Strict DNS / Firewall lockdown</div>
+          <div class="cr-row-title">
+            Block bypasses in other apps &amp; browsers
+          </div>
           <div class="cr-row-subtitle">
-            Blocks encrypted DNS bypasses (DoT/DoH) on PC and enables fail-closed Always-On VPN lockdown on Android.
+            Prevents opening blocked websites outside this browser.
           </div>
         </div>
         <button
           type="button"
           class="md-switch"
           role="switch"
+          aria-label="Block bypasses in other apps and browsers"
           aria-checked=${String(snap.firewall_lockdown)}
           @click=${() =>
             void store.setFirewallLockdown(!snap.firewall_lockdown)}
@@ -430,15 +290,17 @@ function renderNetworkSettings(
 
       <div class="cr-row">
         <div class="cr-row-body">
-          <div class="cr-row-title">Remote cosmetic selectors</div>
+          <div class="cr-row-title">Keep feed filters up to date</div>
           <div class="cr-row-subtitle">
-            Fetch updated CSS selectors from GitHub (<code>cosmetics.json</code>) so feed hiding survives site redesigns.
+            Automatically adapts when sites like YouTube, X, or Instagram update
+            their design.
           </div>
         </div>
         <button
           type="button"
           class="md-switch"
           role="switch"
+          aria-label="Keep feed filters up to date"
           aria-checked=${String(snap.remote_cosmetics_enabled)}
           @click=${() =>
             void store.setRemoteCosmetics(!snap.remote_cosmetics_enabled)}
@@ -450,17 +312,20 @@ function renderNetworkSettings(
 
 function renderAboutSettings(store: StoreController): TemplateResult {
   return html`
-    <div class="cr-section-header">About TSTFAASAOPWSW</div>
+    <div class="cr-section-header">About</div>
     <div class="cr-card">
-      <div class="cr-row">
+      <div class="cr-row" style="flex-wrap:wrap">
         <div class="cr-row-body">
-          <div class="cr-row-title">Chromium Self-Commitment Browser</div>
+          <div class="cr-row-title">TSTFAASAOPWSW Browser</div>
           <div class="cr-row-subtitle">
-            App v${store.hostInfo.appVersion} · Shared Rust Core v${store.meta.core_version}
-            · Platform: ${store.hostInfo.platform}
+            Version ${store.hostInfo.appVersion} ·
+            ${store.hostInfo.platform === 'android' ? 'Android' : 'Linux PC'}
           </div>
           ${store.updateStatus
-            ? html`<div class="cr-row-subtitle" style="color:var(--cr-primary);margin-top:4px">
+            ? html`<div
+                class="cr-row-subtitle"
+                style="color:var(--cr-primary);margin-top:4px;font-weight:500"
+              >
                 ${store.updateStatus}
               </div>`
             : nothing}
@@ -480,15 +345,15 @@ function renderAboutSettings(store: StoreController): TemplateResult {
 function renderDevSettings(store: StoreController): TemplateResult {
   const onSystem = store.hostInfo.devSystemDaemon;
   return html`
-    <div class="cr-section-header">Local Developer Sandbox (Hidden in Prod)</div>
+    <div class="cr-section-header">Developer test tools (hidden in prod)</div>
     <div class="cr-card">
       <div class="cr-row">
         <div class="cr-row-body">
-          <div class="cr-row-title">Connect to real PC system daemon</div>
+          <div class="cr-row-title">Use real computer rules</div>
           <div class="cr-row-subtitle">
             ${onSystem
-              ? 'Connected to /run/tstfaasaopwsw/daemon.sock (delay locked to 0s for safety).'
-              : 'Isolated local DEV sidecar (dev-state.json · max delay capped at 30 seconds).'}
+              ? 'Using real installed rules (wait time locked to 0s for safety).'
+              : 'Isolated test rules (wait time capped at 30 seconds).'}
           </div>
         </div>
         <button
@@ -502,20 +367,20 @@ function renderDevSettings(store: StoreController): TemplateResult {
 
       ${!onSystem
         ? html`
-            <div class="cr-row" style="gap:10px">
+            <div class="cr-row" style="gap:10px;flex-wrap:wrap">
               <button
                 type="button"
                 class="cr-btn cr-btn-tonal"
                 @click=${() => void store.devFastForwardPending()}
               >
-                Fast-forward pending timers (0s)
+                Skip active wait timers
               </button>
               <button
                 type="button"
                 class="cr-btn cr-btn-danger"
                 @click=${() => void store.devResetState()}
               >
-                Reset local DEV state
+                Reset test rules
               </button>
             </div>
           `

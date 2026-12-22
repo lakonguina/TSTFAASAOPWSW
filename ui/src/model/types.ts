@@ -21,15 +21,20 @@ export type InternalPageKind = 'newtab' | 'settings';
 /** Tabs available inside the Chrome Side Panel / Mobile Bottom Sheet. */
 export type SidePanelSection = 'focus' | 'bookmarks' | 'history' | 'downloads';
 
-/** Sub-categories inside the Blocking Side Panel to prevent visual crowding. */
-export type FocusSubTab = 'lists' | 'websites' | 'apps';
+/**
+ * Top-level views inside `Blocking`:
+ * - `'catalog'`: Single unified `Sites & apps` directory (no duplicates).
+ * - `'lists'`: Shared schedules, daily time limits, and imported blocklists.
+ */
+export type FocusSubTab = 'catalog' | 'lists';
 
-/** Sections inside `tst://settings`. */
+/** Quick filter pills inside `Blocking -> Sites & apps`. */
+export type CatalogFilter = 'all' | 'websites' | 'apps' | 'locked';
+
+/** Global browser/device sections inside `tst://settings` (zero duplication with Blocking). */
 export type SettingsSection =
   | 'commitment'
   | 'appearance'
-  | 'apps'
-  | 'lists'
   | 'network'
   | 'about'
   | 'dev';
@@ -153,7 +158,7 @@ export interface Snapshot {
   readonly saved_tab_index: number;
 }
 
-/** Live UI model of one browser tab. */
+/** Live UI model of one browser tab (including Chrome audio & pin state). */
 export interface BrowserTab {
   readonly id: string;
   readonly url: string;
@@ -165,8 +170,18 @@ export interface BrowserTab {
   readonly blockedUrl: string | null;
   readonly zoom: number;
   readonly desktopMode: boolean;
+  readonly audible: boolean;
+  readonly muted: boolean;
+  readonly pinned: boolean;
   readonly internalHistory: readonly string[];
   readonly internalIndex: number;
+}
+
+/** Desktop right-click context menu state for a tab in the tab strip. */
+export interface TabContextMenuState {
+  readonly tabId: string;
+  readonly x: number;
+  readonly y: number;
 }
 
 /** Autocomplete suggestion item displayed in the Chrome Omnibox dropdown. */
@@ -177,9 +192,31 @@ export interface OmniboxSuggestion {
   readonly value: string;
 }
 
-/** Modal schedule/delay/list configuration dialog state. */
+/** Pure data descriptor for a pending lock confirmation action. */
+export type LockActionSpec =
+  | {readonly op: 'web'; readonly pattern: string}
+  | {readonly op: 'path'; readonly pattern: string}
+  | {readonly op: 'app'; readonly appId: string}
+  | {readonly op: 'element'; readonly id: string}
+  | {
+      readonly op: 'list-batch';
+      readonly listId: string;
+      readonly addFacets: readonly string[];
+      readonly removeFacets: readonly string[];
+    };
+
+/** Modal schedule/delay/list/confirmation dialog state. */
 export type ModalDialogState =
   | {readonly kind: 'none'}
+  | {
+      readonly kind: 'confirm-lock';
+      readonly title: string;
+      readonly detail: string;
+      readonly delayMinutes: number;
+      readonly isSystemTool: boolean;
+      readonly confirmLabel: string;
+      readonly action: LockActionSpec;
+    }
   | {
       readonly kind: 'schedule';
       readonly key: string;

@@ -52,14 +52,15 @@ test('hostOf, pathOf, and matchesDomain align with tst_core semantics', () => {
 });
 
 test('schedule and delay formatters produce crisp Chrome labels', () => {
-  assert.equal(formatDelay(0), 'None');
+  assert.equal(formatDelay(0), 'Off');
   assert.equal(formatDelay(60, true), '30 sec (DEV)');
   assert.equal(formatDelay(90, false), '1 h 30 min');
+  assert.equal(formatDelay(1440, false), '24 hours');
   assert.equal(minutesToHhMm(9 * 60 + 5), '09:05');
   assert.equal(hhMmToMinutes('22:30'), 22 * 60 + 30);
   assert.equal(formatCountdown(10_000, 0), '10s');
   assert.equal(
     formatScheduleSummary({start_min: 540, end_min: 1080}, 30, 600),
-    '09:00–18:00 · 30 min/day (20 min left)',
+    'Allowed 09:00–18:00 · 30m/day (20 min left)',
   );
 });

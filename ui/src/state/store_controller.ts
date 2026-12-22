@@ -1,28 +1,38 @@
 /**
  * @fileoverview Central reactive StoreController driving the Lit Chrome WebUI.
  *
- * Implements a unidirectional data flow, Material You tonal theme persistence,
- * busy-key toggle serialization, and diff-based cosmetic tab reloading.
+ * Implements unidirectional data flow, Material You tonal theme persistence,
+ * systematic lock confirmations, draft multi-select list editing, system-app
+ * safety filtering, tab audio/pin/reorder/tear-off, and diff-based cosmetic reloads.
  */
 
 import type {HostBridge, NativeTabEvent} from '../bridge/host_bridge.ts';
 import type {
   BrowserTab,
+  CatalogFilter,
   ColorMode,
   CoreMeta,
   FocusSubTab,
   HostInfo,
   InstalledApp,
+  LockActionSpec,
   ModalDialogState,
   OmniboxSuggestion,
   ServiceDef,
   SettingsSection,
   SidePanelSection,
   Snapshot,
+  TabContextMenuState,
   ThemeSeed,
   WindowRule,
 } from '../model/types.ts';
-import {hasAnyPendingAction} from '../utils/format.ts';
+import {
+  displayListName,
+  effectiveDelayForFacet,
+  formatFacetLabel,
+  hasAnyPendingAction,
+  isSystemUtilityApp,
+} from '../utils/format.ts';
 import {
   defaultTitleForUrl,
   displayOmniboxUrl,
@@ -41,6 +51,7 @@ export interface InlineWebviewDriver {
   navigate(tabId: string, url: string): void;
   navAction(tabId: string, action: 'back' | 'forward' | 'reload' | 'stop'): void;
   setZoom(tabId: string, factor: number): void;
+  setAudioMuted(tabId: string, muted: boolean): void;
   setDesktopMode(tabId: string, desktopMode: boolean): void;
   findInPage(tabId: string, query: string, forward: boolean): void;
   clearFind(tabId: string): void;
@@ -69,7 +80,7 @@ export class StoreController {
   hostInfo: HostInfo = {
     platform: 'desktop',
     inlineWebview: true,
-    appVersion: '0.4.0',
+    appVersion: '0.4.1',
     coreVersion: '0.1.0',
     isDev: false,
     devSystemDaemon: false,
@@ -95,10 +106,15 @@ export class StoreController {
     '(prefers-color-scheme: dark)',
   );
 
+  // Secondary torn-off / Ctrl+N windows do not overwrite the primary window's saved tabs
+  private isSecondaryWindow = false;
+
   tabs: BrowserTab[] = [];
   activeTabId = '';
   private nextTabId = 1;
   private readonly closedTabUrls: string[] = [];
+  tabContextMenu: TabContextMenuState | null = null;
+  draggingTabId: string | null = null;
 
   // Chrome Omnibox state
   omniboxFocused = false;
@@ -107,16 +123,19 @@ export class StoreController {
   omniboxSelectedIndex = 0;
   private suggestionSeq = 0;
 
-  // Chrome Popovers, Side Panel & Inline List Rule Picker
+  // Chrome Popovers, Unified Blocking Side Panel & Draft List Editor
   sitePopoverOpen = false;
   appMenuOpen = false;
   sidePanelOpen = false;
   sidePanelSection: SidePanelSection = 'focus';
-  focusSubTab: FocusSubTab = 'lists';
+  focusSubTab: FocusSubTab = 'catalog';
+  catalogFilter: CatalogFilter = 'all';
+  showSystemApps = false;
   openedListId: string | null = null;
   listRulePickerOpen = false;
   listRulePickerTab: 'websites' | 'apps' = 'websites';
   listRulePickerQuery = '';
+  listDraftMembers = new Set<string>();
   focusSearchQuery = '';
   expandedServiceIds = new Set<string>();
 
@@ -131,7 +150,6 @@ export class StoreController {
 
   // Chrome `tst://settings` state
   settingsSection: SettingsSection = 'commitment';
-  settingsSearchQuery = '';
   updateStatus = '';
 
   // Modal dialog & ephemeral feedback
@@ -246,6 +264,10 @@ export class StoreController {
   }
 
   async init(): Promise<void> {
+    const params = new URLSearchParams(window.location.search);
+    this.isSecondaryWindow = params.get('freshWindow') === '1';
+    const launchUrlParam = params.get('initialUrl');
+
     const [hostInfo, meta, snapshot, installedApps] = await Promise.all([
       this.bridge.getHostInfo(),
       this.bridge.getMeta(),
@@ -280,15 +302,21 @@ export class StoreController {
     });
 
     const initialUrls =
-      snapshot.saved_tabs.length > 0 ? snapshot.saved_tabs : [NEW_TAB_URL];
+      this.isSecondaryWindow && launchUrlParam
+        ? [normalizeOmniboxInput(launchUrlParam)]
+        : this.isSecondaryWindow
+          ? [NEW_TAB_URL]
+          : snapshot.saved_tabs.length > 0
+            ? snapshot.saved_tabs
+            : [NEW_TAB_URL];
+
     this.tabs = initialUrls.map((rawUrl) => {
       const url = rawUrl || NEW_TAB_URL;
       return this.makeTabRecord(url, hostInfo.platform === 'desktop');
     });
-    const clampedIdx = Math.max(
-      0,
-      Math.min(snapshot.saved_tab_index, this.tabs.length - 1),
-    );
+    const clampedIdx = this.isSecondaryWindow
+      ? 0
+      : Math.max(0, Math.min(snapshot.saved_tab_index, this.tabs.length - 1));
     this.activeTabId = this.tabs[clampedIdx]?.id ?? this.tabs[0].id;
     this.omniboxDraft = displayOmniboxUrl(this.activeTab.url);
 
@@ -339,7 +367,7 @@ export class StoreController {
   }
 
   // ---------------------------------------------------------------------------
-  // Tab & Navigation Operations
+  // Tab, Audio, Pin, Reorder, Tear-off & Multi-Window Operations
   // ---------------------------------------------------------------------------
 
   private makeTabRecord(url: string, desktopDefault: boolean): BrowserTab {
@@ -355,6 +383,9 @@ export class StoreController {
       blockedUrl: null,
       zoom: 1,
       desktopMode: desktopDefault,
+      audible: false,
+      muted: false,
+      pinned: false,
       internalHistory: [url],
       internalIndex: 0,
     };
@@ -378,6 +409,9 @@ export class StoreController {
   }
 
   private persistTabs(): void {
+    if (this.isSecondaryWindow) {
+      return;
+    }
     const urls = this.tabs.map((t) => t.url || NEW_TAB_URL);
     const current = Math.max(
       0,
@@ -391,10 +425,27 @@ export class StoreController {
       .catch(() => {});
   }
 
-  async openTab(rawUrl = NEW_TAB_URL, activate = true): Promise<void> {
+  async openTab(
+    rawUrl = NEW_TAB_URL,
+    activate = true,
+    insertAfterTabId?: string,
+  ): Promise<void> {
     const url = normalizeOmniboxInput(rawUrl);
     const tab = this.makeTabRecord(url, this.hostInfo.platform === 'desktop');
-    this.tabs = [...this.tabs, tab];
+    if (insertAfterTabId) {
+      const idx = this.tabs.findIndex((t) => t.id === insertAfterTabId);
+      if (idx !== -1) {
+        this.tabs = [
+          ...this.tabs.slice(0, idx + 1),
+          tab,
+          ...this.tabs.slice(idx + 1),
+        ];
+      } else {
+        this.tabs = [...this.tabs, tab];
+      }
+    } else {
+      this.tabs = [...this.tabs, tab];
+    }
     if (activate) {
       this.activeTabId = tab.id;
       this.mobileTabsOpen = false;
@@ -427,6 +478,113 @@ export class StoreController {
     }
   }
 
+  openNewWindow(url = NEW_TAB_URL): void {
+    this.closeTransientMenus();
+    void this.bridge.openNewWindow(url);
+  }
+
+  detachTabToNewWindow(
+    tabId: string,
+    screenX?: number,
+    screenY?: number,
+  ): void {
+    const tab = this.tabs.find((t) => t.id === tabId);
+    if (!tab || this.hostInfo.platform !== 'desktop') {
+      return;
+    }
+    this.closeTransientMenus();
+    void this.bridge.openNewWindow(tab.url, screenX, screenY);
+    if (this.tabs.length > 1) {
+      this.closeTab(tabId);
+    } else if (tab.url !== NEW_TAB_URL) {
+      void this.navigateActiveTab(NEW_TAB_URL);
+    }
+  }
+
+  duplicateTab(tabId: string): void {
+    const tab = this.tabs.find((t) => t.id === tabId);
+    if (!tab) return;
+    this.closeTransientMenus();
+    void this.openTab(tab.url, true, tabId);
+  }
+
+  toggleTabMuted(tabId: string): void {
+    const tab = this.tabs.find((t) => t.id === tabId);
+    if (!tab) return;
+    const nextMuted = !tab.muted;
+    this.updateTab(tabId, {muted: nextMuted});
+    this.inlineDriver?.setAudioMuted(tabId, nextMuted);
+    this.closeTabContextMenu();
+    this.showToast(nextMuted ? 'Tab muted' : 'Tab unmuted');
+  }
+
+  toggleTabPinned(tabId: string): void {
+    const tab = this.tabs.find((t) => t.id === tabId);
+    if (!tab) return;
+    const nextPinned = !tab.pinned;
+    this.updateTab(tabId, {pinned: nextPinned});
+    const pinned = this.tabs.filter((t) => t.pinned);
+    const unpinned = this.tabs.filter((t) => !t.pinned);
+    this.tabs = [...pinned, ...unpinned];
+    this.closeTabContextMenu();
+    this.persistTabs();
+    this.notify();
+  }
+
+  closeOtherTabs(keepTabId: string): void {
+    const keep = this.tabs.find((t) => t.id === keepTabId);
+    if (!keep) return;
+    const toRemove = this.tabs.filter((t) => t.id !== keepTabId && !t.pinned);
+    for (const r of toRemove) {
+      if (isHttpUrl(r.url)) {
+        this.closedTabUrls.push(r.url);
+      }
+      if (!this.hostInfo.inlineWebview) {
+        this.bridge.nativeTabClose(r.id);
+      }
+    }
+    this.tabs = this.tabs.filter((t) => t.id === keepTabId || t.pinned);
+    this.activeTabId = keepTabId;
+    this.omniboxDraft = displayOmniboxUrl(keep.url);
+    this.closeTabContextMenu();
+    this.persistTabs();
+    this.syncAndroidActiveTab();
+    this.notify();
+  }
+
+  moveTab(fromTabId: string, toTabId: string): void {
+    if (fromTabId === toTabId) return;
+    const fromIdx = this.tabs.findIndex((t) => t.id === fromTabId);
+    const toIdx = this.tabs.findIndex((t) => t.id === toTabId);
+    if (fromIdx === -1 || toIdx === -1) return;
+    const moving = this.tabs[fromIdx];
+    const target = this.tabs[toIdx];
+    if (moving.pinned !== target.pinned) return;
+    const copy = [...this.tabs];
+    copy.splice(fromIdx, 1);
+    copy.splice(toIdx, 0, moving);
+    this.tabs = copy;
+    this.persistTabs();
+    this.notify();
+  }
+
+  openTabContextMenu(tabId: string, x: number, y: number): void {
+    this.closeTransientMenus();
+    this.tabContextMenu = {
+      tabId,
+      x: Math.min(x, window.innerWidth - 230),
+      y: Math.min(y, window.innerHeight - 280),
+    };
+    this.notify();
+  }
+
+  closeTabContextMenu(): void {
+    if (this.tabContextMenu !== null) {
+      this.tabContextMenu = null;
+      this.notify();
+    }
+  }
+
   selectTab(tabId: string): void {
     if (!this.tabs.some((t) => t.id === tabId)) {
       return;
@@ -440,6 +598,18 @@ export class StoreController {
     this.persistTabs();
     this.syncAndroidActiveTab();
     this.notify();
+  }
+
+  selectTabByOrdinal(indexZeroBased: number): void {
+    if (this.tabs.length === 0) return;
+    const idx =
+      indexZeroBased >= 8
+        ? this.tabs.length - 1
+        : Math.min(indexZeroBased, this.tabs.length - 1);
+    const target = this.tabs[idx];
+    if (target) {
+      this.selectTab(target.id);
+    }
   }
 
   closeTab(tabId: string): void {
@@ -470,6 +640,7 @@ export class StoreController {
       this.activeTabId = remaining[nextIdx].id;
       this.omniboxDraft = displayOmniboxUrl(this.activeTab.url);
     }
+    this.closeTabContextMenu();
     this.persistTabs();
     this.syncAndroidActiveTab();
     this.notify();
@@ -489,6 +660,10 @@ export class StoreController {
     const idx = this.tabs.findIndex((t) => t.id === this.activeTabId);
     const next = (idx + delta + this.tabs.length) % this.tabs.length;
     this.selectTab(this.tabs[next].id);
+  }
+
+  goHome(): void {
+    void this.navigateActiveTab(NEW_TAB_URL);
   }
 
   async navigateActiveTab(rawInput: string): Promise<void> {
@@ -512,6 +687,7 @@ export class StoreController {
         loading: false,
         progress: 100,
         blockedUrl: null,
+        audible: false,
         internalHistory: trimmedStack,
         internalIndex: nextIndex,
       });
@@ -550,6 +726,7 @@ export class StoreController {
   openSettingsTab(section: SettingsSection = 'commitment'): void {
     this.settingsSection = section;
     this.closeTransientMenus();
+    this.sidePanelOpen = false;
     const existing = this.tabs.find(
       (t) => parseInternalPage(t.url) === 'settings',
     );
@@ -616,6 +793,7 @@ export class StoreController {
         loading: false,
         progress: 100,
         blockedUrl: null,
+        audible: false,
       });
       this.syncAndroidActiveTab();
       this.notify();
@@ -724,6 +902,7 @@ export class StoreController {
       progress: ev.progress ?? existing.progress,
       canGoBack: ev.canGoBack ?? existing.canGoBack,
       canGoForward: ev.canGoForward ?? existing.canGoForward,
+      audible: ev.audible ?? existing.audible,
       blockedUrl:
         ev.blockedUrl !== undefined ? ev.blockedUrl : existing.blockedUrl,
     });
@@ -764,6 +943,7 @@ export class StoreController {
     if (focused) {
       this.sitePopoverOpen = false;
       this.appMenuOpen = false;
+      this.tabContextMenu = null;
       this.omniboxDraft = displayOmniboxUrl(this.activeTab.url);
       void this.updateOmniboxSuggestions(this.omniboxDraft);
     } else {
@@ -811,7 +991,7 @@ export class StoreController {
     localItems.push({
       kind: isUrl ? 'navigate' : 'search',
       label: q,
-      secondary: isUrl ? 'Open address' : 'Google Search',
+      secondary: isUrl ? 'Open website' : 'Google Search',
       value: q,
     });
     seen.add(q.toLowerCase());
@@ -888,12 +1068,13 @@ export class StoreController {
   }
 
   // ---------------------------------------------------------------------------
-  // Popovers, Side Panel, Inline List Rule Picker, Find Bar
+  // Popovers, Unified Side Panel, Draft Multi-Select List Editor & Find Bar
   // ---------------------------------------------------------------------------
 
   closeTransientMenus(): void {
     this.sitePopoverOpen = false;
     this.appMenuOpen = false;
+    this.tabContextMenu = null;
     this.omniboxFocused = false;
     this.omniboxSuggestions = [];
   }
@@ -901,6 +1082,9 @@ export class StoreController {
   toggleSitePopover(): void {
     const next = !this.sitePopoverOpen;
     this.closeTransientMenus();
+    if (this.hostInfo.platform === 'android' && next) {
+      this.sidePanelOpen = false;
+    }
     this.sitePopoverOpen = next;
     this.notify();
   }
@@ -912,11 +1096,19 @@ export class StoreController {
     this.notify();
   }
 
-  openSidePanel(section: SidePanelSection = 'focus', listId?: string): void {
+  openSidePanel(
+    section: SidePanelSection = 'focus',
+    listId?: string,
+    subTab?: FocusSubTab,
+  ): void {
     this.closeTransientMenus();
     this.sidePanelOpen = true;
     this.sidePanelSection = section;
+    if (subTab) {
+      this.focusSubTab = subTab;
+    }
     if (listId !== undefined) {
+      this.focusSubTab = 'lists';
       if (this.openedListId !== listId) {
         this.listRulePickerOpen = false;
         this.listRulePickerQuery = '';
@@ -930,15 +1122,97 @@ export class StoreController {
     this.openedListId = null;
     this.listRulePickerOpen = false;
     this.listRulePickerQuery = '';
+    this.listDraftMembers.clear();
     this.notify();
   }
 
-  toggleListRulePicker(): void {
-    this.listRulePickerOpen = !this.listRulePickerOpen;
-    if (!this.listRulePickerOpen) {
-      this.listRulePickerQuery = '';
+  openListRulePicker(listId: string): void {
+    const current = this.snapshot?.list_members[listId] ?? [];
+    this.listDraftMembers = new Set(current);
+    this.listRulePickerQuery = '';
+    this.listRulePickerOpen = true;
+    this.notify();
+  }
+
+  cancelListRulePicker(): void {
+    this.listRulePickerOpen = false;
+    this.listRulePickerQuery = '';
+    this.listDraftMembers.clear();
+    this.notify();
+  }
+
+  toggleDraftListFacet(facet: string): void {
+    if (this.listDraftMembers.has(facet)) {
+      this.listDraftMembers.delete(facet);
+    } else {
+      this.listDraftMembers.add(facet);
     }
     this.notify();
+  }
+
+  async commitDraftListChanges(listId: string): Promise<void> {
+    if (!this.snapshot) return;
+    const before = new Set(this.snapshot.list_members[listId] ?? []);
+    const addFacets = [...this.listDraftMembers].filter((f) => !before.has(f));
+    const removeFacets = [...before].filter(
+      (f) => !this.listDraftMembers.has(f),
+    );
+
+    if (addFacets.length === 0 && removeFacets.length === 0) {
+      this.cancelListRulePicker();
+      return;
+    }
+
+    if (addFacets.length === 0) {
+      for (const f of removeFacets) {
+        await this.assignFacetToList(f, 'default');
+      }
+      this.cancelListRulePicker();
+      this.showToast('List updated');
+      return;
+    }
+
+    const list = this.snapshot.rule_lists.find((l) => l.id === listId);
+    const listTitle = list ? displayListName(list) : 'this list';
+    const delayMin =
+      this.snapshot.list_delays[listId] ?? this.snapshot.delay_minutes;
+    const hasSystemTool = addFacets.some((f) => {
+      if (!f.startsWith('app:')) return false;
+      const appId = f.slice(4);
+      const found = this.installedApps.find((a) => a.app_id === appId);
+      return isSystemUtilityApp(
+        appId,
+        found?.label ?? appId,
+        this.hostInfo.platform,
+      );
+    });
+    const labels = addFacets
+      .slice(0, 3)
+      .map((f) => formatFacetLabel(f, this.snapshot!, this.installedApps).label);
+    const extraCount = addFacets.length - labels.length;
+    const summary =
+      extraCount > 0
+        ? `${labels.join(', ')} + ${extraCount} more`
+        : labels.join(', ');
+
+    this.openDialog({
+      kind: 'confirm-lock',
+      title:
+        addFacets.length === 1
+          ? `Add & lock ${summary} in "${listTitle}"?`
+          : `Add & lock ${addFacets.length} items in "${listTitle}"?`,
+      detail: summary,
+      delayMinutes: delayMin,
+      isSystemTool: hasSystemTool,
+      confirmLabel:
+        addFacets.length === 1 ? 'Add & lock' : `Lock ${addFacets.length} items`,
+      action: {
+        op: 'list-batch',
+        listId,
+        addFacets,
+        removeFacets,
+      },
+    });
   }
 
   setListRulePickerTab(tab: 'websites' | 'apps'): void {
@@ -948,6 +1222,16 @@ export class StoreController {
 
   setListRulePickerQuery(query: string): void {
     this.listRulePickerQuery = query;
+    this.notify();
+  }
+
+  setCatalogFilter(filter: CatalogFilter): void {
+    this.catalogFilter = filter;
+    this.notify();
+  }
+
+  toggleShowSystemApps(): void {
+    this.showSystemApps = !this.showSystemApps;
     this.notify();
   }
 
@@ -1034,6 +1318,7 @@ export class StoreController {
     this.focusSubTab = subTab;
     this.openedListId = null;
     this.listRulePickerOpen = false;
+    this.listDraftMembers.clear();
     this.focusSearchQuery = '';
     this.notify();
   }
@@ -1043,14 +1328,10 @@ export class StoreController {
     this.notify();
   }
 
-  setSettingsSearchQuery(query: string): void {
-    this.settingsSearchQuery = query;
-    this.notify();
-  }
-
   setMobileTabsOpen(open: boolean): void {
     if (open) {
       this.closeTransientMenus();
+      this.sidePanelOpen = false;
     }
     this.mobileTabsOpen = open;
     this.notify();
@@ -1092,7 +1373,12 @@ export class StoreController {
       this.closeDialog();
       return true;
     }
-    if (this.sitePopoverOpen || this.appMenuOpen || this.omniboxFocused) {
+    if (
+      this.sitePopoverOpen ||
+      this.appMenuOpen ||
+      this.tabContextMenu !== null ||
+      this.omniboxFocused
+    ) {
       this.closeTransientMenus();
       this.notify();
       return true;
@@ -1108,13 +1394,14 @@ export class StoreController {
     }
     if (this.sidePanelOpen) {
       if (this.listRulePickerOpen) {
-        this.listRulePickerOpen = false;
+        this.cancelListRulePicker();
       } else if (this.openedListId !== null) {
         this.openedListId = null;
+        this.notify();
       } else {
         this.sidePanelOpen = false;
+        this.notify();
       }
-      this.notify();
       return true;
     }
     const tab = this.activeTab;
@@ -1130,7 +1417,7 @@ export class StoreController {
   }
 
   // ---------------------------------------------------------------------------
-  // Domain & Self-Commitment Mutations
+  // Systematic Lock Confirmation & Self-Commitment Mutations
   // ---------------------------------------------------------------------------
 
   async refreshSnapshot(): Promise<void> {
@@ -1199,6 +1486,144 @@ export class StoreController {
       }
     }
     this.notify();
+  }
+
+  /**
+   * Called when user clicks ON/Pending on a website switch:
+   * - If already locked & pending unlock, cancels the unlock immediately.
+   * - If unlocked, opens systematic lock confirmation dialog.
+   */
+  requestLockWeb(pattern: string, displayLabel?: string): void {
+    const snap = this.snapshot;
+    if (!snap) return;
+    if (snap.blocked_web.includes(pattern)) {
+      void this.setWebBlocked(pattern, true);
+      this.showToast('Unlock cancelled — stays blocked');
+      return;
+    }
+    const label = displayLabel || pattern;
+    this.openDialog({
+      kind: 'confirm-lock',
+      title: `Block ${label}?`,
+      detail: `${pattern} will be blocked across the browser and device.`,
+      delayMinutes: effectiveDelayForFacet(`web:${pattern}`, snap),
+      isSystemTool: false,
+      confirmLabel: 'Block website',
+      action: {op: 'web', pattern},
+    });
+  }
+
+  /** Opens systematic lock confirmation for a URL path rule (`x.com/explore`). */
+  requestLockPathRule(rawPattern: string): void {
+    const snap = this.snapshot;
+    if (!snap) return;
+    const clean = rawPattern
+      .trim()
+      .replace(/^https?:\/\//i, '')
+      .replace(/^www\./i, '')
+      .replace(/\/+$/, '');
+    if (!clean) return;
+    if (snap.blocked_web.includes(clean)) {
+      void this.setWebBlocked(clean, true);
+      this.showToast('Unlock cancelled — stays blocked');
+      return;
+    }
+    this.openDialog({
+      kind: 'confirm-lock',
+      title: `Block ${clean}?`,
+      detail: `Access to ${clean} will be blocked.`,
+      delayMinutes: effectiveDelayForFacet(`web:${clean}`, snap),
+      isSystemTool: false,
+      confirmLabel: 'Block page',
+      action: {op: 'path', pattern: clean},
+    });
+  }
+
+  /** Opens systematic lock confirmation for an OS application. */
+  requestLockApp(appId: string, label?: string): void {
+    const snap = this.snapshot;
+    if (!snap) return;
+    if (snap.blocked_apps.includes(appId)) {
+      void this.setAppBlocked(appId, true);
+      this.showToast('Unlock cancelled — stays blocked');
+      return;
+    }
+    const found = this.installedApps.find((a) => a.app_id === appId);
+    const appLabel = label || found?.label || appId;
+    const isSys = isSystemUtilityApp(appId, appLabel, this.hostInfo.platform);
+    this.openDialog({
+      kind: 'confirm-lock',
+      title: `Block ${appLabel}?`,
+      detail: `${appLabel} will not open on this device while blocked.`,
+      delayMinutes: effectiveDelayForFacet(`app:${appId}`, snap),
+      isSystemTool: isSys,
+      confirmLabel: 'Block app',
+      action: {op: 'app', appId},
+    });
+  }
+
+  /** Opens systematic lock confirmation for a distraction feed filter. */
+  requestLockElement(elemId: string, friendlyName?: string): void {
+    const snap = this.snapshot;
+    if (!snap) return;
+    if (snap.enabled_elements.includes(elemId)) {
+      void this.setElementEnabled(elemId, true);
+      this.showToast('Unlock cancelled — stays hidden');
+      return;
+    }
+    const [site, rawName] = elemId.split('|');
+    const name = friendlyName || rawName || elemId;
+    this.openDialog({
+      kind: 'confirm-lock',
+      title: `Hide ${name} on ${site}?`,
+      detail: `The ${name.toLowerCase()} section on ${site} will be hidden.`,
+      delayMinutes: effectiveDelayForFacet(`elem:${elemId}`, snap),
+      isSystemTool: false,
+      confirmLabel: `Hide ${name}`,
+      action: {op: 'element', id: elemId},
+    });
+  }
+
+  /** Executes the user-confirmed lock action from the confirmation modal. */
+  async executeConfirmedLock(action: LockActionSpec): Promise<void> {
+    this.closeDialog();
+    if (action.op === 'web') {
+      await this.setWebBlocked(action.pattern, true);
+      this.showToast(`Blocked ${action.pattern}`);
+    } else if (action.op === 'path') {
+      await this.addPathRule(action.pattern);
+    } else if (action.op === 'app') {
+      await this.setAppBlocked(action.appId, true);
+      this.showToast('App blocked');
+    } else if (action.op === 'element') {
+      await this.setElementEnabled(action.id, true);
+    } else if (action.op === 'list-batch') {
+      for (const f of action.removeFacets) {
+        await this.assignFacetToList(f, 'default');
+      }
+      for (const f of action.addFacets) {
+        await this.assignFacetToList(f, action.listId);
+        if (!this.snapshot) continue;
+        if (
+          f.startsWith('web:') &&
+          !this.snapshot.blocked_web.includes(f.slice(4))
+        ) {
+          await this.setWebBlocked(f.slice(4), true);
+        } else if (
+          f.startsWith('elem:') &&
+          !this.snapshot.enabled_elements.includes(f.slice(5))
+        ) {
+          await this.setElementEnabled(f.slice(5), true);
+        } else if (
+          f.startsWith('app:') &&
+          !this.snapshot.blocked_apps.includes(f.slice(4))
+        ) {
+          await this.setAppBlocked(f.slice(4), true);
+        }
+      }
+      this.cancelListRulePicker();
+      this.showToast('List saved');
+    }
   }
 
   async toggleBookmarkActiveTab(): Promise<void> {
@@ -1332,6 +1757,7 @@ export class StoreController {
     if (this.openedListId === listId) {
       this.openedListId = null;
       this.listRulePickerOpen = false;
+      this.listDraftMembers.clear();
     }
     this.applySnapshot(snap);
   }
@@ -1366,42 +1792,13 @@ export class StoreController {
     this.applySnapshot(snap);
   }
 
-  async toggleFacetInList(
-    facet: string,
-    listId: string,
-    currentlyInList: boolean,
-  ): Promise<void> {
-    if (currentlyInList) {
-      await this.assignFacetToList(facet, 'default');
-      return;
-    }
-    await this.assignFacetToList(facet, listId);
-    if (!this.snapshot) return;
-    if (
-      facet.startsWith('web:') &&
-      !this.snapshot.blocked_web.includes(facet.slice(4))
-    ) {
-      await this.setWebBlocked(facet.slice(4), true);
-    } else if (
-      facet.startsWith('elem:') &&
-      !this.snapshot.enabled_elements.includes(facet.slice(5))
-    ) {
-      await this.setElementEnabled(facet.slice(5), true);
-    } else if (
-      facet.startsWith('app:') &&
-      !this.snapshot.blocked_apps.includes(facet.slice(4))
-    ) {
-      await this.setAppBlocked(facet.slice(4), true);
-    }
-  }
-
   async upsertService(service: ServiceDef): Promise<void> {
     const snap = await this.bridge.upsertService(service);
     this.applySnapshot(snap);
   }
 
   async checkForUpdates(): Promise<void> {
-    this.updateStatus = 'Checking GitHub Releases…';
+    this.updateStatus = 'Checking for updates…';
     this.notify();
     try {
       this.updateStatus = await this.bridge.checkForUpdates();
@@ -1420,13 +1817,13 @@ export class StoreController {
   async devFastForwardPending(): Promise<void> {
     const snap = await this.bridge.devFastForwardPending();
     this.applySnapshot(snap, true);
-    this.showToast('Pending timers fast-forwarded');
+    this.showToast('Wait timers skipped (DEV)');
   }
 
   async devResetState(): Promise<void> {
     const snap = await this.bridge.devResetState();
     this.applySnapshot(snap, true);
-    this.showToast('Local DEV state reset');
+    this.showToast('Local test rules reset');
   }
 
   // ---------------------------------------------------------------------------
@@ -1442,6 +1839,7 @@ export class StoreController {
     const tab = this.activeTab;
     if (
       !document.hidden &&
+      !this.isSecondaryWindow &&
       isHttpUrl(tab.url) &&
       tab.blockedUrl === null &&
       parseInternalPage(tab.url) === null
@@ -1456,6 +1854,8 @@ export class StoreController {
           }
         })
         .catch(() => {});
+    } else if (this.isSecondaryWindow && this.tickCounter % 5 === 0) {
+      void this.refreshSnapshot();
     }
 
     if (hasAnyPendingAction(this.snapshot)) {

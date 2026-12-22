@@ -1,7 +1,6 @@
 /**
- * @fileoverview Material 3 modal dialogs for Allowed Hours (including Remove
- * Allowed Hours), Daily Quota, Reflection Delay (presets + Custom minutes),
- * List creation/renaming, Hosts Blocklist import, and Custom Path Rules.
+ * @fileoverview Material 3 modal dialogs for Systematic Lock Confirmation,
+ * Allowed Hours & Daily Limit, Unlock Wait Time, Lists, and Blocklist Import.
  */
 
 import {html, nothing, type TemplateResult} from 'lit';
@@ -27,6 +26,68 @@ export function renderModalDialog(store: StoreController): TemplateResult {
       store.closeDialog();
     }
   };
+
+  if (dialog.kind === 'confirm-lock') {
+    const waitLabel = formatDelay(dialog.delayMinutes, store.isDevSandbox);
+    const hasDelay = dialog.delayMinutes > 0;
+
+    return html`
+      <div class="cr-dialog-scrim" @click=${onBackdropClick}>
+        <div class="cr-dialog" role="alertdialog" aria-modal="true">
+          <h2 class="cr-dialog-title">${dialog.title}</h2>
+          <div class="cr-row-subtitle" style="font-size:13px">
+            ${dialog.detail}
+          </div>
+
+          <div
+            class="cr-confirm-banner ${hasDelay ? 'is-delayed' : 'is-instant'}"
+          >
+            ${CHROME_ICONS.lock}
+            <div>
+              ${hasDelay
+                ? html`<strong>Wait time: ${waitLabel}.</strong> Once locked,
+                    you will have to wait <strong>${waitLabel}</strong> before
+                    unlocking it.`
+                : html`<strong>No wait time active.</strong> You can unlock this
+                    anytime.`}
+            </div>
+          </div>
+
+          ${dialog.isSystemTool
+            ? html`
+                <div class="cr-confirm-banner is-danger">
+                  ${CHROME_ICONS.warning}
+                  <div>
+                    <strong>System utility warning:</strong> Blocking this tool
+                    may prevent changing network or device settings while
+                    locked.
+                  </div>
+                </div>
+              `
+            : nothing}
+
+          <div class="cr-dialog-actions">
+            <button
+              type="button"
+              class="cr-btn cr-btn-outline"
+              @click=${() => store.closeDialog()}
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              class="cr-btn ${dialog.isSystemTool
+                ? 'cr-btn-danger'
+                : 'cr-btn-primary'}"
+              @click=${() => void store.executeConfirmedLock(dialog.action)}
+            >
+              ${dialog.confirmLabel}
+            </button>
+          </div>
+        </div>
+      </div>
+    `;
+  }
 
   if (dialog.kind === 'schedule') {
     const existingWin = snap.windows[dialog.key];
@@ -72,12 +133,14 @@ export function renderModalDialog(store: StoreController): TemplateResult {
           <h2 class="cr-dialog-title">${dialog.title}</h2>
           ${pendingAt !== undefined
             ? html`<div class="cr-pending-chip">
-                Loosening applies in ${formatCountdown(pendingAt, store.nowMs)}
+                Changes apply in ${formatCountdown(pendingAt, store.nowMs)}
               </div>`
             : nothing}
 
-          <label style="display:flex;align-items:center;justify-content:space-between;gap:8px;cursor:pointer">
-            <span style="font-weight:500">Restrict allowed hours</span>
+          <label
+            style="display:flex;align-items:center;justify-content:space-between;gap:8px;cursor:pointer"
+          >
+            <span style="font-weight:500">Only allow during set hours</span>
             <input
               type="checkbox"
               name="hoursEnabled"
@@ -139,7 +202,7 @@ export function renderModalDialog(store: StoreController): TemplateResult {
 
           <div>
             <div class="cr-row-subtitle" style="margin-bottom:4px">
-              Daily time quota (minutes/day — leave empty for unlimited)
+              Daily time limit (minutes per day — leave blank for no limit)
             </div>
             <input
               type="number"
@@ -147,7 +210,7 @@ export function renderModalDialog(store: StoreController): TemplateResult {
               max="1440"
               name="quotaMin"
               class="cr-input"
-              placeholder="Unlimited"
+              placeholder="No daily limit"
               .value=${existingQuota !== undefined ? String(existingQuota) : ''}
             />
           </div>
@@ -178,7 +241,8 @@ export function renderModalDialog(store: StoreController): TemplateResult {
         <div class="cr-dialog">
           <h2 class="cr-dialog-title">${dialog.title}</h2>
           <div class="cr-row-subtitle">
-            Raising the delay applies immediately. Lowering waits out the active delay.
+            Increasing wait time applies right away. Lowering it waits out your
+            current timer.
           </div>
 
           <div class="cr-chip-grid">
@@ -186,11 +250,16 @@ export function renderModalDialog(store: StoreController): TemplateResult {
               ? html`
                   <button
                     type="button"
-                    class="cr-choice-chip ${currentMin === null ? 'selected' : ''}"
+                    class="cr-choice-chip ${currentMin === null
+                      ? 'selected'
+                      : ''}"
                     @click=${() =>
                       void store.requestListDelay(dialog.listId!, null)}
                   >
-                    Inherit (${formatDelay(snap.delay_minutes, store.isDevSandbox)})
+                    Same as default (${formatDelay(
+                      snap.delay_minutes,
+                      store.isDevSandbox,
+                    )})
                   </button>
                 `
               : nothing}
@@ -271,13 +340,13 @@ export function renderModalDialog(store: StoreController): TemplateResult {
           }}
         >
           <h2 class="cr-dialog-title">
-            ${isRename ? 'Rename list' : 'New rule list'}
+            ${isRename ? 'Rename list' : 'New list'}
           </h2>
           <input
             type="text"
             name="listName"
             class="cr-input"
-            placeholder="e.g. Deep Work, Evenings…"
+            placeholder="e.g. Work hours, Evenings…"
             .value=${isRename ? dialog.currentName : ''}
             autofocus
           />
@@ -302,9 +371,9 @@ export function renderModalDialog(store: StoreController): TemplateResult {
     return html`
       <div class="cr-dialog-scrim" @click=${onBackdropClick}>
         <div class="cr-dialog">
-          <h2 class="cr-dialog-title">Import domain blocklist</h2>
+          <h2 class="cr-dialog-title">Import website blocklist</h2>
           <div class="cr-row-subtitle">
-            One-click presets or any raw hosts / domain-per-line URL:
+            Pick a ready-made list or paste a public blocklist link:
           </div>
 
           <div class="cr-chip-grid">
@@ -341,7 +410,7 @@ export function renderModalDialog(store: StoreController): TemplateResult {
               type="text"
               name="blName"
               class="cr-input"
-              placeholder="List label (e.g. Custom blocklist)"
+              placeholder="List name (e.g. Adult sites)"
             />
             <input
               type="url"
@@ -377,21 +446,20 @@ export function renderModalDialog(store: StoreController): TemplateResult {
               e.currentTarget as HTMLFormElement
             ).elements.namedItem('pattern') as HTMLInputElement;
             if (input.value.trim()) {
-              void store.addPathRule(input.value);
-              store.closeDialog();
+              store.requestLockPathRule(input.value);
             }
           }}
         >
-          <h2 class="cr-dialog-title">Block domain or URL path</h2>
+          <h2 class="cr-dialog-title">Block a website or page</h2>
           <div class="cr-row-subtitle">
-            Enter a bare domain (<code>news.ycombinator.com</code>) or a specific path
-            (<code>x.com/explore</code>, <code>reddit.com/r/popular</code>).
+            Type a full site (<code>news.ycombinator.com</code>) or a single
+            section (<code>x.com/explore</code>, <code>reddit.com/r/popular</code>).
           </div>
           <input
             type="text"
             name="pattern"
             class="cr-input"
-            placeholder="example.com/feed"
+            placeholder="example.com/explore"
             .value=${dialog.initialDomain ? `${dialog.initialDomain}/` : ''}
             autofocus
           />
@@ -403,7 +471,9 @@ export function renderModalDialog(store: StoreController): TemplateResult {
             >
               Cancel
             </button>
-            <button type="submit" class="cr-btn cr-btn-primary">Block</button>
+            <button type="submit" class="cr-btn cr-btn-primary">
+              Continue
+            </button>
           </div>
         </form>
       </div>

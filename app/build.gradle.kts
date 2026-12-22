@@ -22,9 +22,9 @@ android {
         applicationId = "com.tstfaasaopwsw"
         minSdk = 24
         targetSdk = 34
-        // En CI : ./gradlew assembleRelease -PversionCode=14 (dérivé du tag vN).
-        versionCode = (project.findProperty("versionCode") as String?)?.toIntOrNull() ?: 14
-        versionName = ((project.findProperty("versionCode") as String?)?.toIntOrNull() ?: 14).toString()
+        // En CI : ./gradlew assembleRelease -PversionCode=15 (dérivé du tag vN).
+        versionCode = (project.findProperty("versionCode") as String?)?.toIntOrNull() ?: 15
+        versionName = ((project.findProperty("versionCode") as String?)?.toIntOrNull() ?: 15).toString()
 
         // Bibliothèques natives Rust (tst_core_ffi) : arm64 pour le téléphone réel,
         // x86_64 ajouté en debug uniquement pour l'émulateur.

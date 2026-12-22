@@ -24,6 +24,7 @@ export interface NativeTabEvent {
   readonly canGoForward?: boolean;
   readonly blockedUrl?: string | null;
   readonly hoverUrl?: string;
+  readonly audible?: boolean;
   readonly findActiveMatch?: number;
   readonly findTotalMatches?: number;
 }
@@ -85,7 +86,8 @@ export interface HostBridge {
   shareUrl(url: string): Promise<void>;
   copyText(text: string): Promise<void>;
 
-  // Frameless desktop window controls (no-ops on Android).
+  // Frameless desktop window & multi-window controls (no-ops on Android).
+  openNewWindow(url?: string, screenX?: number, screenY?: number): Promise<void>;
   windowMinimize(): Promise<void>;
   windowToggleMaximize(): Promise<boolean>;
   windowClose(): Promise<void>;
@@ -313,6 +315,14 @@ class ElectronHostBridge implements HostBridge {
     } catch {
       await this.bridge.invoke<void>('copy_text', {text});
     }
+  }
+
+  openNewWindow(
+    url?: string,
+    screenX?: number,
+    screenY?: number,
+  ): Promise<void> {
+    return this.bridge.invoke<void>('open_new_window', {url, screenX, screenY});
   }
 
   windowMinimize(): Promise<void> {
@@ -589,6 +599,10 @@ class AndroidHostBridge implements HostBridge {
 
   copyText(text: string): Promise<void> {
     this.android.copyText(text);
+    return Promise.resolve();
+  }
+
+  openNewWindow(): Promise<void> {
     return Promise.resolve();
   }
 
