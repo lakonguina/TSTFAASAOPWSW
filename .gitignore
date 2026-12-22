@@ -9,14 +9,14 @@
 .externalNativeBuild/
 .cxx/
 
-# Rust / Desktop (Tauri) / Generated Android UniFFI artifacts
+# Rust / Desktop (Electron + Daemon) / Generated Android UniFFI artifacts
 /target/
 /core-ffi/generated/
 /app/src/main/jniLibs/
 /app/src/main/java/com/tstfaasaopwsw/core/tst_core_ffi.kt
 /desktop/app/node_modules/
 /desktop/app/dist/
-/desktop/app/src-tauri/target/
+/desktop/app/release/
 
 # Secrets de signature — NE JAMAIS committer (les perdre = reset obligatoire)
 /keystore.properties

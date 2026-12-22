@@ -18,7 +18,7 @@ use tst_daemon::enforcer::LinuxEnforcer;
 use tst_daemon::proxy::start_browser_proxy;
 use tst_daemon::updater::{check_and_apply_deb_update, UPDATE_CHECK_INTERVAL_SECS};
 use tst_daemon::usage::meter_running_apps;
-use tst_daemon::{bind_socket, handle_connection, DaemonState};
+use tst_daemon::{bind_socket, handle_connection, DaemonState, DEV_MAX_DELAY_SECS};
 
 const TICK_INTERVAL_SECS: u64 = 5;
 const REFRESH_CHECK_EVERY_TICKS: u64 = 60; // check 24h refresh due every ~5 min
@@ -54,12 +54,23 @@ fn main() -> std::io::Result<()> {
     let state_path = default_state_path();
     let socket_path = default_socket_path();
     let dry_run = env::var("TST_DRY_RUN").map(|v| v == "1").unwrap_or(true);
+    let dev_sandbox = env::var("TST_DEV_SANDBOX")
+        .map(|v| v == "1")
+        .unwrap_or(false);
+    let parent_pid = env::var("TST_PARENT_PID")
+        .ok()
+        .and_then(|s| s.parse::<u32>().ok());
     let hosts_path = env::var("TST_HOSTS_PATH").ok().map(PathBuf::from);
     let nft_enabled = env::var("TST_NFT_ENABLED")
         .map(|v| v == "1")
         .unwrap_or(false);
 
-    let mut store = Store::load_from_file(&state_path)?;
+    let store = Store::load_from_file(&state_path)?;
+    let mut store = if dev_sandbox {
+        store.with_dev_delay_seconds_cap(Some(DEV_MAX_DELAY_SECS))
+    } else {
+        store
+    };
     if store.seed_builtin_blocklists() {
         let _ = store.save_to_file(&state_path);
     }
@@ -88,7 +99,9 @@ fn main() -> std::io::Result<()> {
     }
 
     let state = Arc::new(Mutex::new(
-        DaemonState::new(store, state_path.clone(), Box::new(enforcer)).with_dry_run(dry_run),
+        DaemonState::new(store, state_path.clone(), Box::new(enforcer))
+            .with_dry_run(dry_run)
+            .with_dev_sandbox(dev_sandbox),
     ));
 
     // Start exempt authenticated HTTP/CONNECT proxy for the embedded browser when configured.
@@ -120,7 +133,7 @@ fn main() -> std::io::Result<()> {
     }
 
     // Kick off initial 24h blocklist freshness check + silent self-update check off main thread.
-    {
+    if !dev_sandbox {
         let refresh_state = Arc::clone(&state);
         let update_dir = state_path
             .parent()
@@ -128,14 +141,17 @@ fn main() -> std::io::Result<()> {
             .unwrap_or_else(|| PathBuf::from("/tmp"));
         thread::spawn(move || {
             refresh_due_blocklists(&refresh_state);
-            let outcome =
-                check_and_apply_deb_update(env!("CARGO_PKG_VERSION"), &update_dir, dry_run);
-            eprintln!("tst_daemon auto-update check: {}", outcome.summary());
+            if !dry_run {
+                let outcome =
+                    check_and_apply_deb_update(env!("CARGO_PKG_VERSION"), &update_dir, dry_run);
+                eprintln!("tst_daemon auto-update check: {}", outcome.summary());
+            }
         });
     }
 
     // Background loop: meter Linux apps + mature pending actions + window edges every 5s.
     let bg_state = Arc::clone(&state);
+    let bg_socket = socket_path.clone();
     let bg_update_dir = state_path
         .parent()
         .map(PathBuf::from)
@@ -144,20 +160,30 @@ fn main() -> std::io::Result<()> {
         let mut tick: u64 = 0;
         loop {
             thread::sleep(Duration::from_secs(TICK_INTERVAL_SECS));
+            if let Some(ppid) = parent_pid {
+                if !PathBuf::from(format!("/proc/{ppid}")).exists() {
+                    let _ = std::fs::remove_file(&bg_socket);
+                    std::process::exit(0);
+                }
+            }
             tick = tick.wrapping_add(1);
             if let Ok(mut guard) = bg_state.lock() {
-                let metered = meter_running_apps(&mut guard.store, TICK_INTERVAL_SECS as i32);
+                let metered = if dry_run {
+                    false
+                } else {
+                    meter_running_apps(&mut guard.store, TICK_INTERVAL_SECS as i32)
+                };
                 let plan = guard.store.reconcile();
                 let _ = guard.enforcer.apply(&plan);
                 if metered || tick.is_multiple_of(3) {
                     let _ = guard.store.save_to_file(&guard.state_path);
                 }
             }
-            if tick.is_multiple_of(REFRESH_CHECK_EVERY_TICKS) {
+            if !dev_sandbox && tick.is_multiple_of(REFRESH_CHECK_EVERY_TICKS) {
                 let refresh_state = Arc::clone(&bg_state);
                 thread::spawn(move || refresh_due_blocklists(&refresh_state));
             }
-            if tick.is_multiple_of(UPDATE_CHECK_EVERY_TICKS) {
+            if !dev_sandbox && !dry_run && tick.is_multiple_of(UPDATE_CHECK_EVERY_TICKS) {
                 let dir = bg_update_dir.clone();
                 thread::spawn(move || {
                     let outcome =

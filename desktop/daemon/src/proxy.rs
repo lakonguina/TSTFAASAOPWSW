@@ -5,10 +5,10 @@
 //! `x.com` with only its feed hidden) while every other browser/app on the PC gets NXDOMAIN.
 //! Whole-site blocks and imported blocklists are still hard-blocked here too.
 //!
-//! The proxy is not authenticated: WebKitGTK (via `wry`) only forwards the proxy host:port and
-//! drops any `user:password`, so a credentialed loopback proxy would 407 every request from the
-//! only client that uses it. Access control stays at the hard-block check below plus the
-//! loopback-only bind; the system-wide DNS sinkhole still forces other apps through NXDOMAIN.
+//! The proxy runs on loopback (`127.0.0.1`) without credentials so Chromium tabs route
+//! seamlessly through `http://127.0.0.1:<port>` without `407` authentication prompts. Access
+//! control stays at the hard-block check below plus the loopback-only bind; the system-wide DNS
+//! sinkhole still forces other apps through NXDOMAIN.
 
 use std::io::{self, BufRead, BufReader, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
@@ -36,7 +36,7 @@ impl BrowserProxyHandle {
         self.listen_addr
     }
 
-    /// Full proxy URL (`http://127.0.0.1:<port>`) for the embedded browser / WebKitGTK.
+    /// Full proxy URL (`http://127.0.0.1:<port>`) for the embedded Chromium browser.
     pub fn proxy_url(&self) -> String {
         format!("http://{}", self.listen_addr)
     }

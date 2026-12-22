@@ -6,7 +6,6 @@ pub const GITHUB_REPO: &str = "lakonguina/TSTFAASAOPWSW";
 
 pub const DELAY_CHOICES_MINUTES: &[i64] = &[0, 5, 10, 20, 30, 60, 120, 360, 720, 1440];
 
-pub const REMOTE_COSMETICS_ID: &str = "remotecosmetics@tstfaasaopwsw";
 pub const REMOTE_COSMETICS_URL: &str =
     "https://raw.githubusercontent.com/lakonguina/TSTFAASAOPWSW/main/cosmetics.json";
 pub const NITTER_SOURCE_URL: &str =
@@ -70,10 +69,6 @@ impl ElementRule {
     /// Stable id used as the enabled-set key and toggle key (e.g. `"x.com|Feed"`).
     pub fn id(&self) -> String {
         format!("{}|{}", self.site, self.name)
-    }
-
-    pub fn gecko_id(&self) -> String {
-        format!("{}@tstfaasaopwsw", self.ext_id)
     }
 }
 

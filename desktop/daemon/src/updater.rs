@@ -97,7 +97,7 @@ pub fn parse_semver(raw: &str) -> Option<(u32, u32, u32)> {
     Some((major, minor, patch))
 }
 
-/// Extracts semver from Tauri asset names like `TSTFAASAOPWSW_0.3.1_amd64.deb`.
+/// Extracts semver from desktop release asset names like `TSTFAASAOPWSW_0.3.2_amd64.deb`.
 pub fn extract_asset_semver(asset_name: &str) -> Option<(u32, u32, u32)> {
     for token in asset_name.split('_') {
         if token.chars().next().is_some_and(|c| c.is_ascii_digit()) {

@@ -2,6 +2,8 @@ package com.tstfaasaopwsw
 
 import android.app.Activity
 import android.content.Context
+import android.view.ViewGroup
+import android.widget.FrameLayout
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateDpAsState
@@ -37,24 +39,21 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
-import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.view.WindowCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.kyant.backdrop.backdrops.layerBackdrop
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
-import org.mozilla.geckoview.GeckoRuntime
-import org.mozilla.geckoview.GeckoView
 
 internal enum class Screen { Browser, Tabs, History, Bookmarks, Downloads }
 
-/** Browser UI loop: web content, a Safari-style tinted status strip, overlays, glass bar. */
+/** Browser UI loop: Chromium WebView content, Safari-style tinted status strip, overlays, glass bar. */
 @Composable
 internal fun Browser(
-    runtime: GeckoRuntime,
     store: Store,
     start: String?,
     onSettings: () -> Unit,
@@ -65,17 +64,14 @@ internal fun Browser(
     var current by remember { mutableIntStateOf(0) }
     var screen by remember { mutableStateOf(Screen.Browser) }
     var barsVisible by remember { mutableStateOf(true) }
-    val viewRef = remember { mutableStateOf<GeckoView?>(null) }
     var topColor by remember { mutableStateOf<Color?>(null) }
     var barHeight by remember { mutableIntStateOf(0) } // measured glass-bar height, for content inset
 
-    // Snapshots the live tab (the one the GeckoView currently shows) into its own thumbnail.
-    // Called before switching away, so every tab — not just the one open when the grid is
-    // shown — carries a fresh preview in the Tabs grid.
+    // Snapshots the live tab into its own thumbnail before switching away, so every tab
+    // carries a fresh preview in the Tabs grid.
     fun snapshotLive() {
-        val v = viewRef.value ?: return
         val t = tabs.getOrNull(current) ?: return
-        runCatching { v.capturePixels().accept { bmp -> if (bmp != null) t.thumbnail = bmp } }
+        t.captureBitmap()?.let { t.thumbnail = it }
     }
 
     // Enqueues a download and records it (see the Downloads screen).
@@ -91,22 +87,27 @@ internal fun Browser(
         store.addDownload(url, name)
     }
 
-    // Refs so a tab's delegates (set at construction) can reach the current list/handlers
-    // without a recursion cycle.
-    val onNewTabRef = remember { mutableStateOf<(org.mozilla.geckoview.GeckoSession) -> Unit>({}) }
+    val onNewTabRef = remember { mutableStateOf<() -> Tab>({ error("uninitialized") }) }
     val onDownloadRef = remember { mutableStateOf<(String, String) -> Unit>({ _, _ -> }) }
     onDownloadRef.value = { u, n -> doDownload(u, n) }
     fun newTab(url: String?): Tab =
-        Tab(runtime, store, onNewTab = { onNewTabRef.value(it) }, onDownload = { u, n -> onDownloadRef.value(u, n) })
-            .also { if (url != null) it.load(url) }
-    onNewTabRef.value = { s ->
-        snapshotLive() // preview the tab we're leaving before the new one takes focus
-        tabs.add(Tab(runtime, store, existing = s, onNewTab = { onNewTabRef.value(it) }, onDownload = { u, n -> onDownloadRef.value(u, n) }))
+        Tab(
+            context = context,
+            store = store,
+            onNewTab = { onNewTabRef.value() },
+            onDownload = { u, n -> onDownloadRef.value(u, n) },
+        ).also { if (url != null) it.load(url) }
+
+    onNewTabRef.value = {
+        snapshotLive()
+        val created = newTab(null)
+        tabs.add(created)
         current = tabs.lastIndex
         screen = Screen.Browser
+        created
     }
 
-    DisposableEffect(Unit) { // restores persisted tabs; sessions closed on exit
+    DisposableEffect(Unit) { // restores persisted tabs; WebViews destroyed on exit
         store.savedTabs().ifEmpty { listOf(BrowserActivity.HOME) }
             .forEach { u -> tabs.add(newTab(u)) }
         current = store.savedTabIndex().coerceIn(0, tabs.lastIndex)
@@ -123,25 +124,18 @@ internal fun Browser(
     current = current.coerceIn(0, tabs.lastIndex)
     val tab = tabs[current]
 
-    // Tints the status strip with the page's top colour, like iOS Safari. Samples a whole
-    // horizontal band near the top and takes its average, so one stray pixel (an icon, an
-    // image edge) no longer decides the colour. Runs only on load-complete, never per scroll
-    // frame — the strip colour then stays fixed for the page, as in Safari.
+    // Tints the status strip with the page's top colour, like iOS Safari.
     fun sampleTop() {
-        val v = viewRef.value ?: return
-        runCatching {
-            v.capturePixels().accept { bmp ->
-                if (bmp != null && bmp.width > 2 && bmp.height > 6) {
-                    val y = 3
-                    var r = 0L; var g = 0L; var b = 0L; var n = 0
-                    var x = 2
-                    while (x < bmp.width - 2) {
-                        val px = bmp.getPixel(x, y); r += (px shr 16) and 0xFF
-                        g += (px shr 8) and 0xFF; b += px and 0xFF; n++; x += 8
-                    }
-                    if (n > 0) topColor = Color((r / n).toInt(), (g / n).toInt(), (b / n).toInt())
-                }
+        val bmp = tab.captureBitmap(maxDim = 320) ?: return
+        if (bmp.width > 2 && bmp.height > 6) {
+            val y = 3
+            var r = 0L; var g = 0L; var b = 0L; var n = 0
+            var x = 2
+            while (x < bmp.width - 2) {
+                val px = bmp.getPixel(x, y); r += (px shr 16) and 0xFF
+                g += (px shr 8) and 0xFF; b += px and 0xFF; n++; x += 8
             }
+            if (n > 0) topColor = Color((r / n).toInt(), (g / n).toInt(), (b / n).toInt())
         }
     }
 
@@ -162,25 +156,16 @@ internal fun Browser(
         snapshotFlow { tab.progress }.collectLatest { p -> if (p == 100) { delay(150); sampleTop() } }
     }
 
-    // Reload open tabs whose site has an enabled cosmetic rule once cold-start extension install finishes.
-    LaunchedEffect(ElementHider.readyRevision) {
-        if (ElementHider.readyRevision <= 0L) return@LaunchedEffect
-        val activeSites = store.effectiveEnabledElements().map { it.substringBefore("|") }.toSet()
-        if (activeSites.isEmpty()) return@LaunchedEffect
+    // Re-attach updated `document_start` cosmetic scripts whenever toggles change.
+    LaunchedEffect(ElementHider.revision) {
+        val script = ElementHider.scriptFor(store)
         for (t in tabs) {
-            if (t.blocked != null) continue
-            val h = UrlRules.host(t.url)
-            val hit = activeSites.any { site ->
-                UrlRules.matchesDomain(h, site) ||
-                    (site == "x.com" && UrlRules.matchesDomain(h, "twitter.com"))
-            }
-            if (hit) t.session.reload()
+            t.syncCosmetics(script)
         }
     }
 
     // Quota metering + live rule sync on resume: whenever the user returns from Settings/Lists,
-    // immediately enforce newly blocked URLs and reload open tabs whose cosmetic rules changed
-    // so hiding a feed takes effect right away without a manual refresh.
+    // immediately enforce newly blocked URLs and reload open tabs whose cosmetic rules changed.
     var resumed by remember { mutableStateOf(true) }
     var lastEnabledElements by remember { mutableStateOf(store.effectiveEnabledElements()) }
     var lastRemoteCosmetics by remember { mutableStateOf(store.remoteCosmeticsEnabled) }
@@ -201,23 +186,23 @@ internal fun Browser(
                     lastEnabledElements = nowEnabled
                     lastRemoteCosmetics = nowRemote
 
+                    val freshScript = ElementHider.scriptFor(store)
                     for (t in tabs) {
+                        t.syncCosmetics(freshScript)
                         val hit = nowBlockedWeb.any { UrlRules.matchesUrl(t.url, it) } ||
                             store.isUrlImportBlocked(t.url)
                         if (hit) t.blocked = t.url
                     }
 
                     if (changedSites.isNotEmpty() || remoteChanged) {
-                        ElementHider.sync(store) {
-                            for (t in tabs) {
-                                if (t.blocked != null) continue
-                                val h = UrlRules.host(t.url)
-                                val hitSite = remoteChanged || changedSites.any { site ->
-                                    UrlRules.matchesDomain(h, site) ||
-                                        (site == "x.com" && UrlRules.matchesDomain(h, "twitter.com"))
-                                }
-                                if (hitSite) t.session.reload()
+                        for (t in tabs) {
+                            if (t.blocked != null) continue
+                            val h = UrlRules.host(t.url)
+                            val hitSite = remoteChanged || changedSites.any { site ->
+                                UrlRules.matchesDomain(h, site) ||
+                                    (site == "x.com" && UrlRules.matchesDomain(h, "twitter.com"))
                             }
+                            if (hitSite) t.reload()
                         }
                     }
                 }
@@ -236,7 +221,10 @@ internal fun Browser(
             val url = t.url
             val hidden = store.tickUsage(url)
             if (store.effectiveBlockedWeb().any { UrlRules.matchesUrl(url, it) }) t.blocked = url
-            else if (hidden.isNotEmpty()) t.session.reload() // feed quota spent -> hide it now
+            else if (hidden.isNotEmpty()) {
+                t.syncCosmetics(ElementHider.scriptFor(store))
+                t.reload() // feed quota spent -> hide it now
+            }
         }
     }
     // Keep the system status-bar icons readable against whatever colour the strip takes.
@@ -250,7 +238,7 @@ internal fun Browser(
     val statusBarH = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
 
     fun openTab() {
-        snapshotLive() // preview the tab we're leaving
+        snapshotLive()
         tabs.add(newTab(BrowserActivity.HOME))
         current = tabs.lastIndex
         screen = Screen.Browser
@@ -280,32 +268,35 @@ internal fun Browser(
             finding -> { tab.clearFind(); finding = false }
             tab.contextTarget != null -> tab.contextTarget = null
             screen != Screen.Browser -> screen = Screen.Browser
-            tab.blocked != null -> tab.blocked = null
-            tab.canGoBack -> tab.session.goBack()
+            tab.blocked != null -> tab.leaveBlocked()
+            tab.canGoBack -> tab.goBack()
             else -> onExit()
         }
     }
 
     val density = LocalDensity.current
-    // Content bottom inset so the glass bar never covers the site's own bottom UI (e.g.
-    // Twitter's nav), the way Safari insets the page above its toolbar. Animated so the page
-    // reflows smoothly as the bar auto-hides.
     val bottomInset by animateDpAsState(
         if (barsShown) with(density) { barHeight.toDp() } else 0.dp, label = "bottomInset",
     )
 
     val backdrop = rememberLayerBackdrop()
     Box(Modifier.fillMaxSize()) {
-        // Capture the page into [backdrop] (for the glass bar's refraction) ONLY while a bar
-        // is shown. During a scroll the bar is hidden, so we skip the per-frame layer capture
-        // entirely — the main cost of the liquid-glass browser.
         Box(Modifier.fillMaxSize().then(if (barsShown) Modifier.layerBackdrop(backdrop) else Modifier)) {
             AndroidView(
-                // TextureView backend: draws in the view hierarchy, so Compose captures the
-                // page into [backdrop] (glass refraction) and we can sample its colour.
-                factory = { GeckoView(it).apply { setViewBackend(GeckoView.BACKEND_TEXTURE_VIEW); viewRef.value = this } },
-                update = { gv -> if (gv.session != tab.session) { gv.releaseSession(); gv.setSession(tab.session) } },
-                // Page sits below the status strip and above the glass bar, like Safari.
+                factory = { ctx -> FrameLayout(ctx) },
+                update = { container ->
+                    if (container.childCount != 1 || container.getChildAt(0) !== tab.webView) {
+                        (tab.webView.parent as? ViewGroup)?.removeView(tab.webView)
+                        container.removeAllViews()
+                        container.addView(
+                            tab.webView,
+                            FrameLayout.LayoutParams(
+                                ViewGroup.LayoutParams.MATCH_PARENT,
+                                ViewGroup.LayoutParams.MATCH_PARENT,
+                            ),
+                        )
+                    }
+                },
                 modifier = Modifier.fillMaxSize().padding(top = statusBarH, bottom = bottomInset),
             )
             if (tab.progress in 1..99) {
@@ -347,9 +338,9 @@ internal fun Browser(
                             tab = tab, tabCount = tabs.size,
                             history = store.history(),
                             isBookmarked = store.isBookmarked(tab.url),
-                            onBack = { tab.session.goBack() },
-                            onForward = { tab.session.goForward() },
-                            onReload = { tab.session.reload() },
+                            onBack = { tab.goBack() },
+                            onForward = { tab.goForward() },
+                            onReload = { tab.reload() },
                             onGo = { tab.load(it) },
                             onTabs = { snapshotLive(); screen = Screen.Tabs },
                             onHistory = { screen = Screen.History },

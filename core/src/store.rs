@@ -6,6 +6,7 @@ use std::io;
 use std::path::Path;
 
 use crate::catalog::{default_services, ServiceDef, BUNDLED_NITTER_LIST, NITTER_SOURCE_URL};
+use crate::cosmetics::build_cosmetic_script;
 use crate::imported::{parse_blocklist, suffix_match};
 use crate::model::{
     Bookmark, DownloadEntry, PendingAction, PendingKind, ReconcilePlan, RuleList, ScheduleKeys,
@@ -170,6 +171,12 @@ impl Store {
 
     pub fn set_remote_cosmetics_enabled(&mut self, on: bool) {
         self.state.remote_cosmetics_enabled = on;
+    }
+
+    /// Builds the `document_start` cosmetic CSS/JS script for the store's currently active rules.
+    pub fn cosmetic_script(&self) -> String {
+        let active = self.effective_enabled_elements(time::now_minute_of_day());
+        build_cosmetic_script(&active, self.state.remote_cosmetics_enabled)
     }
 
     pub fn repaired(&self) -> bool {
@@ -447,6 +454,8 @@ impl Store {
             "" | "tst-desktop"
                 | "tst_daemon"
                 | "tstfaasaopwsw"
+                | "tstfaasaopwsw-desktop"
+                | "electron"
                 | "com.tstfaasaopwsw"
                 | "com.tstfaasaopwsw.desktop"
         ) {

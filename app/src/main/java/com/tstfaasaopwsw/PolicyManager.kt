@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.os.UserManager
+import androidx.webkit.WebViewCompat
 
 data class PolicyReport(val isDeviceOwner: Boolean, val text: String)
 
@@ -80,9 +81,16 @@ object PolicyManager {
     private fun applyAppBlocks(
         dpm: DevicePolicyManager, admin: ComponentName, store: Store, context: Context, lines: MutableList<String>,
     ) {
+        val protectedPkgs = setOfNotNull(
+            context.packageName,
+            runCatching { WebViewCompat.getCurrentWebViewPackage(context)?.packageName }.getOrNull(),
+            "com.google.android.webview",
+            "com.android.webview",
+        )
         val quotaApps = store.quotas().keys.filter { it.startsWith("app:") }.map { it.removePrefix("app:") }.toSet()
-        val blocked = store.effectiveBlockedApps() + quotaExhaustedApps(context, store)
+        val blocked = (store.effectiveBlockedApps() + quotaExhaustedApps(context, store)) - protectedPkgs
         for (p in store.known + store.windowedAppPackages() + quotaApps + store.allAppFacets()) {
+            if (p in protectedPkgs) continue
             if (p in blocked) {
                 runCatching { dpm.setPackagesSuspended(admin, arrayOf(p), true) }
                 runCatching { dpm.setApplicationHidden(admin, p, true) }

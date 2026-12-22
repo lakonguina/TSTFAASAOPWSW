@@ -428,6 +428,22 @@ fn dev_delay_cap_clamps_to_30_seconds_and_fast_forwards() {
     assert!(!s.blocked_web().contains("youtube.com"));
 }
 
+#[test]
+fn cosmetic_script_bundles_active_rules_and_remote_cosmetics() {
+    let mut s = Store::new();
+    s.set_remote_cosmetics_enabled(false);
+    assert!(s.cosmetic_script().is_empty());
+
+    s.enable_element("youtube.com|Shorts");
+    let script = s.cosmetic_script();
+    assert!(script.contains("tst-rule-ytshorts"));
+    assert!(script.contains("youtube.com"));
+    assert!(!script.contains("remote cosmetics"));
+
+    s.set_remote_cosmetics_enabled(true);
+    assert!(s.cosmetic_script().contains("remote cosmetics"));
+}
+
 // =============================================================================
 // 6. RuleListsTest
 // =============================================================================

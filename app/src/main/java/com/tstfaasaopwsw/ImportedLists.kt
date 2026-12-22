@@ -38,23 +38,12 @@ object ImportedLists {
         Thread { runCatching { refresh(app) } }.apply { isDaemon = true }.start()
     }
 
-    /** Asset-bundled blocklist the app ships with and seeds once (see [seedBuiltins]). */
-    private const val NITTER_ASSET = "blocklists/nitter.txt"
-    private const val NITTER_SEEDED = "nitterSeeded"
-    val nitterSourceUrl
-        get() = "https://raw.githubusercontent.com/${Config.githubRepo}/main/$NITTER_ASSET"
-
+    /** Seeds the bundled Nitter-instances blocklist once via the shared Rust core. */
     fun seedBuiltins(context: Context) {
         val store = Store.get(context)
-        if (store.sp.getBoolean(NITTER_SEEDED, false)) return
-        store.sp.edit().putBoolean(NITTER_SEEDED, true).apply()
-        val domains = runCatching {
-            context.assets.open(NITTER_ASSET).bufferedReader().use { parseBlocklist(it.readText()) }
-        }.getOrDefault(emptySet())
-        if (domains.isEmpty()) return
-        val id = store.createList("Nitter instances", nitterSourceUrl)
-        store.setImportDomains(id, domains)
-        PolicyManager.reconcile(context)
+        if (runCatching { store.core.seedBuiltinBlocklists() }.getOrDefault(false)) {
+            PolicyManager.reconcile(context)
+        }
     }
 
     private fun refresh(context: Context) {

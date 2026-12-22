@@ -1,9 +1,10 @@
 name: desktop-linux
 
-# Builds the 1-click Linux packages (.deb with auto-enabled systemd daemon + .AppImage):
+# Builds the 1-click Linux packages (.deb with auto-enabled systemd daemon + .AppImage)
+# powered by Electron (Chromium) + shared Rust core/daemon:
 # - Manually via "Run workflow" (workflow_dispatch)
-# - Automatically on pushes to main or feat/* touching core/ or desktop/
-# - Automatically on tags v* (attaches .deb and .AppImage to the GitHub Release)
+# - Automatically on pushes to main or feat/* touching core/, rules/, or desktop/
+# - Automatically on tags v* or desktop-v* (attaches .deb and .AppImage to the GitHub Release)
 on:
   workflow_dispatch:
   push:
@@ -12,8 +13,8 @@ on:
       - 'Cargo.toml'
       - 'Cargo.lock'
       - 'core/**'
+      - 'rules/**'
       - 'desktop/**'
-      - 'app/src/main/assets/rules/**'
       - '.github/workflows/desktop-release.yml'
   workflow_call:
 
@@ -25,19 +26,6 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
-
-      - name: Install Tauri v2 Linux system dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y \
-            libwebkit2gtk-4.1-dev \
-            build-essential \
-            curl wget file \
-            libxdo-dev \
-            libssl-dev \
-            libayatana-appindicator3-dev \
-            librsvg2-dev \
-            patchelf
 
       - name: Setup Rust toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -53,32 +41,28 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: 24
-          cache: pnpm
-          cache-dependency-path: desktop/app/pnpm-lock.yaml
 
       - name: Check Rust formatting, clippy, and core/daemon tests
         run: |
           cargo fmt --all -- --check
           cargo clippy --workspace --all-targets -- -D warnings
-          cargo test
+          cargo test --workspace
 
-      - name: Install desktop frontend dependencies
+      - name: Install desktop dependencies
         working-directory: desktop/app
-        run: pnpm install --frozen-lockfile
+        run: pnpm install
 
-      - name: Build Tauri .deb and .AppImage (bundles tst_daemon + systemd unit + rules)
+      - name: Build Electron (Chromium) .deb and .AppImage (bundles tst_daemon + systemd unit)
         working-directory: desktop/app
-        env:
-          NO_STRIP: "true"
-        run: pnpm tauri build --bundles deb,appimage
+        run: pnpm run dist
 
       - name: Upload Linux packages as workflow artifacts
         uses: actions/upload-artifact@v4
         with:
           name: tstfaasaopwsw-linux-x86_64
           path: |
-            desktop/app/src-tauri/target/release/bundle/deb/*.deb
-            desktop/app/src-tauri/target/release/bundle/appimage/*.AppImage
+            desktop/app/release/*.deb
+            desktop/app/release/*.AppImage
 
       - name: Attach packages to GitHub Release (on tag v* or desktop-v*)
         if: startsWith(github.ref, 'refs/tags/v') || startsWith(github.ref, 'refs/tags/desktop-v')
@@ -86,5 +70,5 @@ jobs:
         with:
           prerelease: ${{ startsWith(github.ref, 'refs/tags/desktop-v') }}
           files: |
-            desktop/app/src-tauri/target/release/bundle/deb/*.deb
-            desktop/app/src-tauri/target/release/bundle/appimage/*.AppImage
+            desktop/app/release/*.deb
+            desktop/app/release/*.AppImage

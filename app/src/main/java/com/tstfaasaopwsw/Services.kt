@@ -24,6 +24,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.core.graphics.drawable.toBitmap
+import androidx.webkit.WebViewCompat
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -105,7 +106,14 @@ internal suspend fun loadServices(context: Context): List<ServiceInfo> = withCon
     }
     // Launchable apps, plus any blocked app: a blocked app is hidden+suspended, so it drops
     // out of the launcher query — listing it anyway keeps a handle to unblock it.
-    val appPkgs = ((launchable + store.blocked) - covered - self)
+    // Exclude ourselves and the system Chromium WebView provider so the embedded browser stays functional.
+    val protectedPkgs = setOfNotNull(
+        self,
+        runCatching { WebViewCompat.getCurrentWebViewPackage(context)?.packageName }.getOrNull(),
+        "com.google.android.webview",
+        "com.android.webview",
+    )
+    val appPkgs = ((launchable + store.blocked) - covered - protectedPkgs)
     val fromApps = appPkgs.mapNotNull { pkg ->
         runCatching {
             val ai = pm.getApplicationInfo(pkg, PackageManager.MATCH_UNINSTALLED_PACKAGES)

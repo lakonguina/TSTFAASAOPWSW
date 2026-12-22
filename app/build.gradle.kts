@@ -27,9 +27,8 @@ android {
         versionCode = (project.findProperty("versionCode") as String?)?.toIntOrNull() ?: 12
         versionName = ((project.findProperty("versionCode") as String?)?.toIntOrNull() ?: 12).toString()
 
-        // GeckoView embarque du natif par architecture. On ne garde que l'arm64 du
-        // téléphone réel : l'APK release (téléchargé à chaque mise à jour) reste moitié
-        // moins lourd. Le x86_64 de l'émulateur est ajouté au seul build debug ci-dessous.
+        // Bibliothèques natives Rust (tst_core_ffi) : arm64 pour le téléphone réel,
+        // x86_64 ajouté en debug uniquement pour l'émulateur.
         ndk { abiFilters += "arm64-v8a" }
     }
 
@@ -106,9 +105,8 @@ dependencies {
     // Liquid glass iOS-style (RenderEffect / AGSL) : effet verre réel, Android 12+/13+.
     implementation("io.github.kyant0:backdrop:2.0.1")
 
-    // Navigateur embarqué : GeckoView (moteur Firefox). Version ESR 128, compatible
-    // compileSdk 34. C'est la seule base Android qui laisse l'app filtrer la navigation.
-    implementation("org.mozilla.geckoview:geckoview:135.0.20250216192613")
+    // Navigateur embarqué : Chromium natif d'Android (WebView) + injection document_start.
+    implementation("androidx.webkit:webkit:1.12.1")
 
     // Shared Rust CORE bindings via UniFFI + JNA.
     implementation("net.java.dev.jna:jna:5.15.0@aar")

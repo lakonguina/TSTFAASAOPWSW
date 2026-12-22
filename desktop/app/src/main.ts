@@ -1,6 +1,6 @@
 /**
- * @fileoverview Full frameless desktop browser + Android-parity blocking app
- * controller for TSTFAASAOPWSW (Tauri v2), strictly aligned to the phone app.
+ * @fileoverview Full frameless desktop Chromium browser + Android-parity blocking app
+ * controller for TSTFAASAOPWSW, strictly aligned to the phone app.
  */
 
 import './styles.css';

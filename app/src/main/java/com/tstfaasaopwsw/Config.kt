@@ -31,31 +31,20 @@ object Config {
     }
 
     /**
-     * One hideable element, backed by a built-in web extension [extId] that hides a CSS
-     * selector on [site] (static content-script CSS). [name] labels the UI toggle.
+     * One hideable element, backed by a bundled CSS/JS rule [extId] embedded in `tst_core`
+     * and injected at `document_start` on [site]. [name] labels the UI toggle.
      */
     data class ElementRule(val site: String, val name: String, val extId: String) {
         /** Stable id used as the enabled-set key and the toggle key. */
         val id: String get() = "$site|$name"
-        val geckoId: String get() = "$extId@tstfaasaopwsw"
-        val uri: String get() = "resource://android/assets/rules/$extId/"
     }
 
     /**
-     * The remote-cosmetics extension: one all-urls content script that fetches cosmetics.json
-     * from GitHub and hides the matching elements, so new site rules ship without an app
-     * release. Always-on when enabled (a pure tightening), toggled whole from Settings.
-     */
-    const val remoteCosmeticsId = "remotecosmetics@tstfaasaopwsw"
-    const val remoteCosmeticsUri = "resource://android/assets/rules/remotecosmetics/"
-
-    /**
-     * Built-in catalog of hideable elements. Each is a tiny bundled web extension
-     * (assets/rules/<extId>) that hides part of a site: sitewide rules ship a `hide.css`,
-     * path-scoped ones a `hide.js` (watches SPA navigation, hides only on the named paths).
-     * Selectors lean on stable hooks (custom elements, `data-testid`, `role`, real `<article>`
-     * tags) so they survive localisation and class-name churn; the Web-tab toggle enables or
-     * disables each. Add a rule by adding an entry here plus its assets/rules/<extId> bundle.
+     * Built-in catalog of hideable elements. Each rule (`rules/<extId>`) is embedded in
+     * `tst_core` and injected into Chromium at `document_start`: sitewide rules ship a
+     * `hide.css`, path-scoped ones a `hide.js` (watches SPA navigation, hides only on the
+     * named paths). Selectors lean on stable hooks (custom elements, `data-testid`, `role`,
+     * real `<article>` tags) so they survive localisation and class-name churn.
      */
     val elementCatalog: List<ElementRule> = listOf(
         // X / Twitter

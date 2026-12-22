@@ -6,6 +6,7 @@
 pub const CORE_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 pub mod catalog;
+pub mod cosmetics;
 pub mod imported;
 pub mod model;
 pub mod pending;
@@ -16,8 +17,9 @@ pub mod url_rules;
 pub use catalog::{
     blocklist_presets, default_services, element_catalog, elements_for, format_delay,
     BlocklistPreset, ElementRule, ServiceDef, BUNDLED_NITTER_LIST, DELAY_CHOICES_MINUTES,
-    GITHUB_REPO, NITTER_SOURCE_URL, REMOTE_COSMETICS_ID, REMOTE_COSMETICS_URL,
+    GITHUB_REPO, NITTER_SOURCE_URL, REMOTE_COSMETICS_URL,
 };
+pub use cosmetics::build_cosmetic_script;
 pub use imported::{parse_blocklist, suffix_match};
 pub use model::{
     Bookmark, DownloadEntry, PendingAction, PendingKind, ReconcilePlan, RuleList, ScheduleKeys,

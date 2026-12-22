@@ -229,7 +229,7 @@ impl Default for StoreState {
 }
 
 /// Declarative enforcement plan emitted by `Store::reconcile`.
-/// Platform adapters (Android DevicePolicyManager/VPN/GeckoView, Linux daemon/Tauri)
+/// Platform adapters (Android DevicePolicyManager/VPN/Chromium WebView, Linux daemon/Electron)
 /// apply this plan using their OS-native mechanisms.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReconcilePlan {

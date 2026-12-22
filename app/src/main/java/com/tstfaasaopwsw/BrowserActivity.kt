@@ -1,6 +1,5 @@
 package com.tstfaasaopwsw
 
-import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
@@ -10,13 +9,11 @@ import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.Surface
 import androidx.compose.ui.Modifier
-import org.mozilla.geckoview.GeckoRuntime
-import org.mozilla.geckoview.GeckoRuntimeSettings
 
 /**
- * Embedded browser (GeckoView), enforced as the default browser. A filter consults
- * [Store] on every navigation and refuses URLs containing a blocked pattern (see [BrowserTab]).
- * The UI loop (tabs, overlays) lives in [Browser].
+ * Embedded Chromium browser (Android [android.webkit.WebView]), enforced as the default browser.
+ * Consults [Store] on every navigation + SPA route transition and injects `document_start`
+ * cosmetic CSS/JS rules from the shared Rust core (see [BrowserTab] and [ElementHider]).
  */
 class BrowserActivity : ComponentActivity() {
 
@@ -25,13 +22,15 @@ class BrowserActivity : ComponentActivity() {
         enableEdgeToEdge() // web content runs full-bleed under the status/nav bars
         Updater.checkInBackground(this) // auto-update from GitHub (throttled)
         ImportedLists.seedBuiltins(this) // ship-with Nitter blocklist, imported once
-        ElementHider.install(runtime(this), Store.get(this))
+        val store = Store.get(this)
+        ElementHider.sync(store)
         val start = intent?.dataString?.takeIf { it.isNotBlank() }
         setContent {
             ForcelistTheme {
                 Surface(Modifier.fillMaxSize()) {
                     Browser(
-                        runtime(this), Store.get(this), start,
+                        store = store,
+                        start = start,
                         onSettings = { startActivity(Intent(this, MainActivity::class.java)) },
                         onExit = { finish() },
                     )
@@ -40,7 +39,7 @@ class BrowserActivity : ComponentActivity() {
         }
     }
 
-    override fun onNewIntent(intent: android.content.Intent) {
+    override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
         recreate() // new VIEW intent: reloads the browser on this URL
@@ -48,18 +47,6 @@ class BrowserActivity : ComponentActivity() {
 
     companion object {
         const val HOME = "https://www.google.com"
-
-        // A single GeckoRuntime per process (heavy), shared by all sessions.
-        @Volatile private var runtime: GeckoRuntime? = null
-        fun runtime(ctx: Context): GeckoRuntime =
-            runtime ?: synchronized(this) {
-                runtime ?: GeckoRuntime.create(
-                    ctx.applicationContext,
-                    GeckoRuntimeSettings.Builder()
-                        .consoleOutput(BuildConfig.DEBUG)
-                        .build(),
-                ).also { runtime = it }
-            }
 
         /** Address bar: URL as-is, otherwise completed, otherwise a search. */
         fun normalize(input: String): String {

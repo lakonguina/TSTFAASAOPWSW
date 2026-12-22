@@ -106,19 +106,16 @@ pub struct FfiElementRule {
     pub site: String,
     pub name: String,
     pub ext_id: String,
-    pub gecko_id: String,
 }
 
 impl From<ElementRule> for FfiElementRule {
     fn from(e: ElementRule) -> Self {
         let id = e.id();
-        let gecko_id = e.gecko_id();
         Self {
             id,
             site: e.site,
             name: e.name,
             ext_id: e.ext_id,
-            gecko_id,
         }
     }
 }
@@ -464,6 +461,14 @@ impl CoreStore {
 
     pub fn set_remote_cosmetics_enabled(&self, on: bool) -> Result<(), CoreError> {
         self.mutate(|s| s.set_remote_cosmetics_enabled(on))
+    }
+
+    pub fn cosmetic_script(&self) -> Result<String, CoreError> {
+        self.with_store(|s| s.cosmetic_script())
+    }
+
+    pub fn seed_builtin_blocklists(&self) -> Result<bool, CoreError> {
+        self.mutate(|s| s.seed_builtin_blocklists())
     }
 
     pub fn set_firewall_enabled(&self, on: bool) -> Result<(), CoreError> {

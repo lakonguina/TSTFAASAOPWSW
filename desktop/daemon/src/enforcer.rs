@@ -73,7 +73,11 @@ impl LinuxEnforcer {
             .filter(|s| {
                 !matches!(
                     s.as_str(),
-                    "" | "tst-desktop" | "tst_daemon" | "tstfaasaopwsw"
+                    "" | "tst-desktop"
+                        | "tst_daemon"
+                        | "tstfaasaopwsw"
+                        | "tstfaasaopwsw-desktop"
+                        | "electron"
                 )
             })
             .collect();

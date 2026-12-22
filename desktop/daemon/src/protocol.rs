@@ -1,8 +1,9 @@
-//! JSON-line IPC protocol between desktop clients (Tauri UI / CLI) and the privileged daemon.
+//! JSON-line IPC protocol between desktop clients (Electron UI / CLI) and `tst_daemon`.
 
 use serde::{Deserialize, Serialize};
-use tst_core::{ReconcilePlan, Snapshot, Window};
+use tst_core::{BlocklistPreset, ElementRule, ReconcilePlan, Snapshot, Window};
 
+use crate::apps::InstalledApp;
 use crate::updater::UpdateOutcome;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -10,7 +11,10 @@ use crate::updater::UpdateOutcome;
 pub enum Request {
     Ping,
     GetProxyInfo,
+    GetDesktopMeta,
+    GetCosmeticScript,
     CheckUpdate,
+    CheckStandaloneUpdate,
     GetSnapshot,
     Reconcile,
     CheckUrl {
@@ -111,6 +115,8 @@ pub enum Request {
         urls: Vec<String>,
         current: usize,
     },
+    DevFastForwardPending,
+    DevResetState,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -119,6 +125,16 @@ pub enum Response {
     Pong,
     ProxyInfo {
         proxy_url: Option<String>,
+    },
+    DesktopMeta {
+        core_version: String,
+        element_catalog: Vec<ElementRule>,
+        delay_choices: Vec<i64>,
+        blocklist_presets: Vec<BlocklistPreset>,
+        installed_apps: Vec<InstalledApp>,
+    },
+    CosmeticScript {
+        script: String,
     },
     UpdateStatus {
         outcome: UpdateOutcome,

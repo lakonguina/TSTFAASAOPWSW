@@ -1,20 +1,75 @@
 {
-  "name": "tstfaasaopwsw-desktop",
+  "name": "tstfaasaopwsw",
+  "productName": "TSTFAASAOPWSW",
+  "desktopName": "tst-desktop.desktop",
   "private": true,
   "version": "0.3.2",
+  "description": "Self-commitment browser and app/domain blocker powered by Chromium and Rust",
+  "homepage": "https://github.com/lakonguina/TSTFAASAOPWSW",
+  "author": "lakonguina <laury.akonguina@icloud.com>",
+  "main": "electron/main.mjs",
   "type": "module",
   "scripts": {
-    "dev": "vite",
+    "dev": "node electron/dev.mjs",
     "build": "tsc --noEmit && vite build",
-    "preview": "vite preview",
-    "tauri": "tauri"
-  },
-  "dependencies": {
-    "@tauri-apps/api": "^2.2.0"
+    "build:daemon": "cargo build --release --manifest-path ../../Cargo.toml -p tst_daemon && chmod 0755 ../../target/release/tst_daemon",
+    "dist": "pnpm run build:daemon && pnpm run build && electron-builder --linux deb AppImage",
+    "dist:deb": "pnpm run build:daemon && pnpm run build && electron-builder --linux deb"
   },
   "devDependencies": {
-    "@tauri-apps/cli": "^2.2.0",
+    "electron": "^35.1.5",
+    "electron-builder": "^26.0.12",
     "typescript": "^5.7.0",
     "vite": "^6.0.0"
+  },
+  "pnpm": {
+    "onlyBuiltDependencies": [
+      "electron",
+      "esbuild"
+    ],
+    "ignoredBuiltDependencies": [
+      "electron-winstaller"
+    ]
+  },
+  "build": {
+    "appId": "com.tstfaasaopwsw.desktop",
+    "productName": "TSTFAASAOPWSW",
+  "desktopName": "tst-desktop.desktop",
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "dist/**/*",
+      "electron/**/*",
+      "build/icon.png",
+      "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "../../target/release/tst_daemon",
+        "to": "tst_daemon"
+      }
+    ],
+    "linux": {
+      "icon": "build/icon.png",
+      "category": "Network;WebBrowser;Utility",
+      "executableName": "tst-desktop",
+      "syncDesktopName": true,
+      "artifactName": "TSTFAASAOPWSW_${version}_amd64.${ext}",
+      "target": [
+        "deb",
+        "AppImage"
+      ]
+    },
+    "deb": {
+      "packageName": "tstfaasaopwsw",
+      "priority": "optional",
+      "afterInstall": "../packaging/postinst.sh",
+      "fpm": [
+        "--before-remove=../packaging/prerm.sh",
+        "../../target/release/tst_daemon=/usr/bin/tst_daemon",
+        "../packaging/tstfaasaopwsw-daemon.service=/lib/systemd/system/tstfaasaopwsw-daemon.service"
+      ]
+    }
   }
 }

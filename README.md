@@ -26,20 +26,19 @@ single shared Rust **`CORE`** and shared cosmetic rule packs:
   CSP-immune, language-independent rules shared across Android and PC.
 - **System-level enforcement**:
   - **Android**: Device Owner (freeze apps, block reinstalls) + always-on local DNS VPN +
-    GeckoView browser.
-  - **Linux PC**: standalone Tauri v2 browser + privileged `systemd` daemon (`tst_daemon`)
-    packaged for 1-click `.deb` / `.AppImage` installation.
+    embedded Chromium `WebView` browser.
+  - **Linux PC**: standalone Chromium (`Electron` + `WebContentsView`) browser + privileged
+    `systemd` daemon (`tst_daemon`) packaged for 1-click `.deb` / `.AppImage` installation.
 
 ## Project layout
 
 - `core/` — Shared Rust domain engine (`Store`, reflection delay, schedules, quotas, lists,
-  blocklists, URL matching, reconcile plans).
+  blocklists, URL matching, `document_start` cosmetic script builder, reconcile plans).
 - `core-ffi/` — UniFFI bridge exposing `core/` to Android Kotlin (`com.tstfaasaopwsw.core`).
-- `app/` — Android app (Jetpack Compose + GeckoView + Device Owner + DNS VPN).
-- `desktop/app/` — Linux PC app (Tauri v2 + TypeScript + embedded multi-tab browser).
+- `app/` — Android app (Jetpack Compose + Chromium `WebView` + Device Owner + DNS VPN).
+- `desktop/app/` — Linux PC app (Electron Chromium + TypeScript + embedded multi-tab browser).
 - `desktop/daemon/` — Privileged Linux `systemd` enforcement daemon (`tst_daemon`).
-- `app/src/main/assets/rules/` & `cosmetics.json` — Shared cosmetic rules used by both
-  Android and PC.
+- `rules/` & `cosmetics.json` — Shared cosmetic rules embedded in `core/` for both Android and PC.
 
 ## Build & install
 
@@ -64,5 +63,5 @@ To run locally in dev mode:
 
 ```bash
 pnpm --dir desktop/app install
-pnpm --dir desktop/app tauri dev
+pnpm --dir desktop/app dev
 ```

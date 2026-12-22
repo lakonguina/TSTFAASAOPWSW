@@ -1,9 +1,36 @@
 /**
- * @fileoverview Typed IPC client bridging the desktop UI to the Tauri backend.
+ * @fileoverview Typed IPC client bridging the desktop UI to the Electron (Chromium) host.
  */
 
-import {invoke} from '@tauri-apps/api/core';
-import {listen, type UnlistenFn} from '@tauri-apps/api/event';
+interface TstBridge {
+  invoke<T>(command: string, args?: Record<string, unknown>): Promise<T>;
+  on<T>(eventName: string, cb: (payload: T) => void): () => void;
+}
+
+declare global {
+  interface Window {
+    readonly tstBridge: TstBridge;
+  }
+}
+
+export type UnlistenFn = () => void;
+
+function invoke<T>(
+    command: string,
+    args?: Record<string, unknown>,
+): Promise<T> {
+  return window.tstBridge.invoke<T>(command, args);
+}
+
+function listen<T>(
+    eventName: string,
+    cb: (ev: {readonly payload: T}) => void,
+): Promise<UnlistenFn> {
+  const unlisten = window.tstBridge.on<T>(eventName, (payload) => {
+    cb({payload});
+  });
+  return Promise.resolve(unlisten);
+}
 
 /** Execution mode of the desktop core backend. */
 export type BackendMode = 'daemon' | 'local';
@@ -152,7 +179,7 @@ export interface DownloadEvent {
   readonly name: string;
 }
 
-/** Typed facade over Tauri invoke commands and backend events. */
+/** Typed facade over Electron IPC commands and backend events. */
 export const api = {
   // --- Frameless window controls ---
   windowStartDragging(): Promise<void> {

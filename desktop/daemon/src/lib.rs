@@ -1,5 +1,6 @@
 //! Reusable daemon server library (request handler + Unix socket server).
 
+pub mod apps;
 pub mod blocklists;
 pub mod dns;
 pub mod enforcer;
@@ -15,11 +16,16 @@ use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use tst_core::{parse_blocklist, time, Store};
+use tst_core::{
+    blocklist_presets, element_catalog, parse_blocklist, time, Store, DELAY_CHOICES_MINUTES,
+};
 
+use crate::apps::discover_installed_apps;
 use crate::enforcer::PlatformEnforcer;
 use crate::protocol::{Request, Response};
-use crate::updater::check_and_apply_deb_update;
+use crate::updater::{check_and_apply_deb_update, check_and_apply_standalone_update};
+
+pub const DEV_MAX_DELAY_SECS: i64 = 30;
 
 pub struct DaemonState {
     pub store: Store,
@@ -27,6 +33,7 @@ pub struct DaemonState {
     pub enforcer: Box<dyn PlatformEnforcer>,
     pub proxy_url: Option<String>,
     pub dry_run: bool,
+    pub dev_sandbox: bool,
 }
 
 impl DaemonState {
@@ -37,11 +44,17 @@ impl DaemonState {
             enforcer,
             proxy_url: None,
             dry_run: true,
+            dev_sandbox: false,
         }
     }
 
     pub fn with_dry_run(mut self, dry_run: bool) -> Self {
         self.dry_run = dry_run;
+        self
+    }
+
+    pub fn with_dev_sandbox(mut self, dev_sandbox: bool) -> Self {
+        self.dev_sandbox = dev_sandbox;
         self
     }
 
@@ -56,6 +69,26 @@ impl DaemonState {
             Request::GetProxyInfo => Response::ProxyInfo {
                 proxy_url: self.proxy_url.clone(),
             },
+            Request::GetDesktopMeta => {
+                let delay_choices = if self.dev_sandbox {
+                    vec![0, 5, 10, 15, 20, 30]
+                } else {
+                    DELAY_CHOICES_MINUTES.to_vec()
+                };
+                Response::DesktopMeta {
+                    core_version: tst_core::CORE_VERSION.to_string(),
+                    element_catalog: element_catalog(),
+                    delay_choices,
+                    blocklist_presets: blocklist_presets(),
+                    installed_apps: discover_installed_apps(),
+                }
+            }
+            Request::GetCosmeticScript => {
+                self.store.mature();
+                Response::CosmeticScript {
+                    script: self.store.cosmetic_script(),
+                }
+            }
             Request::CheckUpdate => {
                 let work_dir = self
                     .state_path
@@ -65,6 +98,9 @@ impl DaemonState {
                     check_and_apply_deb_update(env!("CARGO_PKG_VERSION"), work_dir, self.dry_run);
                 Response::UpdateStatus { outcome }
             }
+            Request::CheckStandaloneUpdate => Response::UpdateStatus {
+                outcome: check_and_apply_standalone_update(env!("CARGO_PKG_VERSION")),
+            },
             Request::GetSnapshot => Response::Snapshot {
                 snapshot: self.store.snapshot(),
             },
@@ -287,6 +323,33 @@ impl DaemonState {
             }
             Request::SaveTabs { urls, current } => {
                 self.store.save_tabs(urls, current);
+                mutated = true;
+                Response::Snapshot {
+                    snapshot: self.store.snapshot(),
+                }
+            }
+            Request::DevFastForwardPending => {
+                if !self.dev_sandbox {
+                    return Response::Error {
+                        message: "dev_fast_forward_pending is only allowed in local DEV sandbox"
+                            .into(),
+                    };
+                }
+                self.store.fast_forward_all_pending();
+                mutated = true;
+                Response::Snapshot {
+                    snapshot: self.store.snapshot(),
+                }
+            }
+            Request::DevResetState => {
+                if !self.dev_sandbox {
+                    return Response::Error {
+                        message: "dev_reset_state is only allowed in local DEV sandbox".into(),
+                    };
+                }
+                let mut fresh = Store::new().with_dev_delay_seconds_cap(Some(DEV_MAX_DELAY_SECS));
+                let _ = fresh.seed_builtin_blocklists();
+                self.store = fresh;
                 mutated = true;
                 Response::Snapshot {
                     snapshot: self.store.snapshot(),

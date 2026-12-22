@@ -291,3 +291,87 @@ fn builtin_nitter_seed_is_one_shot() {
     assert!(!store.seed_builtin_blocklists());
     assert!(!store.is_domain_import_blocked("nitter.net"));
 }
+
+#[test]
+fn desktop_meta_cosmetic_script_and_dev_sandbox_gating() {
+    let state_path = std::env::temp_dir().join(format!("tst_meta_test_{}.json", time::now_ms()));
+
+    // 1. Production state rejects DevFastForwardPending and DevResetState.
+    let mut prod = DaemonState::new(
+        Store::new(),
+        state_path.clone(),
+        Box::new(LinuxEnforcer::new(true, None)),
+    );
+    match prod.handle(Request::GetDesktopMeta) {
+        Response::DesktopMeta {
+            delay_choices,
+            element_catalog,
+            blocklist_presets,
+            ..
+        } => {
+            assert!(delay_choices.contains(&5));
+            assert!(!element_catalog.is_empty());
+            assert!(!blocklist_presets.is_empty());
+        }
+        other => panic!("expected DesktopMeta, got {other:?}"),
+    }
+
+    let _ = prod.handle(Request::EnableElement {
+        id: "x.com|Feed".into(),
+    });
+    match prod.handle(Request::GetCosmeticScript) {
+        Response::CosmeticScript { script } => {
+            assert!(script.contains("__tstCosmeticsApplied"));
+            assert!(script.contains("tst-rule-feedx"));
+        }
+        other => panic!("expected CosmeticScript, got {other:?}"),
+    }
+
+    assert!(matches!(
+        prod.handle(Request::DevFastForwardPending),
+        Response::Error { .. }
+    ));
+    assert!(matches!(
+        prod.handle(Request::DevResetState),
+        Response::Error { .. }
+    ));
+
+    // 2. Local DEV sandbox allows 30s-capped delays, fast-forwarding, and full state reset.
+    let dev_store = Store::new().with_dev_delay_seconds_cap(Some(30));
+    let mut dev = DaemonState::new(
+        dev_store,
+        state_path.clone(),
+        Box::new(LinuxEnforcer::new(true, None)),
+    )
+    .with_dev_sandbox(true);
+
+    let _ = dev.handle(Request::RequestDelay { minutes: 60 });
+    let _ = dev.handle(Request::BlockWeb {
+        pattern: "youtube.com".into(),
+    });
+    std::thread::sleep(Duration::from_millis(20));
+    // Force beyond grace by setting delay then requesting lowering to 0:
+    match dev.handle(Request::RequestDelay { minutes: 0 }) {
+        Response::Snapshot { snapshot } => {
+            assert!(snapshot.pending_delay.is_some());
+        }
+        other => panic!("expected Snapshot, got {other:?}"),
+    }
+
+    match dev.handle(Request::DevFastForwardPending) {
+        Response::Snapshot { snapshot } => {
+            assert!(snapshot.pending_delay.is_none());
+            assert_eq!(snapshot.delay_minutes, 0);
+        }
+        other => panic!("expected Snapshot, got {other:?}"),
+    }
+
+    match dev.handle(Request::DevResetState) {
+        Response::Snapshot { snapshot } => {
+            assert!(!snapshot.blocked_web.contains("youtube.com"));
+        }
+        other => panic!("expected Snapshot, got {other:?}"),
+    }
+
+    let _ = std::fs::remove_file(&state_path);
+}
