@@ -20,8 +20,8 @@ pub use catalog::{
 };
 pub use imported::{parse_blocklist, suffix_match};
 pub use model::{
-    Bookmark, PendingAction, PendingKind, ReconcilePlan, RuleList, ScheduleKeys, Snapshot,
-    StoreState, Window, DEFAULT_LIST_ID, SCHEMA_VERSION,
+    Bookmark, DownloadEntry, PendingAction, PendingKind, ReconcilePlan, RuleList, ScheduleKeys,
+    Snapshot, StoreState, Window, DEFAULT_LIST_ID, SCHEMA_VERSION,
 };
 pub use pending::PendingQueue;
 pub use store::{schedule_key_of, schedule_payload, schedule_target_of, Store};

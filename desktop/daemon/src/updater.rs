@@ -65,14 +65,18 @@ impl UpdateOutcome {
     }
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 struct GithubRelease {
     tag_name: String,
+    #[serde(default)]
+    draft: bool,
+    #[serde(default)]
+    prerelease: bool,
     #[serde(default)]
     assets: Vec<GithubAsset>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 struct GithubAsset {
     name: String,
     browser_download_url: String,
@@ -109,8 +113,8 @@ fn format_semver(v: (u32, u32, u32)) -> String {
     format!("{}.{}.{}", v.0, v.1, v.2)
 }
 
-fn fetch_latest_release() -> Result<GithubRelease, String> {
-    let url = format!("https://api.github.com/repos/{GITHUB_REPO}/releases/latest");
+fn fetch_recent_releases() -> Result<Vec<GithubRelease>, String> {
+    let url = format!("https://api.github.com/repos/{GITHUB_REPO}/releases?per_page=20");
     let out = Command::new("curl")
         .args([
             "-fsSL",
@@ -127,8 +131,33 @@ fn fetch_latest_release() -> Result<GithubRelease, String> {
     if !out.status.success() {
         return Err("could not reach GitHub Releases".into());
     }
-    serde_json::from_slice::<GithubRelease>(&out.stdout)
-        .map_err(|e| format!("invalid release JSON: {e}"))
+    serde_json::from_slice::<Vec<GithubRelease>>(&out.stdout)
+        .map_err(|e| format!("invalid releases JSON: {e}"))
+}
+
+/// Picks the highest-semver non-draft, non-prerelease asset matching `predicate`,
+/// ignoring Android-only releases (`v12` with only `.apk`) so mixed platform releases coexist.
+fn select_best_release_asset<'a>(
+    releases: &'a [GithubRelease],
+    predicate: impl Fn(&str) -> bool,
+) -> Option<((u32, u32, u32), &'a GithubAsset)> {
+    let mut best: Option<((u32, u32, u32), &'a GithubAsset)> = None;
+    for rel in releases {
+        if rel.draft || rel.prerelease {
+            continue;
+        }
+        let Some(asset) = rel.assets.iter().find(|a| predicate(&a.name)) else {
+            continue;
+        };
+        let Some(ver) = extract_asset_semver(&asset.name).or_else(|| parse_semver(&rel.tag_name))
+        else {
+            continue;
+        };
+        if best.as_ref().is_none_or(|(b_ver, _)| ver > *b_ver) {
+            best = Some((ver, asset));
+        }
+    }
+    best
 }
 
 fn download_file(url: &str, dest: &Path) -> Result<(), String> {
@@ -172,24 +201,14 @@ pub fn check_and_apply_deb_update(
         };
     };
 
-    let release = match fetch_latest_release() {
+    let releases = match fetch_recent_releases() {
         Ok(r) => r,
         Err(message) => return UpdateOutcome::Error { message },
     };
 
-    let Some(asset) = release
-        .assets
-        .iter()
-        .find(|a| a.name.ends_with("_amd64.deb") || a.name.ends_with(".deb"))
-    else {
-        return UpdateOutcome::UpToDate {
-            current_version: current_version.to_string(),
-        };
-    };
-
-    let Some(remote_ver) =
-        extract_asset_semver(&asset.name).or_else(|| parse_semver(&release.tag_name))
-    else {
+    let Some((remote_ver, asset)) = select_best_release_asset(&releases, |name| {
+        name.ends_with("_amd64.deb") || name.ends_with(".deb")
+    }) else {
         return UpdateOutcome::UpToDate {
             current_version: current_version.to_string(),
         };
@@ -294,33 +313,21 @@ pub fn check_and_apply_standalone_update(current_version: &str) -> UpdateOutcome
         };
     };
 
-    let release = match fetch_latest_release() {
+    let releases = match fetch_recent_releases() {
         Ok(r) => r,
         Err(message) => return UpdateOutcome::Error { message },
     };
 
     let appimage_env = env::var("APPIMAGE").ok().map(PathBuf::from);
-    let asset = if appimage_env.is_some() {
-        release
-            .assets
-            .iter()
-            .find(|a| a.name.ends_with(".AppImage"))
+    let picked = if appimage_env.is_some() {
+        select_best_release_asset(&releases, |name| name.ends_with(".AppImage"))
     } else {
-        release
-            .assets
-            .iter()
-            .find(|a| a.name.ends_with(".deb") || a.name.ends_with(".AppImage"))
+        select_best_release_asset(&releases, |name| {
+            name.ends_with(".deb") || name.ends_with(".AppImage")
+        })
     };
 
-    let Some(asset) = asset else {
-        return UpdateOutcome::UpToDate {
-            current_version: current_version.to_string(),
-        };
-    };
-
-    let Some(remote_ver) =
-        extract_asset_semver(&asset.name).or_else(|| parse_semver(&release.tag_name))
-    else {
+    let Some((remote_ver, asset)) = picked else {
         return UpdateOutcome::UpToDate {
             current_version: current_version.to_string(),
         };
@@ -372,5 +379,45 @@ mod tests {
             Some((1, 0, 0))
         );
         assert!(parse_semver("0.3.1") > parse_semver("0.3.0"));
+    }
+
+    #[test]
+    fn selects_desktop_release_even_when_android_release_is_newer() {
+        let releases = vec![
+            GithubRelease {
+                tag_name: "v15".into(),
+                draft: false,
+                prerelease: false,
+                assets: vec![GithubAsset {
+                    name: "app-release.apk".into(),
+                    browser_download_url: "https://example.com/app-release.apk".into(),
+                }],
+            },
+            GithubRelease {
+                tag_name: "desktop-v0.4.0-rc1".into(),
+                draft: false,
+                prerelease: true,
+                assets: vec![GithubAsset {
+                    name: "TSTFAASAOPWSW_0.4.0_amd64.deb".into(),
+                    browser_download_url: "https://example.com/rc.deb".into(),
+                }],
+            },
+            GithubRelease {
+                tag_name: "desktop-v0.3.2".into(),
+                draft: false,
+                prerelease: false,
+                assets: vec![GithubAsset {
+                    name: "TSTFAASAOPWSW_0.3.2_amd64.deb".into(),
+                    browser_download_url: "https://example.com/0.3.2.deb".into(),
+                }],
+            },
+        ];
+
+        let picked = select_best_release_asset(&releases, |n| n.ends_with(".deb")).unwrap();
+        assert_eq!(picked.0, (0, 3, 2));
+        assert_eq!(
+            picked.1.browser_download_url,
+            "https://example.com/0.3.2.deb"
+        );
     }
 }

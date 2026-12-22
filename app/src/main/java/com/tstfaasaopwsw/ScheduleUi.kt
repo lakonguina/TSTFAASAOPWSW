@@ -131,15 +131,38 @@ private fun summary(window: Window?, quota: Int?, remainingSec: Int?): String {
 
 @Composable
 internal fun ScheduleSheet(window: Window?, quota: Int?, onApply: (Window?, Int?) -> Unit) {
-    var startH by remember { mutableIntStateOf((window?.startMin ?: 480) / 60) }
-    var endH by remember { mutableIntStateOf((window?.endMin ?: 1320) / 60) }
-    var minutes by remember { mutableStateOf(quota?.toString() ?: "") }
+    var hasHours by remember(window) { mutableStateOf(window != null) }
+    var startH by remember(window) { mutableIntStateOf((window?.startMin ?: 480) / 60) }
+    var endH by remember(window) { mutableIntStateOf((window?.endMin ?: 1320) / 60) }
+    var minutes by remember(quota) { mutableStateOf(quota?.toString() ?: "") }
 
     Column(Modifier.fillMaxWidth()) {
-        Text("Allowed hours", style = MaterialTheme.typography.labelMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant)
-        HourStepper("From", startH) { startH = it.coerceIn(0, 23) }
-        HourStepper("To", endH) { endH = it.coerceIn(1, 24) }
+        Row(
+            Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text("Allowed hours", style = MaterialTheme.typography.bodyLarge)
+                if (!hasHours) {
+                    Text(
+                        "Always allowed",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+            AppSwitch(checked = hasHours, onCheckedChange = { hasHours = it })
+        }
+        if (hasHours) {
+            HourStepper("From", startH) { startH = it.coerceIn(0, 23) }
+            HourStepper("To", endH) { endH = it.coerceIn(1, 24) }
+            if (window != null) {
+                TextButton(
+                    onClick = { onApply(null, minutes.toIntOrNull()) },
+                ) { Text("Remove allowed hours") }
+            }
+        }
         Spacer(Modifier.height(Space.md))
         OutlinedTextField(
             value = minutes,
@@ -153,7 +176,10 @@ internal fun ScheduleSheet(window: Window?, quota: Int?, onApply: (Window?, Int?
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(Space.sm)) {
             TextButton(onClick = { onApply(null, null) }, modifier = Modifier.weight(1f)) { Text("No limit") }
             Button(
-                onClick = { onApply(Window(startH * 60, endH * 60), minutes.toIntOrNull()) },
+                onClick = {
+                    val nextWindow = if (hasHours) Window(startH * 60, endH * 60) else null
+                    onApply(nextWindow, minutes.toIntOrNull())
+                },
                 modifier = Modifier.weight(1f),
                 shape = GlassShape.pill,
             ) { Text("Save") }

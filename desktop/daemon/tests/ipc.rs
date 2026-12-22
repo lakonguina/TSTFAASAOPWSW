@@ -116,11 +116,13 @@ fn dns_filter_blocks_controlled_domains_with_nxdomain() {
         .unwrap();
     thread::spawn(move || {
         let mut buf = [0u8; 512];
-        if let Ok((len, peer)) = upstream.recv_from(&mut buf) {
-            let mut reply = buf[..len].to_vec();
-            reply[2] |= 0x80; // QR = 1
-            reply[3] = 0x80; // RA = 1, RCODE = 0 (NOERROR)
-            let _ = upstream.send_to(&reply, peer);
+        for _ in 0..2 {
+            if let Ok((len, peer)) = upstream.recv_from(&mut buf) {
+                let mut reply = buf[..len].to_vec();
+                reply[2] |= 0x80; // QR = 1
+                reply[3] = 0x80; // RA = 1, RCODE = 0 (NOERROR)
+                let _ = upstream.send_to(&reply, peer);
+            }
         }
     });
 
@@ -165,11 +167,37 @@ fn dns_filter_blocks_controlled_domains_with_nxdomain() {
     assert!(n3 >= 12);
     assert_eq!(r3[3] & 0x0F, 0); // NOERROR
 
+    // TCP DNS (RFC 1035 2-byte length prefix) also answers NXDOMAIN for blocked domains
+    // and relays allowed domains, matching nftables `tcp dport 53 redirect`.
+    {
+        use std::io::Read as _;
+        let mut tcp = TcpStream::connect(dns_handle.listen_addr()).unwrap();
+        let qlen = (q1.len() as u16).to_be_bytes();
+        tcp.write_all(&qlen).unwrap();
+        tcp.write_all(&q1).unwrap();
+        let mut rlen_buf = [0u8; 2];
+        tcp.read_exact(&mut rlen_buf).unwrap();
+        let rlen = u16::from_be_bytes(rlen_buf) as usize;
+        let mut tcp_reply = vec![0u8; rlen];
+        tcp.read_exact(&mut tcp_reply).unwrap();
+        assert_eq!(tcp_reply[3] & 0x0F, 3); // NXDOMAIN
+
+        let mut tcp_ok = TcpStream::connect(dns_handle.listen_addr()).unwrap();
+        let q3_len = (q3.len() as u16).to_be_bytes();
+        tcp_ok.write_all(&q3_len).unwrap();
+        tcp_ok.write_all(&q3).unwrap();
+        tcp_ok.read_exact(&mut rlen_buf).unwrap();
+        let ok_len = u16::from_be_bytes(rlen_buf) as usize;
+        let mut ok_reply = vec![0u8; ok_len];
+        tcp_ok.read_exact(&mut ok_reply).unwrap();
+        assert_eq!(ok_reply[3] & 0x0F, 0); // NOERROR
+    }
+
     dns_handle.stop();
 }
 
 #[test]
-fn browser_proxy_enforces_auth_and_hard_blocks_only() {
+fn browser_proxy_hard_blocks_only() {
     // Local TCP echo target representing an allowed upstream server.
     let echo = TcpListener::bind("127.0.0.1:0").unwrap();
     let echo_addr = echo.local_addr().unwrap();
@@ -193,44 +221,23 @@ fn browser_proxy_enforces_auth_and_hard_blocks_only() {
     )));
 
     let proxy = start_browser_proxy("127.0.0.1:0".parse().unwrap(), Arc::clone(&state)).unwrap();
-    let proxy_url = proxy.proxy_url();
-    let creds = proxy_url
-        .strip_prefix("http://")
-        .unwrap()
-        .split('@')
-        .next()
-        .unwrap();
-    let auth_header = format!("Basic {}", simple_b64(creds.as_bytes()));
 
-    // 1. Unauthenticated CONNECT -> 407
+    // 1. CONNECT to a whole-site blocked domain -> 403 (hard block, no auth required).
     {
         let mut s = TcpStream::connect(proxy.listen_addr()).unwrap();
         s.write_all(b"CONNECT blocked.com:443 HTTP/1.1\r\nHost: blocked.com:443\r\n\r\n")
             .unwrap();
         let mut resp = String::new();
         BufReader::new(s).read_line(&mut resp).unwrap();
-        assert!(resp.contains("407"), "expected 407, got: {resp}");
-    }
-
-    // 2. Authenticated CONNECT to whole-site blocked domain -> 403
-    {
-        let mut s = TcpStream::connect(proxy.listen_addr()).unwrap();
-        write!(
-            s,
-            "CONNECT blocked.com:443 HTTP/1.1\r\nHost: blocked.com:443\r\nProxy-Authorization: {auth_header}\r\n\r\n"
-        )
-        .unwrap();
-        let mut resp = String::new();
-        BufReader::new(s).read_line(&mut resp).unwrap();
         assert!(resp.contains("403"), "expected 403, got: {resp}");
     }
 
-    // 3. Authenticated CONNECT to an allowed target -> 200 tunnel works
+    // 2. CONNECT to an allowed target -> 200 tunnel works.
     {
         let mut s = TcpStream::connect(proxy.listen_addr()).unwrap();
         write!(
             s,
-            "CONNECT {echo_addr} HTTP/1.1\r\nHost: {echo_addr}\r\nProxy-Authorization: {auth_header}\r\n\r\n"
+            "CONNECT {echo_addr} HTTP/1.1\r\nHost: {echo_addr}\r\n\r\n"
         )
         .unwrap();
         let mut reader = BufReader::new(s.try_clone().unwrap());
@@ -283,28 +290,4 @@ fn builtin_nitter_seed_is_one_shot() {
     store.delete_list(&nitter_id);
     assert!(!store.seed_builtin_blocklists());
     assert!(!store.is_domain_import_blocked("nitter.net"));
-}
-
-fn simple_b64(input: &[u8]) -> String {
-    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::new();
-    for chunk in input.chunks(3) {
-        let b0 = chunk[0] as u32;
-        let b1 = if chunk.len() > 1 { chunk[1] as u32 } else { 0 };
-        let b2 = if chunk.len() > 2 { chunk[2] as u32 } else { 0 };
-        let t = (b0 << 16) | (b1 << 8) | b2;
-        out.push(TABLE[((t >> 18) & 0x3F) as usize] as char);
-        out.push(TABLE[((t >> 12) & 0x3F) as usize] as char);
-        out.push(if chunk.len() > 1 {
-            TABLE[((t >> 6) & 0x3F) as usize] as char
-        } else {
-            '='
-        });
-        out.push(if chunk.len() > 2 {
-            TABLE[(t & 0x3F) as usize] as char
-        } else {
-            '='
-        });
-    }
-    out
 }

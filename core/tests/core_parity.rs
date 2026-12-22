@@ -362,6 +362,72 @@ fn mature_applies_due_schedule_loosening() {
     assert_eq!(s.quota_for(&key), Some(60));
 }
 
+#[test]
+fn removing_allowed_hours_keeps_daily_quota_and_respects_delay() {
+    let mut s = Store::new();
+    let key = "web:youtube.com";
+    let now = 1_000_000;
+    s.request_delay_at(10, now);
+    s.request_window_at(key, Some(Window::new(9 * 60, 18 * 60)), now);
+    s.request_quota_at(key, Some(45), now);
+    assert_eq!(s.window_for(key), Some(Window::new(9 * 60, 18 * 60)));
+    assert_eq!(s.quota_for(key), Some(45));
+
+    // Removing allowed hours is a loosening: deferred while reflection delay > 0, quota untouched.
+    s.request_window_at(key, None, now + 1_000);
+    assert_eq!(s.window_for(key), Some(Window::new(9 * 60, 18 * 60)));
+    assert_eq!(s.quota_for(key), Some(45));
+    assert!(s.pending_schedule_at(key).is_some());
+
+    // Once the reflection delay matures, allowed hours are deleted and the daily quota remains.
+    s.mature_at(now + 1_000 + 10 * 60_000);
+    assert_eq!(s.window_for(key), None);
+    assert_eq!(s.quota_for(key), Some(45));
+    assert_eq!(s.pending_schedule_at(key), None);
+}
+
+#[test]
+fn self_app_binaries_cannot_be_blocked() {
+    let mut s = Store::new();
+    for own in [
+        "tst-desktop",
+        "tst_daemon",
+        "tstfaasaopwsw",
+        "com.tstfaasaopwsw",
+        "com.tstfaasaopwsw.desktop",
+    ] {
+        s.block_app(own);
+    }
+    assert!(s.blocked_apps().is_empty());
+}
+
+#[test]
+fn dev_delay_cap_clamps_to_30_seconds_and_fast_forwards() {
+    let mut s = Store::new().with_dev_delay_seconds_cap(Some(30));
+    let now = 1_000_000;
+    // Trying to set 1440 collapses to 30 seconds max.
+    s.request_delay_at(1440, now);
+    assert_eq!(s.delay_minutes(), 30);
+
+    s.block_web_at("x.com", now);
+    // Unblock after grace period -> deferred by 30_000 ms (30s), NOT 30 minutes.
+    s.unblock_web_at("x.com", now + 10_000);
+    assert!(s.blocked_web().contains("x.com"));
+    assert_eq!(s.pending_web_removal_at("x.com"), Some(now + 40_000));
+
+    s.mature_at(now + 39_999);
+    assert!(s.blocked_web().contains("x.com"));
+    s.mature_at(now + 40_000);
+    assert!(!s.blocked_web().contains("x.com"));
+
+    // Fast-forward helper clears pending immediately in DEV mode.
+    s.block_web_at("youtube.com", now + 50_000);
+    s.unblock_web_at("youtube.com", now + 60_000);
+    assert!(s.blocked_web().contains("youtube.com"));
+    s.fast_forward_all_pending();
+    assert!(!s.blocked_web().contains("youtube.com"));
+}
+
 // =============================================================================
 // 6. RuleListsTest
 // =============================================================================

@@ -1,3 +1,4 @@
+mod apps;
 mod backend;
 mod browser;
 mod cosmetics;
@@ -10,12 +11,15 @@ use std::sync::Arc;
 use tauri::{AppHandle, Manager, State, WebviewUrl, WebviewWindowBuilder};
 use tst_core::{
     blocklist_presets, element_catalog, parse_blocklist, BlocklistPreset, ElementRule, Snapshot,
-    Window as ScheduleWindow, DELAY_CHOICES_MINUTES,
+    Window as ScheduleWindow,
 };
 use tst_daemon::protocol::{Request, Response};
 
+use crate::apps::{discover_installed_apps, InstalledApp};
 use crate::backend::CoreBackend;
-use crate::browser::{BrowserRect, TabRegistry, MAIN_WINDOW_LABEL};
+use crate::browser::{
+    dev_webkit_data_dir, downloads_dir, BrowserRect, TabRegistry, MAIN_WINDOW_LABEL,
+};
 
 pub struct AppState {
     pub backend: Arc<CoreBackend>,
@@ -32,10 +36,17 @@ fn default_state_path() -> PathBuf {
     if let Ok(p) = env::var("TST_STATE_PATH") {
         return PathBuf::from(p);
     }
+    let filename = if cfg!(debug_assertions) {
+        "dev-state.json"
+    } else {
+        "state.json"
+    };
     if let Ok(home) = env::var("HOME") {
-        return PathBuf::from(home).join(".local/share/tstfaasaopwsw/state.json");
+        return PathBuf::from(home)
+            .join(".local/share/tstfaasaopwsw")
+            .join(filename);
     }
-    PathBuf::from("tst_state.json")
+    PathBuf::from(filename)
 }
 
 // -----------------------------------------------------------------------------
@@ -89,13 +100,17 @@ fn window_close(app: AppHandle) -> Result<(), String> {
 struct AppInfo {
     app_version: String,
     core_version: String,
+    is_dev: bool,
+    dev_system_daemon: bool,
 }
 
 #[tauri::command]
-fn get_app_info() -> AppInfo {
+fn get_app_info(state: State<'_, AppState>) -> AppInfo {
     AppInfo {
         app_version: env!("CARGO_PKG_VERSION").to_string(),
         core_version: tst_core::CORE_VERSION.to_string(),
+        is_dev: cfg!(debug_assertions),
+        dev_system_daemon: cfg!(debug_assertions) && state.backend.uses_system_daemon(),
     }
 }
 
@@ -124,13 +139,30 @@ fn get_element_catalog() -> Vec<ElementRule> {
 }
 
 #[tauri::command]
-fn get_delay_choices() -> Vec<i64> {
-    DELAY_CHOICES_MINUTES.to_vec()
+fn get_delay_choices(state: State<'_, AppState>) -> Vec<i64> {
+    #[cfg(debug_assertions)]
+    {
+        if state.backend.uses_system_daemon() {
+            vec![0]
+        } else {
+            vec![0, 5, 10, 15, 20, 30]
+        }
+    }
+    #[cfg(not(debug_assertions))]
+    {
+        let _ = state;
+        tst_core::DELAY_CHOICES_MINUTES.to_vec()
+    }
 }
 
 #[tauri::command]
 fn get_blocklist_presets() -> Vec<BlocklistPreset> {
     blocklist_presets()
+}
+
+#[tauri::command]
+fn get_installed_apps() -> Vec<InstalledApp> {
+    discover_installed_apps()
 }
 
 #[tauri::command]
@@ -189,6 +221,13 @@ fn set_remote_cosmetics(state: State<'_, AppState>, enabled: bool) -> Result<Sna
     state
         .backend
         .snapshot_from(Request::SetRemoteCosmetics { enabled })
+}
+
+#[tauri::command]
+fn set_firewall_lockdown(state: State<'_, AppState>, enabled: bool) -> Result<Snapshot, String> {
+    state
+        .backend
+        .snapshot_from(Request::SetFirewallLockdown { enabled })
 }
 
 #[tauri::command]
@@ -377,6 +416,22 @@ fn remove_bookmark(state: State<'_, AppState>, url: String) -> Result<Snapshot, 
 }
 
 #[tauri::command]
+fn clear_downloads(state: State<'_, AppState>) -> Result<Snapshot, String> {
+    state.backend.snapshot_from(Request::ClearDownloads)
+}
+
+#[tauri::command]
+fn open_downloads_folder() -> Result<(), String> {
+    let dir = downloads_dir();
+    let _ = std::fs::create_dir_all(&dir);
+    Command::new("xdg-open")
+        .arg(&dir)
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| format!("failed to open Downloads folder: {e}"))
+}
+
+#[tauri::command]
 fn save_tabs(
     state: State<'_, AppState>,
     urls: Vec<String>,
@@ -464,29 +519,164 @@ fn browser_find(
     state.tabs.find_in_page(&app, &tab_id, &query, backwards)
 }
 
+#[tauri::command]
+fn browser_set_mobile_mode(
+    state: State<'_, AppState>,
+    tab_id: String,
+    mobile: bool,
+) -> Result<(), String> {
+    state.tabs.set_mobile_mode(&tab_id, mobile);
+    Ok(())
+}
+
+#[cfg(debug_assertions)]
+#[tauri::command]
+fn dev_set_system_daemon(state: State<'_, AppState>, enabled: bool) -> Result<Snapshot, String> {
+    state.backend.dev_set_use_system_daemon(enabled);
+    state.backend.snapshot_from(Request::GetSnapshot)
+}
+
+#[cfg(debug_assertions)]
+#[tauri::command]
+fn dev_fast_forward_pending(state: State<'_, AppState>) -> Result<Snapshot, String> {
+    state.backend.dev_fast_forward_pending()
+}
+
+#[cfg(debug_assertions)]
+#[tauri::command]
+fn dev_reset_state(state: State<'_, AppState>) -> Result<Snapshot, String> {
+    state.backend.dev_reset_local_state()
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let backend = Arc::new(CoreBackend::new(default_state_path()));
 
-    // When the privileged daemon runs the system DNS firewall, route WebKitGTK through
-    // its authenticated loopback proxy so feed-controlled sites remain accessible inside
-    // TSTFAASAOPWSW while blocked in all other browsers.
-    if let Some(proxy_url) = backend.daemon_proxy_url() {
-        std::env::set_var("http_proxy", &proxy_url);
-        std::env::set_var("https_proxy", &proxy_url);
-        std::env::set_var("HTTP_PROXY", &proxy_url);
-        std::env::set_var("HTTPS_PROXY", &proxy_url);
-        std::env::set_var("no_proxy", "localhost,127.0.0.1,::1");
-        std::env::set_var("NO_PROXY", "localhost,127.0.0.1,::1");
-    } else if !backend.is_daemon_active() {
-        // Standalone / AppImage mode: check GitHub Releases silently in the background.
+    // Each embedded browser tab configures WebKitGTK's custom proxy dynamically via
+    // `WebviewBuilder::proxy_url(backend.daemon_proxy_url())` in `browser.rs`, avoiding
+    // global `http_proxy` environment variables that would affect `curl` or go stale.
+    if !cfg!(debug_assertions) && !backend.is_daemon_active() {
+        // Standalone / AppImage release mode: check GitHub Releases silently in the background.
         std::thread::spawn(|| {
             let _ =
                 tst_daemon::updater::check_and_apply_standalone_update(env!("CARGO_PKG_VERSION"));
         });
     }
 
-    tauri::Builder::default()
+    #[cfg(debug_assertions)]
+    let builder = tauri::Builder::default().invoke_handler(tauri::generate_handler![
+        window_start_dragging,
+        window_minimize,
+        window_toggle_maximize,
+        window_close,
+        get_app_info,
+        check_for_updates,
+        get_backend_mode,
+        get_snapshot,
+        get_element_catalog,
+        get_delay_choices,
+        get_blocklist_presets,
+        get_installed_apps,
+        request_delay,
+        block_web,
+        unblock_web,
+        add_user_rule,
+        delete_user_rule,
+        block_app,
+        unblock_app,
+        enable_element,
+        disable_element,
+        set_remote_cosmetics,
+        set_firewall_lockdown,
+        create_list,
+        rename_list,
+        delete_list,
+        assign_to_list,
+        unassign_facet,
+        request_list_delay,
+        request_window,
+        request_quota,
+        tick_usage,
+        import_blocklist_text,
+        import_blocklist_url,
+        remove_imported_list,
+        add_history,
+        clear_history,
+        add_bookmark,
+        remove_bookmark,
+        clear_downloads,
+        open_downloads_folder,
+        save_tabs,
+        browser_tab_open,
+        browser_tab_show,
+        browser_tab_close,
+        browser_resize,
+        browser_hide,
+        browser_nav_action,
+        browser_set_zoom,
+        browser_find,
+        browser_set_mobile_mode,
+        dev_set_system_daemon,
+        dev_fast_forward_pending,
+        dev_reset_state,
+    ]);
+
+    #[cfg(not(debug_assertions))]
+    let builder = tauri::Builder::default().invoke_handler(tauri::generate_handler![
+        window_start_dragging,
+        window_minimize,
+        window_toggle_maximize,
+        window_close,
+        get_app_info,
+        check_for_updates,
+        get_backend_mode,
+        get_snapshot,
+        get_element_catalog,
+        get_delay_choices,
+        get_blocklist_presets,
+        get_installed_apps,
+        request_delay,
+        block_web,
+        unblock_web,
+        add_user_rule,
+        delete_user_rule,
+        block_app,
+        unblock_app,
+        enable_element,
+        disable_element,
+        set_remote_cosmetics,
+        set_firewall_lockdown,
+        create_list,
+        rename_list,
+        delete_list,
+        assign_to_list,
+        unassign_facet,
+        request_list_delay,
+        request_window,
+        request_quota,
+        tick_usage,
+        import_blocklist_text,
+        import_blocklist_url,
+        remove_imported_list,
+        add_history,
+        clear_history,
+        add_bookmark,
+        remove_bookmark,
+        clear_downloads,
+        open_downloads_folder,
+        save_tabs,
+        browser_tab_open,
+        browser_tab_show,
+        browser_tab_close,
+        browser_resize,
+        browser_hide,
+        browser_nav_action,
+        browser_set_zoom,
+        browser_find,
+        browser_set_mobile_mode,
+    ]);
+
+    builder
         .manage(AppState {
             backend,
             tabs: TabRegistry::new(),
@@ -495,67 +685,27 @@ pub fn run() {
             // Using WebviewWindowBuilder (instead of WindowBuilder + add_child) locks the
             // primary UI webview to exact (0, 0, 1.0, 1.0) bounds in tauri-runtime-wry so
             // Wayland fractional scaling never leaves a grey margin on bottom/right.
-            let _main = WebviewWindowBuilder::new(
+            let title = if cfg!(debug_assertions) {
+                "TSTFAASAOPWSW [DEV]"
+            } else {
+                "TSTFAASAOPWSW"
+            };
+            let mut win_builder = WebviewWindowBuilder::new(
                 app,
                 MAIN_WINDOW_LABEL,
                 WebviewUrl::App("index.html".into()),
             )
-            .title("TSTFAASAOPWSW")
+            .title(title)
             .decorations(false)
             .inner_size(1220.0, 780.0)
-            .min_inner_size(640.0, 480.0)
-            .build()?;
+            .min_inner_size(640.0, 480.0);
+            if let Some(dev_dir) = dev_webkit_data_dir() {
+                win_builder = win_builder.data_directory(dev_dir);
+            }
+            let _main = win_builder.build()?;
 
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![
-            window_start_dragging,
-            window_minimize,
-            window_toggle_maximize,
-            window_close,
-            get_app_info,
-            check_for_updates,
-            get_backend_mode,
-            get_snapshot,
-            get_element_catalog,
-            get_delay_choices,
-            get_blocklist_presets,
-            request_delay,
-            block_web,
-            unblock_web,
-            add_user_rule,
-            delete_user_rule,
-            block_app,
-            unblock_app,
-            enable_element,
-            disable_element,
-            set_remote_cosmetics,
-            create_list,
-            rename_list,
-            delete_list,
-            assign_to_list,
-            unassign_facet,
-            request_list_delay,
-            request_window,
-            request_quota,
-            tick_usage,
-            import_blocklist_text,
-            import_blocklist_url,
-            remove_imported_list,
-            add_history,
-            clear_history,
-            add_bookmark,
-            remove_bookmark,
-            save_tabs,
-            browser_tab_open,
-            browser_tab_show,
-            browser_tab_close,
-            browser_resize,
-            browser_hide,
-            browser_nav_action,
-            browser_set_zoom,
-            browser_find,
-        ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }

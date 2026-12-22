@@ -3,7 +3,7 @@ package com.tstfaasaopwsw
 import android.content.Context
 import android.os.Handler
 import android.os.Looper
-import org.json.JSONObject
+import org.json.JSONArray
 
 /**
  * Automatic update from GitHub Releases, no USB. As Device Owner, [ApkInstaller] installs
@@ -57,19 +57,27 @@ object Updater {
         ApkInstaller.install(context, apk)
     }
 
-    /** (versionCode, APK url) of the latest release, or null. */
+    /** (versionCode, APK url) of the newest Android release (`vN` with an `.apk`), or null. */
     private fun latestRelease(): Pair<Int, String>? {
-        val body = Downloads.getText("https://api.github.com/repos/${Config.githubRepo}/releases/latest")
+        val body = Downloads.getText("https://api.github.com/repos/${Config.githubRepo}/releases?per_page=20")
             ?: return null
-        val obj = JSONObject(body)
-        val code = obj.getString("tag_name").removePrefix("v").toIntOrNull() ?: return null
-        val assets = obj.getJSONArray("assets")
-        for (i in 0 until assets.length()) {
-            val a = assets.getJSONObject(i)
-            if (a.getString("name").endsWith(".apk")) {
-                return code to a.getString("browser_download_url")
+        val releases = JSONArray(body)
+        var best: Pair<Int, String>? = null
+        for (r in 0 until releases.length()) {
+            val obj = releases.getJSONObject(r)
+            if (obj.optBoolean("draft") || obj.optBoolean("prerelease")) continue
+            val code = obj.optString("tag_name").removePrefix("v").toIntOrNull() ?: continue
+            if (best != null && code <= best.first) continue
+            val assets = obj.optJSONArray("assets") ?: continue
+            for (i in 0 until assets.length()) {
+                val a = assets.getJSONObject(i)
+                if (a.optString("name").endsWith(".apk")) {
+                    val url = a.optString("browser_download_url")
+                    if (url.isNotEmpty()) best = code to url
+                    break
+                }
             }
         }
-        return null
+        return best
     }
 }

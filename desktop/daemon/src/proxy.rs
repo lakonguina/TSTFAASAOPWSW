@@ -4,14 +4,18 @@
 //! routing the embedded browser through this proxy lets it open feed-controlled sites (e.g.
 //! `x.com` with only its feed hidden) while every other browser/app on the PC gets NXDOMAIN.
 //! Whole-site blocks and imported blocklists are still hard-blocked here too.
+//!
+//! The proxy is not authenticated: WebKitGTK (via `wry`) only forwards the proxy host:port and
+//! drops any `user:password`, so a credentialed loopback proxy would 407 every request from the
+//! only client that uses it. Access control stays at the hard-block check below plus the
+//! loopback-only bind; the system-wide DNS sinkhole still forces other apps through NXDOMAIN.
 
-use std::fs::File;
-use std::io::{self, BufRead, BufReader, Read, Write};
+use std::io::{self, BufRead, BufReader, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use tst_core::time;
 
@@ -24,7 +28,6 @@ const ACCEPT_POLL: Duration = Duration::from_millis(200);
 #[derive(Clone)]
 pub struct BrowserProxyHandle {
     listen_addr: SocketAddr,
-    token: String,
     running: Arc<AtomicBool>,
 }
 
@@ -33,9 +36,9 @@ impl BrowserProxyHandle {
         self.listen_addr
     }
 
-    /// Full proxy URL (`http://tst:<token>@127.0.0.1:<port>`) for WebKitGTK `http_proxy`.
+    /// Full proxy URL (`http://127.0.0.1:<port>`) for the embedded browser / WebKitGTK.
     pub fn proxy_url(&self) -> String {
-        format!("http://tst:{}@{}", self.token, self.listen_addr)
+        format!("http://{}", self.listen_addr)
     }
 
     pub fn stop(&self) {
@@ -52,13 +55,10 @@ pub fn start_browser_proxy(
     let listen_addr = listener.local_addr()?;
     listener.set_nonblocking(true)?;
 
-    let token = generate_token();
-    let expected_auth = format!("Basic {}", base64_encode(format!("tst:{token}").as_bytes()));
     let running = Arc::new(AtomicBool::new(true));
 
     let handle = BrowserProxyHandle {
         listen_addr,
-        token,
         running: Arc::clone(&running),
     };
 
@@ -68,9 +68,8 @@ pub fn start_browser_proxy(
                 Ok((stream, _)) => {
                     let _ = stream.set_nonblocking(false);
                     let conn_state = Arc::clone(&state);
-                    let auth = expected_auth.clone();
                     thread::spawn(move || {
-                        let _ = handle_client(stream, &conn_state, &auth);
+                        let _ = handle_client(stream, &conn_state);
                     });
                 }
                 Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
@@ -84,11 +83,7 @@ pub fn start_browser_proxy(
     Ok(handle)
 }
 
-fn handle_client(
-    mut client: TcpStream,
-    state: &Arc<Mutex<DaemonState>>,
-    expected_auth: &str,
-) -> io::Result<()> {
+fn handle_client(mut client: TcpStream, state: &Arc<Mutex<DaemonState>>) -> io::Result<()> {
     let _ = client.set_read_timeout(Some(CONNECT_TIMEOUT));
     let mut reader = BufReader::new(client.try_clone()?);
 
@@ -106,7 +101,6 @@ fn handle_client(
     let version = parts[2];
 
     let mut headers = Vec::new();
-    let mut authorized = false;
     loop {
         let mut line = String::new();
         if reader.read_line(&mut line)? == 0 {
@@ -116,25 +110,15 @@ fn handle_client(
         if trimmed.is_empty() {
             break;
         }
-        if let Some((name, val)) = trimmed.split_once(':') {
-            if name.eq_ignore_ascii_case("proxy-authorization") {
-                if val.trim() == expected_auth {
-                    authorized = true;
-                }
-                continue;
-            }
-            if name.eq_ignore_ascii_case("proxy-connection") {
+        if let Some((name, _val)) = trimmed.split_once(':') {
+            // Strip hop-by-hop proxy headers; never forward them upstream.
+            if name.eq_ignore_ascii_case("proxy-authorization")
+                || name.eq_ignore_ascii_case("proxy-connection")
+            {
                 continue;
             }
         }
         headers.push(line);
-    }
-
-    if !authorized {
-        let _ = client.write_all(
-            b"HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Basic realm=\"tst\"\r\nContent-Length: 0\r\n\r\n",
-        );
-        return Ok(());
     }
 
     let (host, port, upstream_path) = if method.eq_ignore_ascii_case("CONNECT") {
@@ -236,48 +220,4 @@ fn parse_http_url(url: &str) -> Option<(String, u16, String)> {
         return None;
     }
     Some((host, port, path.to_string()))
-}
-
-fn generate_token() -> String {
-    let mut bytes = [0u8; 16];
-    let filled = File::open("/dev/urandom")
-        .and_then(|mut f| f.read_exact(&mut bytes))
-        .is_ok();
-    if !filled {
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_nanos())
-            .unwrap_or(0);
-        bytes[..16].copy_from_slice(&nanos.to_le_bytes());
-    }
-    let mut hex = String::with_capacity(32);
-    for b in bytes {
-        use std::fmt::Write as _;
-        let _ = write!(hex, "{b:02x}");
-    }
-    hex
-}
-
-fn base64_encode(input: &[u8]) -> String {
-    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
-    for chunk in input.chunks(3) {
-        let b0 = chunk[0] as u32;
-        let b1 = if chunk.len() > 1 { chunk[1] as u32 } else { 0 };
-        let b2 = if chunk.len() > 2 { chunk[2] as u32 } else { 0 };
-        let triple = (b0 << 16) | (b1 << 8) | b2;
-        out.push(TABLE[((triple >> 18) & 0x3F) as usize] as char);
-        out.push(TABLE[((triple >> 12) & 0x3F) as usize] as char);
-        if chunk.len() > 1 {
-            out.push(TABLE[((triple >> 6) & 0x3F) as usize] as char);
-        } else {
-            out.push('=');
-        }
-        if chunk.len() > 2 {
-            out.push(TABLE[(triple & 0x3F) as usize] as char);
-        } else {
-            out.push('=');
-        }
-    }
-    out
 }

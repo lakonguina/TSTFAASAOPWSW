@@ -48,6 +48,21 @@ pub fn collect_pid_names(proc_dir: &Path, out: &mut HashSet<String>) {
             }
         }
     }
+    if let Ok(cmdline) = fs::read(proc_dir.join("cmdline")) {
+        if let Some(arg0) = cmdline.split(|&b| b == 0).next() {
+            if let Ok(arg0_str) = std::str::from_utf8(arg0) {
+                if let Some(base) = Path::new(arg0_str.trim())
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                {
+                    let cleaned = base.to_ascii_lowercase();
+                    if !cleaned.is_empty() {
+                        out.insert(cleaned);
+                    }
+                }
+            }
+        }
+    }
 }
 
 /// Credits `elapsed_secs` against every metered app present in `running_names` that is not

@@ -12,6 +12,8 @@ export type BackendMode = 'daemon' | 'local';
 export interface AppInfo {
   readonly app_version: string;
   readonly core_version: string;
+  readonly is_dev: boolean;
+  readonly dev_system_daemon: boolean;
 }
 
 /** Navigation actions supported by the embedded browser webview. */
@@ -59,6 +61,19 @@ export interface Bookmark {
   readonly title: string;
 }
 
+/** Recorded browser download entry (Android `DownloadLog.Entry` parity). */
+export interface DownloadEntry {
+  readonly url: string;
+  readonly name: string;
+  readonly time_ms: number;
+}
+
+/** Discovered launchable Linux desktop application (`.desktop` scan). */
+export interface InstalledApp {
+  readonly app_id: string;
+  readonly label: string;
+}
+
 /** Result of a 1-second quota usage tick. */
 export interface TickOutcome {
   readonly newly_hidden_elements: readonly string[];
@@ -95,6 +110,7 @@ export interface Snapshot {
   readonly firewall_lockdown: boolean;
   readonly bookmarks: readonly Bookmark[];
   readonly history: readonly string[];
+  readonly downloads: readonly DownloadEntry[];
   readonly saved_tabs: readonly string[];
   readonly saved_tab_index: number;
 }
@@ -123,6 +139,17 @@ export interface TabUrlEvent {
 export interface TabTitleEvent {
   readonly tab_id: string;
   readonly title: string;
+}
+
+/** Payload emitted when a page requests a new tab (`target="_blank"` / `window.open`). */
+export interface NewTabEvent {
+  readonly url: string;
+}
+
+/** Payload emitted when a browser download starts. */
+export interface DownloadEvent {
+  readonly url: string;
+  readonly name: string;
 }
 
 /** Typed facade over Tauri invoke commands and backend events. */
@@ -173,6 +200,10 @@ export const api = {
     return invoke<BlocklistPreset[]>('get_blocklist_presets');
   },
 
+  getInstalledApps(): Promise<InstalledApp[]> {
+    return invoke<InstalledApp[]>('get_installed_apps');
+  },
+
   requestDelay(minutes: number): Promise<Snapshot> {
     return invoke<Snapshot>('request_delay', {minutes});
   },
@@ -211,6 +242,10 @@ export const api = {
 
   setRemoteCosmetics(enabled: boolean): Promise<Snapshot> {
     return invoke<Snapshot>('set_remote_cosmetics', {enabled});
+  },
+
+  setFirewallLockdown(enabled: boolean): Promise<Snapshot> {
+    return invoke<Snapshot>('set_firewall_lockdown', {enabled});
   },
 
   createList(name: string): Promise<Snapshot> {
@@ -288,6 +323,14 @@ export const api = {
     return invoke<Snapshot>('remove_bookmark', {url});
   },
 
+  clearDownloads(): Promise<Snapshot> {
+    return invoke<Snapshot>('clear_downloads');
+  },
+
+  openDownloadsFolder(): Promise<void> {
+    return invoke<void>('open_downloads_folder');
+  },
+
   saveTabs(urls: readonly string[], current: number): Promise<Snapshot> {
     return invoke<Snapshot>('save_tabs', {urls, current});
   },
@@ -333,6 +376,10 @@ export const api = {
     return invoke<void>('browser_find', {tabId, query, backwards});
   },
 
+  browserSetMobileMode(tabId: string, mobile: boolean): Promise<void> {
+    return invoke<void>('browser_set_mobile_mode', {tabId, mobile});
+  },
+
   onBlockedNav(cb: (ev: BlockedNavEvent) => void): Promise<UnlistenFn> {
     return listen<BlockedNavEvent>('browser:blocked', (e) => {
       cb(e.payload);
@@ -349,5 +396,30 @@ export const api = {
     return listen<TabTitleEvent>('browser:title', (e) => {
       cb(e.payload);
     });
+  },
+
+  onNewTabRequested(cb: (ev: NewTabEvent) => void): Promise<UnlistenFn> {
+    return listen<NewTabEvent>('browser:new-tab', (e) => {
+      cb(e.payload);
+    });
+  },
+
+  onDownloadStarted(cb: (ev: DownloadEvent) => void): Promise<UnlistenFn> {
+    return listen<DownloadEvent>('browser:download', (e) => {
+      cb(e.payload);
+    });
+  },
+
+  // --- Debug-only DEV controls (compiled out in release builds) ---
+  devSetSystemDaemon(enabled: boolean): Promise<Snapshot> {
+    return invoke<Snapshot>('dev_set_system_daemon', {enabled});
+  },
+
+  devFastForwardPending(): Promise<Snapshot> {
+    return invoke<Snapshot>('dev_fast_forward_pending');
+  },
+
+  devResetState(): Promise<Snapshot> {
+    return invoke<Snapshot>('dev_reset_state');
   },
 };

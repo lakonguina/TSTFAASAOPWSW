@@ -8,8 +8,8 @@ use std::path::Path;
 use crate::catalog::{default_services, ServiceDef, BUNDLED_NITTER_LIST, NITTER_SOURCE_URL};
 use crate::imported::{parse_blocklist, suffix_match};
 use crate::model::{
-    Bookmark, PendingAction, PendingKind, ReconcilePlan, RuleList, ScheduleKeys, Snapshot,
-    StoreState, Window, DEFAULT_LIST_ID,
+    Bookmark, DownloadEntry, PendingAction, PendingKind, ReconcilePlan, RuleList, ScheduleKeys,
+    Snapshot, StoreState, Window, DEFAULT_LIST_ID,
 };
 use crate::pending::{at_slice, by_kind_slice, delay_slice, PendingQueue};
 use crate::time;
@@ -27,6 +27,7 @@ pub struct Store {
     state: StoreState,
     import_cache: Option<HashSet<String>>,
     services_seeded: bool,
+    dev_delay_seconds_cap: Option<i64>,
 }
 
 impl Default for Store {
@@ -41,6 +42,7 @@ impl Store {
             state: StoreState::default(),
             import_cache: None,
             services_seeded: false,
+            dev_delay_seconds_cap: None,
         };
         s.ensure_default_list();
         s
@@ -52,9 +54,31 @@ impl Store {
             state,
             import_cache: None,
             services_seeded,
+            dev_delay_seconds_cap: None,
         };
         s.ensure_default_list();
         s
+    }
+
+    /// Caps all reflection delays to at most `cap_secs` **seconds** (used only by debug/dev builds).
+    /// In production (`None`), delays are unrestricted minutes (`* 60_000 ms`).
+    pub fn with_dev_delay_seconds_cap(mut self, cap_secs: Option<i64>) -> Self {
+        self.dev_delay_seconds_cap = cap_secs.map(|c| c.max(0));
+        if let Some(cap) = self.dev_delay_seconds_cap {
+            self.state.delay_minutes = self.state.delay_minutes.clamp(0, cap);
+            for val in self.state.list_delays.values_mut() {
+                *val = (*val).clamp(0, cap);
+            }
+        }
+        self
+    }
+
+    /// Immediately matures all pending loosening actions (used by the debug-only DEV panel).
+    pub fn fast_forward_all_pending(&mut self) {
+        let due = self.pending_mut().take_due(i64::MAX);
+        if !due.is_empty() {
+            self.apply_due(due);
+        }
     }
 
     pub fn state(&self) -> &StoreState {
@@ -207,6 +231,35 @@ impl Store {
         self.state.bookmarks.retain(|b| b.url != url);
     }
 
+    pub fn downloads(&self) -> &[DownloadEntry] {
+        &self.state.downloads
+    }
+
+    pub fn add_download(&mut self, url: impl Into<String>, name: impl Into<String>) {
+        self.add_download_at(url, name, time::now_ms());
+    }
+
+    pub fn add_download_at(
+        &mut self,
+        url: impl Into<String>,
+        name: impl Into<String>,
+        now_ms: i64,
+    ) {
+        self.state.downloads.insert(
+            0,
+            DownloadEntry {
+                url: url.into(),
+                name: name.into(),
+                time_ms: now_ms,
+            },
+        );
+        self.state.downloads.truncate(200);
+    }
+
+    pub fn clear_downloads(&mut self) {
+        self.state.downloads.clear();
+    }
+
     // -------------------------------------------------------------------------
     // Pending queue accessors
     // -------------------------------------------------------------------------
@@ -278,8 +331,24 @@ impl Store {
     // Grace period & per-list reflection delay
     // -------------------------------------------------------------------------
 
+    fn delay_unit_to_ms(&self, raw: i64) -> i64 {
+        if let Some(cap) = self.dev_delay_seconds_cap {
+            raw.clamp(0, cap) * 1_000
+        } else {
+            raw.max(0) * 60_000
+        }
+    }
+
+    fn clamp_delay_value(&self, raw: i64) -> i64 {
+        if let Some(cap) = self.dev_delay_seconds_cap {
+            raw.clamp(0, cap)
+        } else {
+            raw.max(0)
+        }
+    }
+
     fn effective_general(&self, now_ms: i64) -> i64 {
-        now_ms + self.state.delay_minutes * 60_000
+        now_ms + self.delay_unit_to_ms(self.state.delay_minutes)
     }
 
     fn record_tighten(&mut self, key: String, now_ms: i64) {
@@ -305,7 +374,8 @@ impl Store {
     pub fn set_list_delay(&mut self, list_id: &str, minutes: Option<i64>) {
         match minutes {
             Some(m) => {
-                self.state.list_delays.insert(list_id.to_string(), m);
+                let clamped = self.clamp_delay_value(m);
+                self.state.list_delays.insert(list_id.to_string(), clamped);
             }
             None => {
                 self.state.list_delays.remove(list_id);
@@ -332,7 +402,7 @@ impl Store {
     }
 
     fn effective_instant_for(&self, key: &str, now_ms: i64) -> i64 {
-        now_ms + self.effective_delay_for(key) * 60_000
+        now_ms + self.delay_unit_to_ms(self.effective_delay_for(key))
     }
 
     pub fn request_list_delay(&mut self, list_id: &str, minutes: Option<i64>) {
@@ -340,6 +410,7 @@ impl Store {
     }
 
     pub fn request_list_delay_at(&mut self, list_id: &str, minutes: Option<i64>, now_ms: i64) {
+        let minutes = minutes.map(|m| self.clamp_delay_value(m));
         self.clear_pending_list_delay(list_id);
         let target = minutes.unwrap_or(self.state.delay_minutes);
         if target >= self.effective_delay_min(list_id) || self.state.delay_minutes <= 0 {
@@ -370,6 +441,17 @@ impl Store {
     }
 
     pub fn block_app_at(&mut self, pkg: &str, now_ms: i64) {
+        let lower = pkg.trim().to_ascii_lowercase();
+        if matches!(
+            lower.as_str(),
+            "" | "tst-desktop"
+                | "tst_daemon"
+                | "tstfaasaopwsw"
+                | "com.tstfaasaopwsw"
+                | "com.tstfaasaopwsw.desktop"
+        ) {
+            return;
+        }
         self.pending_mut().cancel(PendingKind::UnblockApp, pkg);
         self.state.blocked_apps.insert(pkg.to_string());
         self.state.install_blocked.insert(pkg.to_string());
@@ -451,7 +533,7 @@ impl Store {
     }
 
     pub fn request_delay_at(&mut self, new_min: i64, now_ms: i64) {
-        let new_min = new_min.max(0);
+        let new_min = self.clamp_delay_value(new_min);
         self.pending_mut().cancel_kind(PendingKind::LowerDelay);
         if new_min >= self.state.delay_minutes {
             self.state.delay_minutes = new_min;
@@ -1380,6 +1462,7 @@ impl Store {
             firewall_domains,
             enabled_elements,
             remote_cosmetics_enabled: self.state.remote_cosmetics_enabled,
+            firewall_lockdown: self.state.firewall_lockdown,
             next_wake_ms,
         }
     }
@@ -1474,6 +1557,7 @@ impl Store {
             firewall_lockdown: self.state.firewall_lockdown,
             bookmarks: self.state.bookmarks.clone(),
             history: self.state.history.clone(),
+            downloads: self.state.downloads.clone(),
             saved_tabs: self.state.saved_tabs.clone(),
             saved_tab_index: self.state.saved_tab_index,
         }

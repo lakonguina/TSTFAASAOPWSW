@@ -29,19 +29,54 @@ fn read_rule_payloads(rules_dir: &Path, ext_id: &str) -> (Option<String>, Option
 }
 
 /// Generates a single JS snippet to run at `document_start` in the embedded browser webview.
-/// Each rule is gated on `location.hostname` matching its `site` (exact or subdomain).
+/// Always installs a top-frame SPA URL observer (`pushState` / `replaceState` / `popstate` /
+/// `hashchange`) so path-scoped block rules work on SPA route changes just like Android's
+/// `GeckoSession.NavigationDelegate.onLocationChange`, plus active cosmetic rules.
 pub fn build_injection_script(
     app: &AppHandle,
     enabled_elements: &BTreeSet<String>,
     remote_cosmetics_enabled: bool,
 ) -> String {
-    let Some(rules_dir) = resolve_rules_dir(app) else {
-        return String::new();
-    };
-
     let mut out = String::from(
         "(function(){\n\
-         const __tstHost = (location.hostname || '').toLowerCase();\n\
+         if (window === window.top) {\n\
+           let __tstLastHref = location.href;\n\
+           function __tstNotifySpaUrl() {\n\
+             const href = location.href;\n\
+             if (!href || href === __tstLastHref) return;\n\
+             __tstLastHref = href;\n\
+             try {\n\
+               const f = document.createElement('iframe');\n\
+               f.style.display = 'none';\n\
+               f.src = 'https://tst-spa-check.invalid/?u=' + encodeURIComponent(href);\n\
+               (document.documentElement || document.body).appendChild(f);\n\
+               setTimeout(function(){ try { f.remove(); } catch (_) {} }, 50);\n\
+             } catch (_) {}\n\
+           }\n\
+           const __origPush = history.pushState;\n\
+           history.pushState = function() {\n\
+             const r = __origPush.apply(this, arguments);\n\
+             __tstNotifySpaUrl();\n\
+             return r;\n\
+           };\n\
+           const __origReplace = history.replaceState;\n\
+           history.replaceState = function() {\n\
+             const r = __origReplace.apply(this, arguments);\n\
+             __tstNotifySpaUrl();\n\
+             return r;\n\
+           };\n\
+           window.addEventListener('popstate', __tstNotifySpaUrl, true);\n\
+           window.addEventListener('hashchange', __tstNotifySpaUrl, true);\n\
+         }\n",
+    );
+
+    let Some(rules_dir) = resolve_rules_dir(app) else {
+        out.push_str("})();\n");
+        return out;
+    };
+
+    out.push_str(
+        "const __tstHost = (location.hostname || '').toLowerCase();\n\
          function __tstMatch(site) {\n\
            if (__tstHost === site || __tstHost.endsWith('.' + site)) return true;\n\
            if (site === 'x.com' && (__tstHost === 'twitter.com' || __tstHost.endsWith('.twitter.com'))) return true;\n\

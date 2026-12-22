@@ -50,6 +50,9 @@ pub enum Request {
     SetRemoteCosmetics {
         enabled: bool,
     },
+    SetFirewallLockdown {
+        enabled: bool,
+    },
     CreateList {
         name: String,
         source_url: Option<String>,
@@ -99,6 +102,11 @@ pub enum Request {
     RemoveBookmark {
         url: String,
     },
+    AddDownload {
+        url: String,
+        name: String,
+    },
+    ClearDownloads,
     SaveTabs {
         urls: Vec<String>,
         current: usize,

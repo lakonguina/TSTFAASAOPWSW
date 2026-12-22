@@ -5,6 +5,7 @@ use std::env;
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use std::time::Duration;
 
@@ -12,27 +13,44 @@ use tst_core::{parse_blocklist, time, Snapshot, Store};
 use tst_daemon::protocol::{Request, Response};
 use tst_daemon::updater::check_and_apply_standalone_update;
 
+#[cfg(debug_assertions)]
+pub const DEV_MAX_DELAY_SECS: i64 = 30;
+
 pub struct CoreBackend {
     local_store: Mutex<Store>,
     local_state_path: PathBuf,
+    use_system_daemon: AtomicBool,
 }
 
 impl CoreBackend {
     pub fn new(local_state_path: PathBuf) -> Self {
-        let mut store = Store::load_from_file(&local_state_path).unwrap_or_else(|_| Store::new());
+        let store = Store::load_from_file(&local_state_path).unwrap_or_else(|_| Store::new());
+        #[cfg(debug_assertions)]
+        let mut store = store.with_dev_delay_seconds_cap(Some(DEV_MAX_DELAY_SECS));
+        #[cfg(not(debug_assertions))]
+        let mut store = store;
+
         if store.seed_builtin_blocklists() {
             let _ = store.save_to_file(&local_state_path);
         }
+        let default_use_daemon = if cfg!(debug_assertions) {
+            env::var("TST_USE_SYSTEM_DAEMON").as_deref() == Ok("1")
+                || env::var("TST_SOCKET_PATH").is_ok()
+        } else {
+            true
+        };
         Self {
             local_store: Mutex::new(store),
             local_state_path,
+            use_system_daemon: AtomicBool::new(default_use_daemon),
         }
     }
 
-    fn candidate_sockets() -> Vec<PathBuf> {
+    fn system_sockets() -> Vec<PathBuf> {
         let mut out = Vec::new();
         if let Ok(p) = env::var("TST_SOCKET_PATH") {
             out.push(PathBuf::from(p));
+            return out;
         }
         out.push(PathBuf::from("/run/tstfaasaopwsw/daemon.sock"));
         if let Ok(runtime) = env::var("XDG_RUNTIME_DIR") {
@@ -41,8 +59,15 @@ impl CoreBackend {
         out
     }
 
-    fn try_daemon(&self, req: &Request) -> Option<Response> {
-        for path in Self::candidate_sockets() {
+    fn candidate_sockets(&self) -> Vec<PathBuf> {
+        if !self.use_system_daemon.load(Ordering::SeqCst) {
+            return Vec::new();
+        }
+        Self::system_sockets()
+    }
+
+    fn try_sockets(sockets: Vec<PathBuf>, req: &Request) -> Option<Response> {
+        for path in sockets {
             if !path.exists() {
                 continue;
             }
@@ -69,18 +94,82 @@ impl CoreBackend {
         None
     }
 
+    fn try_daemon(&self, req: &Request) -> Option<Response> {
+        Self::try_sockets(self.candidate_sockets(), req)
+    }
+
+    pub fn uses_system_daemon(&self) -> bool {
+        self.use_system_daemon.load(Ordering::SeqCst)
+    }
+
+    #[cfg(debug_assertions)]
+    pub fn dev_set_use_system_daemon(&self, on: bool) {
+        self.use_system_daemon.store(on, Ordering::SeqCst);
+    }
+
+    #[cfg(debug_assertions)]
+    pub fn dev_fast_forward_pending(&self) -> Result<Snapshot, String> {
+        if self.uses_system_daemon() {
+            return Err("Switch back to Local DEV sandbox to skip pending timers".into());
+        }
+        let mut s = self
+            .local_store
+            .lock()
+            .map_err(|_| "store lock poisoned".to_string())?;
+        s.fast_forward_all_pending();
+        let _ = s.reconcile();
+        s.save_to_file(&self.local_state_path)
+            .map_err(|e| format!("failed to persist dev state: {e}"))?;
+        Ok(s.snapshot())
+    }
+
+    #[cfg(debug_assertions)]
+    pub fn dev_reset_local_state(&self) -> Result<Snapshot, String> {
+        if self.uses_system_daemon() {
+            return Err("Switch back to Local DEV sandbox to reset DEV state".into());
+        }
+        let mut s = self
+            .local_store
+            .lock()
+            .map_err(|_| "store lock poisoned".to_string())?;
+        let mut fresh = Store::new().with_dev_delay_seconds_cap(Some(DEV_MAX_DELAY_SECS));
+        let _ = fresh.seed_builtin_blocklists();
+        *s = fresh;
+        s.save_to_file(&self.local_state_path)
+            .map_err(|e| format!("failed to persist dev state: {e}"))?;
+        Ok(s.snapshot())
+    }
+
     pub fn is_daemon_active(&self) -> bool {
         matches!(self.try_daemon(&Request::Ping), Some(Response::Pong))
     }
 
+    /// Queries the active proxy URL. Even when a debug/dev UI isolates its `Store` state
+    /// locally, it still reads `GetProxyInfo` from a running host daemon so the host's
+    /// `nftables` DNS filter on feed-controlled domains does not NXDOMAIN the dev browser.
     pub fn daemon_proxy_url(&self) -> Option<String> {
-        match self.try_daemon(&Request::GetProxyInfo) {
+        match Self::try_sockets(Self::system_sockets(), &Request::GetProxyInfo) {
             Some(Response::ProxyInfo { proxy_url }) => proxy_url,
             _ => None,
         }
     }
 
     pub fn dispatch(&self, req: Request) -> Result<Response, String> {
+        #[cfg(debug_assertions)]
+        let req = if self.uses_system_daemon() {
+            // Never allow setting >0 min delay on the real system daemon while testing in DEV mode.
+            match req {
+                Request::RequestDelay { .. } => Request::RequestDelay { minutes: 0 },
+                Request::RequestListDelay { list_id, minutes } => Request::RequestListDelay {
+                    list_id,
+                    minutes: minutes.map(|_| 0),
+                },
+                other => other,
+            }
+        } else {
+            req
+        };
+
         if let Some(resp) = self.try_daemon(&req) {
             return match resp {
                 Response::Error { message } => Err(message),
@@ -220,6 +309,13 @@ impl CoreBackend {
                     snapshot: s.snapshot(),
                 }
             }
+            Request::SetFirewallLockdown { enabled } => {
+                s.set_firewall_lockdown(enabled);
+                mutated = true;
+                Response::Snapshot {
+                    snapshot: s.snapshot(),
+                }
+            }
             Request::CreateList { name, source_url } => {
                 let list_id = s.create_list(&name, source_url);
                 mutated = true;
@@ -321,6 +417,20 @@ impl CoreBackend {
             }
             Request::RemoveBookmark { url } => {
                 s.remove_bookmark(&url);
+                mutated = true;
+                Response::Snapshot {
+                    snapshot: s.snapshot(),
+                }
+            }
+            Request::AddDownload { url, name } => {
+                s.add_download(url, name);
+                mutated = true;
+                Response::Snapshot {
+                    snapshot: s.snapshot(),
+                }
+            }
+            Request::ClearDownloads => {
+                s.clear_downloads();
                 mutated = true;
                 Response::Snapshot {
                     snapshot: s.snapshot(),

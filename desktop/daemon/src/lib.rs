@@ -158,6 +158,13 @@ impl DaemonState {
                     snapshot: self.store.snapshot(),
                 }
             }
+            Request::SetFirewallLockdown { enabled } => {
+                self.store.set_firewall_lockdown(enabled);
+                mutated = true;
+                Response::Snapshot {
+                    snapshot: self.store.snapshot(),
+                }
+            }
             Request::CreateList { name, source_url } => {
                 let list_id = self.store.create_list(&name, source_url);
                 mutated = true;
@@ -259,6 +266,20 @@ impl DaemonState {
             }
             Request::RemoveBookmark { url } => {
                 self.store.remove_bookmark(&url);
+                mutated = true;
+                Response::Snapshot {
+                    snapshot: self.store.snapshot(),
+                }
+            }
+            Request::AddDownload { url, name } => {
+                self.store.add_download(url, name);
+                mutated = true;
+                Response::Snapshot {
+                    snapshot: self.store.snapshot(),
+                }
+            }
+            Request::ClearDownloads => {
+                self.store.clear_downloads();
                 mutated = true;
                 Response::Snapshot {
                     snapshot: self.store.snapshot(),

@@ -42,6 +42,7 @@ pub struct LinuxEnforcer {
     pub dns_handle: Option<DnsFilterHandle>,
     pub nft_enabled: bool,
     nft_installed: bool,
+    nft_lockdown: bool,
 }
 
 impl LinuxEnforcer {
@@ -52,6 +53,7 @@ impl LinuxEnforcer {
             dns_handle: None,
             nft_enabled: false,
             nft_installed: false,
+            nft_lockdown: false,
         }
     }
 
@@ -68,7 +70,12 @@ impl LinuxEnforcer {
         let needles: HashSet<String> = blocked_apps
             .iter()
             .map(|s| s.trim().to_ascii_lowercase())
-            .filter(|s| !s.is_empty())
+            .filter(|s| {
+                !matches!(
+                    s.as_str(),
+                    "" | "tst-desktop" | "tst_daemon" | "tstfaasaopwsw"
+                )
+            })
             .collect();
         let mut pids = Vec::new();
         let Ok(entries) = fs::read_dir("/proc") else {
@@ -135,7 +142,13 @@ impl LinuxEnforcer {
         Ok(domains.len())
     }
 
-    fn apply_nft_redirect(dns_port: u16) -> bool {
+    fn apply_nft_redirect(dns_port: u16, lockdown: bool) -> bool {
+        let dot_rules = if lockdown {
+            "                 meta skuid != 0 tcp dport 853 reject\n\
+                 meta skuid != 0 udp dport 853 reject\n"
+        } else {
+            ""
+        };
         let script = format!(
             "table inet {NFT_TABLE}\n\
              delete table inet {NFT_TABLE}\n\
@@ -144,6 +157,7 @@ impl LinuxEnforcer {
                  type nat hook output priority dstnat; policy accept;\n\
                  meta skuid != 0 udp dport 53 redirect to :{dns_port}\n\
                  meta skuid != 0 tcp dport 53 redirect to :{dns_port}\n\
+{dot_rules}\
                }}\n\
              }}\n"
         );
@@ -204,13 +218,18 @@ impl PlatformEnforcer for LinuxEnforcer {
             dns_domains_loaded = plan.firewall_domains.len();
             if self.nft_enabled && !self.dry_run {
                 if !plan.firewall_domains.is_empty() {
-                    if !self.nft_installed {
-                        self.nft_installed = Self::apply_nft_redirect(dns.listen_addr().port());
+                    if !self.nft_installed || self.nft_lockdown != plan.firewall_lockdown {
+                        self.nft_installed = Self::apply_nft_redirect(
+                            dns.listen_addr().port(),
+                            plan.firewall_lockdown,
+                        );
+                        self.nft_lockdown = plan.firewall_lockdown;
                     }
                     nft_active = self.nft_installed;
                 } else if self.nft_installed {
                     Self::clear_nft_redirect();
                     self.nft_installed = false;
+                    self.nft_lockdown = false;
                 }
             }
         }

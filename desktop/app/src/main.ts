@@ -1,6 +1,6 @@
 /**
  * @fileoverview Full frameless desktop browser + Android-parity blocking app
- * controller for TSTFAASAOPWSW (Tauri v2).
+ * controller for TSTFAASAOPWSW (Tauri v2), strictly aligned to the phone app.
  */
 
 import './styles.css';
@@ -12,10 +12,12 @@ import {
   type BlocklistPreset,
   type BrowserNavAction,
   type ElementRule,
+  type InstalledApp,
   type Snapshot,
 } from './api';
 import {
   type BlockingViewContext,
+  buildAllServices,
   renderGeneralScreen,
   renderListDetailScreen,
   renderListsScreen,
@@ -26,58 +28,48 @@ import {ICONS} from './icons';
 import {
   escapeHtml,
   faviconUrl,
-  formatDelay,
   hostOf,
   normalizeOmniboxInput,
 } from './ui_helpers';
 
-type AppView = 'web' | 'bookmarks' | 'history' | 'lists' | 'general';
+type AppView =
+  | 'web'
+  | 'bookmarks'
+  | 'history'
+  | 'downloads'
+  | 'lists'
+  | 'general';
 
 interface BrowserTab {
   readonly id: string;
   url: string;
+  lastAllowedUrl: string;
   title: string;
   blockedUrl: string | null;
   loaded: boolean;
   zoom: number;
+  mobileMode: boolean;
 }
 
-interface QuickTile {
-  readonly label: string;
-  readonly url: string;
-  readonly domain: string;
-}
-
+const HOME_URL = 'https://www.google.com';
 const DEFAULT_DELAY_CHOICES: readonly number[] = [
   0, 5, 10, 20, 30, 60, 120, 360, 720, 1440,
 ];
-const REFRESH_INTERVAL_MS = 5_000;
 const QUOTA_TICK_MS = 1_000;
 const MIN_VIEWPORT_PX = 20;
 const TOAST_MS = 2_200;
-
-const NEW_TAB_SHORTCUTS: readonly QuickTile[] = [
-  {label: 'Google', url: 'https://www.google.com', domain: 'google.com'},
-  {label: 'YouTube', url: 'https://www.youtube.com', domain: 'youtube.com'},
-  {label: 'X', url: 'https://x.com/home', domain: 'x.com'},
-  {label: 'Reddit', url: 'https://www.reddit.com', domain: 'reddit.com'},
-  {label: 'GitHub', url: 'https://github.com', domain: 'github.com'},
-  {
-    label: 'Wikipedia',
-    url: 'https://www.wikipedia.org',
-    domain: 'wikipedia.org',
-  },
-];
 
 let nextTabCounter = 1;
 const tabs: BrowserTab[] = [
   {
     id: String(nextTabCounter++),
-    url: '',
-    title: 'New Tab',
+    url: HOME_URL,
+    lastAllowedUrl: HOME_URL,
+    title: 'google.com',
     blockedUrl: null,
     loaded: false,
     zoom: 1,
+    mobileMode: false,
   },
 ];
 let activeTabId = tabs[0].id;
@@ -87,8 +79,6 @@ let openedListId: string | null = null;
 let sheet: SheetState = {kind: 'none'};
 const expandedGroups = new Map<string, boolean>();
 
-let compactMode = false;
-let showBookmarksBar = false;
 let findOpen = false;
 let findQuery = '';
 let omniboxEditing = false;
@@ -96,13 +86,19 @@ let omniboxDraft = '';
 let toastMessage: string | null = null;
 let toastTimer: number | null = null;
 
-let appInfo: AppInfo = {app_version: '0.3.1', core_version: '0.1.0'};
+let appInfo: AppInfo = {
+  app_version: '0.3.2',
+  core_version: '0.1.0',
+  is_dev: false,
+  dev_system_daemon: false,
+};
 let updateStatus = 'Enabled · checks GitHub Releases every 6 h';
 let backendMode: BackendMode = 'local';
 let snapshot: Snapshot | null = null;
 let elementCatalog: ElementRule[] = [];
 let delayChoices: readonly number[] = DEFAULT_DELAY_CHOICES;
 let blocklistPresets: BlocklistPreset[] = [];
+let installedApps: InstalledApp[] = [];
 let viewportObserver: ResizeObserver | null = null;
 
 function getActiveTab(): BrowserTab {
@@ -148,7 +144,7 @@ function invalidateOpenTabs(): void {
 }
 
 function persistTabs(): void {
-  const urls = tabs.map((t) => t.url);
+  const urls = tabs.map((t) => t.url || HOME_URL);
   const idx = Math.max(
       0,
       tabs.findIndex((t) => t.id === activeTabId),
@@ -199,8 +195,12 @@ async function syncBrowserSurface(): Promise<void> {
       if (!allowed) {
         tab.blockedUrl = tab.url;
         render();
-      } else if (tab.zoom !== 1) {
-        void api.browserSetZoom(tab.id, tab.zoom).catch(() => {});
+      } else {
+        tab.loaded = true;
+        tab.lastAllowedUrl = tab.url;
+        if (tab.zoom !== 1) {
+          void api.browserSetZoom(tab.id, tab.zoom).catch(() => {});
+        }
       }
     }
   } else {
@@ -212,6 +212,7 @@ async function syncBrowserSurface(): Promise<void> {
       render();
     } else {
       tab.loaded = true;
+      tab.lastAllowedUrl = tab.url;
       if (tab.zoom !== 1) {
         void api.browserSetZoom(tab.id, tab.zoom).catch(() => {});
       }
@@ -244,38 +245,33 @@ async function navigateActiveTab(rawInput: string): Promise<void> {
     render();
   } else {
     tab.loaded = true;
+    tab.lastAllowedUrl = url;
     if (tab.zoom !== 1) {
       void api.browserSetZoom(tab.id, tab.zoom).catch(() => {});
     }
   }
 }
 
-function createNewTab(initialUrl = ''): void {
+function createNewTab(initialUrl = HOME_URL): void {
+  const normalized = normalizeOmniboxInput(initialUrl) || HOME_URL;
   const tab: BrowserTab = {
     id: String(nextTabCounter++),
-    url: initialUrl,
-    title: initialUrl ? hostOf(initialUrl) : 'New Tab',
+    url: normalized,
+    lastAllowedUrl: normalized,
+    title: hostOf(normalized) || normalized,
     blockedUrl: null,
     loaded: false,
     zoom: 1,
+    mobileMode: false,
   };
   tabs.push(tab);
   activeTabId = tab.id;
   currentView = 'web';
   omniboxEditing = false;
-  omniboxDraft = initialUrl;
+  omniboxDraft = normalized;
   persistTabs();
   render();
-  if (initialUrl) {
-    void navigateActiveTab(initialUrl);
-  } else {
-    void api.browserHide().catch(() => {});
-    const search =
-        document.getElementById('ntp-input') as HTMLInputElement | null;
-    if (search) {
-      search.focus();
-    }
-  }
+  void navigateActiveTab(normalized);
 }
 
 async function closeTab(tabId: string): Promise<void> {
@@ -286,7 +282,7 @@ async function closeTab(tabId: string): Promise<void> {
   }
   tabs.splice(idx, 1);
   if (tabs.length === 0) {
-    createNewTab();
+    createNewTab(HOME_URL);
     return;
   }
   if (activeTabId === tabId) {
@@ -311,15 +307,29 @@ function adjustZoom(delta: number | 'reset'): void {
   render();
 }
 
+async function toggleBookmarkActiveTab(): Promise<void> {
+  const tab = getActiveTab();
+  if (!tab.url || !snapshot) {
+    return;
+  }
+  const exists = snapshot.bookmarks.some((b) => b.url === tab.url);
+  snapshot = exists
+    ? await api.removeBookmark(tab.url)
+    : await api.addBookmark(tab.url, tab.title);
+  showToast(exists ? 'Bookmark removed' : 'Bookmarked');
+  render();
+}
+
 async function refreshSnapshot(): Promise<void> {
   snapshot = await api.getSnapshot();
   render();
 }
 
 // =============================================================================
-// 1. Frameless Browser Chrome, Suggestions, Bookmarks Bar, Overlays
+// 1. Frameless Browser Chrome, Suggestions, Overlays
 // =============================================================================
 
+/** Matches Android `BrowserBottomBar.SuggestionsPanel` (query row + history matches). */
 function renderOmniboxSuggestions(snap: Snapshot): string {
   if (!omniboxEditing || !omniboxDraft.trim()) {
     return '';
@@ -330,44 +340,25 @@ function renderOmniboxSuggestions(snap: Snapshot): string {
       q.includes('://') || (q.includes('.') && !q.includes(' '));
 
   const seen = new Set<string>();
-  const matches: Array<{title: string; url: string; isBookmark: boolean}> = [];
-  for (const bm of snap.bookmarks) {
-    if (
-      bm.url.toLowerCase().includes(qLower) ||
-      bm.title.toLowerCase().includes(qLower)
-    ) {
-      if (!seen.has(bm.url)) {
-        seen.add(bm.url);
-        matches.push({
-          title: bm.title || bm.url,
-          url: bm.url,
-          isBookmark: true,
-        });
-      }
-    }
-  }
+  const historyMatches: string[] = [];
   for (const h of snap.history) {
-    if (h.toLowerCase().includes(qLower) && !seen.has(h)) {
+    if (h !== q && h.toLowerCase().includes(qLower) && !seen.has(h)) {
       seen.add(h);
-      matches.push({title: hostOf(h) || h, url: h, isBookmark: false});
+      historyMatches.push(h);
     }
-    if (matches.length >= 6) {
+    if (historyMatches.length >= 6) {
       break;
     }
   }
 
-  const rows = matches
-      .slice(0, 6)
+  const rows = historyMatches
       .map(
-          (m) => `
+          (url) => `
             <button type="button" class="suggestion-row"
-                    data-pick-suggestion="${escapeHtml(m.url)}">
-              <span class="omnibox-icon">
-                ${m.isBookmark ? ICONS.starFilled : ICONS.history}
-              </span>
+                    data-pick-suggestion="${escapeHtml(url)}">
+              <span class="omnibox-icon">${ICONS.history}</span>
               <div class="cell-body">
-                <div>${escapeHtml(m.title)}</div>
-                <div class="suggestion-sub">${escapeHtml(m.url)}</div>
+                <div>${escapeHtml(url)}</div>
               </div>
             </button>
           `,
@@ -375,8 +366,8 @@ function renderOmniboxSuggestions(snap: Snapshot): string {
       .join('');
 
   const primaryLabel = urlLike
-    ? escapeHtml(q)
-    : `Search Google for “${escapeHtml(q)}”`;
+    ? `Open ${escapeHtml(q)}`
+    : `Search “${escapeHtml(q)}”`;
   return `
     <div class="suggestions-panel" id="suggestions-panel">
       <button type="button" class="suggestion-row"
@@ -415,23 +406,12 @@ function renderTopChrome(snap: Snapshot, showBrowserBars: boolean): string {
 
   const isBookmarked =
       Boolean(active.url) && snap.bookmarks.some((b) => b.url === active.url);
-  const blockedCount =
-      snap.effective_blocked_web.length +
-      snap.effective_enabled_elements.length;
-  const dotClass = backendMode === 'daemon' ? '' : 'local';
-
-  const bmTitle = isBookmarked
-    ? 'Remove bookmark'
-    : 'Bookmark this page (Ctrl+D)';
+  const bmTitle = isBookmarked ? 'Remove bookmark' : 'Add bookmark (Ctrl+D)';
   const bmClass = isBookmarked ? 'bookmarked' : '';
-  const compactTitle = compactMode
-    ? 'Show navigation bar'
-    : 'Hide toolbar (Focus mode)';
 
   let navBarHtml = '';
-  if (showBrowserBars && !compactMode) {
+  if (showBrowserBars) {
     const omniboxValue = omniboxEditing ? omniboxDraft : active.url;
-    const omniboxIcon = active.url ? ICONS.lock : ICONS.search;
     const zoomBtn = active.zoom !== 1
       ? `<button type="button" class="zoom-badge" id="zoom-reset-btn"
                  title="Reset zoom (Ctrl+0)">
@@ -446,81 +426,37 @@ function renderTopChrome(snap: Snapshot, showBrowserBars: boolean): string {
                   title="Back (Alt+Left)">${ICONS.back}</button>
           <button type="button" class="icon-btn" data-nav="forward"
                   title="Forward (Alt+Right)">${ICONS.forward}</button>
-          <button type="button" class="icon-btn" data-nav="reload"
-                  title="Reload (Ctrl+R)">${ICONS.reload}</button>
-          <button type="button" class="icon-btn" id="home-btn"
-                  title="New Tab home">${ICONS.home}</button>
         </div>
 
         <div class="omnibox-wrap">
           <form class="omnibox-form" id="omnibox-form">
-            <span class="omnibox-icon">${omniboxIcon}</span>
+            <span class="omnibox-icon">${ICONS.search}</span>
             <input id="omnibox-input" class="omnibox-input" type="text"
                    value="${escapeHtml(omniboxValue)}"
-                   placeholder="Search Google or type a URL"
+                   placeholder="Search or enter address"
                    autocomplete="off" />
             ${
         omniboxEditing && omniboxDraft
           ? `<button type="button" class="omnibox-inline-btn" id="omnibox-clear-btn"
                      title="Clear">${ICONS.close}</button>`
-          : ''
-    }
-            ${
-        active.url && !omniboxEditing
-          ? `<button type="button" class="omnibox-inline-btn"
-                     id="quick-block-btn" title="Block this site">
-               ${ICONS.shieldBan}
-             </button>
-             <button type="button"
-                     class="omnibox-inline-btn ${bmClass}"
-                     id="toggle-bookmark-btn"
-                     title="${bmTitle}">
+          : `<button type="button" class="omnibox-inline-btn ${bmClass}"
+                     id="toggle-bookmark-btn" title="${bmTitle}">
                ${isBookmarked ? ICONS.starFilled : ICONS.star}
-             </button>`
-          : ''
+             </button>
+             <button type="button" class="omnibox-inline-btn" data-nav="reload"
+                     title="Reload (Ctrl+R)">${ICONS.reload}</button>`
     }
           </form>
           ${renderOmniboxSuggestions(snap)}
         </div>
 
         ${zoomBtn}
-        <button type="button"
-                class="icon-btn ${showBookmarksBar ? 'active' : ''}"
-                id="toggle-bm-bar-btn"
-                title="Toggle bookmarks bar (Ctrl+Shift+B)">
-          ${ICONS.bookmarks}
-        </button>
-        <button type="button" class="icon-btn" id="open-history-btn"
-                title="History (Ctrl+H)">${ICONS.history}</button>
-        <button type="button" class="shield-pill" id="open-lists-btn"
-                title="Lists & blocking rules">
-          <span class="shield-dot ${dotClass}"></span>
-          <span>Rules (${blockedCount})</span>
-        </button>
         <button type="button" class="icon-btn" id="open-menu-btn"
-                title="Browser menu">${ICONS.moreVert}</button>
+                title="More">${ICONS.moreVert}</button>
+        <button type="button" class="icon-btn" id="open-lists-btn"
+                title="App settings">${ICONS.settings}</button>
       </div>
     `;
-  }
-
-  let bookmarksBarHtml = '';
-  if (showBrowserBars && !compactMode && showBookmarksBar) {
-    const bmChips = snap.bookmarks.length
-      ? snap.bookmarks
-            .map(
-                (b) => `
-                  <button type="button" class="bookmark-chip"
-                          data-quick-url="${escapeHtml(b.url)}"
-                          title="${escapeHtml(b.url)}">
-                    <img src="${faviconUrl(b.url)}" alt="" />
-                    <span>${escapeHtml(b.title || hostOf(b.url))}</span>
-                  </button>
-                `,
-            )
-            .join('')
-      : '<span class="cell-subtitle" style="padding:0 8px">' +
-          'No bookmarks yet — press Ctrl+D on any page to add one.</span>';
-    bookmarksBarHtml = `<div class="bookmarks-bar">${bmChips}</div>`;
   }
 
   let findBarHtml = '';
@@ -530,16 +466,28 @@ function renderTopChrome(snap: Snapshot, showBrowserBars: boolean): string {
         <span class="omnibox-icon">${ICONS.search}</span>
         <input id="find-input" class="find-input" type="text"
                value="${escapeHtml(findQuery)}"
-               placeholder="Find in page..." autocomplete="off" />
+               placeholder="Find in page" autocomplete="off" />
         <button type="button" class="icon-btn" id="find-prev-btn"
-                title="Previous match">${ICONS.chevronUp}</button>
+                title="Previous">${ICONS.chevronUp}</button>
         <button type="button" class="icon-btn" id="find-next-btn"
-                title="Next match">${ICONS.chevronDown}</button>
+                title="Next">${ICONS.chevronDown}</button>
         <button type="button" class="icon-btn" id="find-close-btn"
-                title="Close (Esc)">${ICONS.close}</button>
+                title="Close find">${ICONS.close}</button>
       </form>
     `;
   }
+
+  const devPillHtml = appInfo.is_dev
+    ? `<button type="button"
+               class="dev-pill ${appInfo.dev_system_daemon ? 'system' : ''}"
+               id="open-dev-panel-btn"
+               title="Ouvrir les options du mode DEV (absent en prod)">
+         <span class="dev-pill-dot"></span>
+         <span>${
+          appInfo.dev_system_daemon ? 'DEV · Bloqueur PC' : 'DEV · Local ≤30s'
+        }</span>
+       </button>`
+    : '';
 
   return `
     <header class="browser-chrome">
@@ -548,16 +496,8 @@ function renderTopChrome(snap: Snapshot, showBrowserBars: boolean): string {
         <button type="button" class="new-tab-btn" id="new-tab-btn"
                 title="New tab (Ctrl+T)">${ICONS.plus}</button>
         <div class="tab-drag-spacer" id="window-drag-region"></div>
+        ${devPillHtml}
         <div class="win-controls">
-          ${
-      showBrowserBars
-        ? `<button type="button" class="win-btn ${compactMode ? 'active' : ''}"
-                   id="toggle-compact-btn"
-                   title="${compactTitle}">
-             ${ICONS.panelTop}
-           </button>`
-        : ''
-  }
           <button type="button" class="win-btn" id="win-min-btn"
                   title="Minimize">${ICONS.minimize}</button>
           <button type="button" class="win-btn" id="win-max-btn"
@@ -567,18 +507,13 @@ function renderTopChrome(snap: Snapshot, showBrowserBars: boolean): string {
         </div>
       </div>
       ${navBarHtml}
-      ${bookmarksBarHtml}
       ${findBarHtml}
     </header>
   `;
 }
 
-function renderBrowserViewport(snap: Snapshot): string {
+function renderBrowserViewport(): string {
   const active = getActiveTab();
-  const blockedCount =
-      snap.effective_blocked_web.length +
-      snap.effective_enabled_elements.length;
-
   let inner = '';
   if (active.blockedUrl) {
     inner = `
@@ -594,42 +529,6 @@ function renderBrowserViewport(snap: Snapshot): string {
             <button type="button" class="pill-btn" id="blocked-back-btn">
               Back
             </button>
-          </div>
-        </div>
-      </div>
-    `;
-  } else if (!active.url) {
-    const tilesHtml = NEW_TAB_SHORTCUTS.map(
-        (tile) => `
-          <button type="button" class="ntp-tile"
-                  data-quick-url="${escapeHtml(tile.url)}">
-            <img src="${faviconUrl(tile.domain)}" alt="" />
-            <span>${escapeHtml(tile.label)}</span>
-          </button>
-        `,
-    ).join('');
-
-    const dotClass = backendMode === 'daemon' ? '' : 'local';
-    const modeText =
-        backendMode === 'daemon' ? 'Daemon active' : 'Standalone mode';
-
-    inner = `
-      <div class="ambient-backdrop">
-        <div class="ntp-center">
-          <h1 class="ntp-wordmark">Google</h1>
-          <form class="ntp-search" id="ntp-form">
-            <span class="omnibox-icon">${ICONS.search}</span>
-            <input id="ntp-input" type="text"
-                   placeholder="Search Google or type a URL"
-                   autocomplete="off" />
-          </form>
-          <div class="ntp-shortcuts">${tilesHtml}</div>
-          <div class="ntp-status-pill">
-            <span class="shield-dot ${dotClass}"></span>
-            <span>
-              ${modeText} · ${blockedCount} active rules · delay
-              ${formatDelay(snap.delay_minutes)}
-            </span>
           </div>
         </div>
       </div>
@@ -653,11 +552,11 @@ function renderBookmarksView(snap: Snapshot): string {
                     `cursor:pointer;padding:0"
                           data-quick-url="${escapeHtml(b.url)}">
                     <div class="cell-title">
-                      ${escapeHtml(b.title || hostOf(b.url))}
+                      ${escapeHtml(b.title || b.url)}
                     </div>
                     <div class="cell-subtitle">${escapeHtml(b.url)}</div>
                   </button>
-                  <button type="button" class="icon-btn" title="Remove bookmark"
+                  <button type="button" class="icon-btn" title="Remove"
                           data-remove-bm="${escapeHtml(b.url)}">
                     ${ICONS.trash}
                   </button>
@@ -666,7 +565,7 @@ function renderBookmarksView(snap: Snapshot): string {
           )
           .join('')
     : '<div class="cell"><span class="cell-subtitle">' +
-        'No bookmarks saved yet. Press Ctrl+D on any page to add one.' +
+        'No bookmarks saved yet.' +
         '</span></div>';
 
   return `
@@ -697,10 +596,7 @@ function renderHistoryView(snap: Snapshot): string {
                   <img class="service-favicon"
                        src="${faviconUrl(url)}" alt="" />
                   <div class="cell-body">
-                    <div class="cell-title">
-                      ${escapeHtml(hostOf(url) || url)}
-                    </div>
-                    <div class="cell-subtitle">${escapeHtml(url)}</div>
+                    <div class="cell-title">${escapeHtml(url)}</div>
                   </div>
                 </button>
               `,
@@ -721,7 +617,51 @@ function renderHistoryView(snap: Snapshot): string {
             ${
       snap.history.length
         ? `<button type="button" class="icon-btn" id="clear-history-btn"
-                   title="Clear history">${ICONS.trash}</button>`
+                   title="Clear">${ICONS.trash}</button>`
+        : ''
+  }
+          </div>
+          <div class="group-card">${rows}</div>
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+/** Matches Android `BrowserOverlays.DownloadsOverlay`. */
+function renderDownloadsView(snap: Snapshot): string {
+  const rows = snap.downloads.length
+    ? snap.downloads
+          .map(
+              (d, idx) => `
+                ${idx > 0 ? '<div class="cell-divider"></div>' : ''}
+                <button type="button" class="cell clickable"
+                        data-open-downloads="true">
+                  <span class="omnibox-icon">${ICONS.download}</span>
+                  <div class="cell-body">
+                    <div class="cell-title">${escapeHtml(d.name)}</div>
+                    <div class="cell-subtitle">${escapeHtml(d.url)}</div>
+                  </div>
+                </button>
+              `,
+          )
+          .join('')
+    : '<div class="cell"><span class="cell-subtitle">' +
+        'No downloads yet.</span></div>';
+
+  return `
+    <div class="ambient-backdrop">
+      <div class="glass-scene">
+        <div class="scene-column">
+          <div class="large-title-row">
+            <button type="button" class="icon-btn" data-view="web">
+              ${ICONS.back}
+            </button>
+            <h1 class="large-title">Downloads</h1>
+            ${
+      snap.downloads.length
+        ? `<button type="button" class="icon-btn" id="clear-downloads-btn"
+                   title="Clear">${ICONS.trash}</button>`
         : ''
   }
           </div>
@@ -737,6 +677,7 @@ function renderFloatingNav(): string {
     currentView === 'web' ||
     currentView === 'bookmarks' ||
     currentView === 'history' ||
+    currentView === 'downloads' ||
     openedListId !== null
   ) {
     return '';
@@ -783,16 +724,19 @@ function render(): void {
     elementCatalog,
     delayChoices,
     blocklistPresets,
+    installedApps,
     expandedGroups,
   };
 
   let mainBody = '';
   if (currentView === 'web') {
-    mainBody = renderBrowserViewport(snapshot);
+    mainBody = renderBrowserViewport();
   } else if (currentView === 'bookmarks') {
     mainBody = renderBookmarksView(snapshot);
   } else if (currentView === 'history') {
     mainBody = renderHistoryView(snapshot);
+  } else if (currentView === 'downloads') {
+    mainBody = renderDownloadsView(snapshot);
   } else if (currentView === 'lists') {
     const opened = openedListId
       ? snapshot.rule_lists.find((l) => l.id === openedListId) ?? null
@@ -805,6 +749,9 @@ function render(): void {
   }
 
   const active = getActiveTab();
+  const isBookmarked =
+      Boolean(active.url) &&
+      snapshot.bookmarks.some((b) => b.url === active.url);
   const topChrome = renderTopChrome(snapshot, currentView === 'web');
 
   root.innerHTML = `
@@ -815,8 +762,8 @@ function render(): void {
     ${renderFloatingNav()}
     ${
       renderSheet(sheet, ctx, {
-        compactMode,
-        showBookmarksBar,
+        isBookmarked,
+        mobileMode: active.mobileMode,
         zoomPercent: Math.round(active.zoom * 100),
         activeUrl: active.url,
       })
@@ -886,14 +833,6 @@ function bindEvents(): void {
     };
   }
 
-  const compactBtn = document.getElementById('toggle-compact-btn');
-  if (compactBtn) {
-    compactBtn.onclick = () => {
-      compactMode = !compactMode;
-      render();
-    };
-  }
-
   // --- Tabs & Browser Chrome ---
   document.querySelectorAll<HTMLElement>('[data-select-tab]').forEach((el) => {
     el.onclick = () => {
@@ -924,19 +863,14 @@ function bindEvents(): void {
   const newTabBtn = document.getElementById('new-tab-btn');
   if (newTabBtn) {
     newTabBtn.onclick = () => {
-      createNewTab();
+      createNewTab(HOME_URL);
     };
   }
 
-  const homeBtn = document.getElementById('home-btn');
-  if (homeBtn) {
-    homeBtn.onclick = () => {
-      const tab = getActiveTab();
-      tab.url = '';
-      tab.title = 'New Tab';
-      tab.blockedUrl = null;
-      tab.loaded = false;
-      persistTabs();
+  const openDevPanelBtn = document.getElementById('open-dev-panel-btn');
+  if (openDevPanelBtn && appInfo.is_dev) {
+    openDevPanelBtn.onclick = () => {
+      sheet = {kind: 'dev-panel'};
       render();
     };
   }
@@ -1012,34 +946,9 @@ function bindEvents(): void {
   }
 
   const toggleBmBtn = document.getElementById('toggle-bookmark-btn');
-  if (toggleBmBtn && snapshot) {
-    toggleBmBtn.onclick = async () => {
-      const tab = getActiveTab();
-      if (!tab.url) {
-        return;
-      }
-      const exists = snapshot?.bookmarks.some((b) => b.url === tab.url);
-      snapshot = exists
-        ? await api.removeBookmark(tab.url)
-        : await api.addBookmark(tab.url, tab.title);
-      showToast(exists ? 'Bookmark removed' : 'Bookmarked');
-      render();
-    };
-  }
-
-  const quickBlockBtn = document.getElementById('quick-block-btn');
-  if (quickBlockBtn) {
-    quickBlockBtn.onclick = async () => {
-      const tab = getActiveTab();
-      const domain = hostOf(tab.url);
-      if (!domain) {
-        return;
-      }
-      snapshot = await api.blockWeb(domain);
-      invalidateOpenTabs();
-      tab.blockedUrl = tab.url;
-      showToast(`Blocked ${domain}`);
-      render();
+  if (toggleBmBtn) {
+    toggleBmBtn.onclick = () => {
+      void toggleBookmarkActiveTab();
     };
   }
 
@@ -1047,22 +956,6 @@ function bindEvents(): void {
   if (zoomResetBtn) {
     zoomResetBtn.onclick = () => {
       adjustZoom('reset');
-    };
-  }
-
-  const toggleBmBarBtn = document.getElementById('toggle-bm-bar-btn');
-  if (toggleBmBarBtn) {
-    toggleBmBarBtn.onclick = () => {
-      showBookmarksBar = !showBookmarksBar;
-      render();
-    };
-  }
-
-  const openHistoryBtn = document.getElementById('open-history-btn');
-  if (openHistoryBtn) {
-    openHistoryBtn.onclick = () => {
-      currentView = 'history';
-      render();
     };
   }
 
@@ -1120,18 +1013,6 @@ function bindEvents(): void {
     };
   }
 
-  const ntpForm = document.getElementById('ntp-form');
-  if (ntpForm) {
-    ntpForm.onsubmit = (e) => {
-      e.preventDefault();
-      const input =
-          document.getElementById('ntp-input') as HTMLInputElement | null;
-      if (input) {
-        void navigateActiveTab(input.value);
-      }
-    };
-  }
-
   document
       .querySelectorAll<HTMLElement>('[data-quick-url]')
       .forEach((btn) => {
@@ -1158,16 +1039,21 @@ function bindEvents(): void {
     };
   });
 
+  // Matches Android `BrowserTab.leaveBlocked`: go back to previous allowed page, else HOME.
   const blockedBackBtn = document.getElementById('blocked-back-btn');
   if (blockedBackBtn) {
     blockedBackBtn.onclick = () => {
       const tab = getActiveTab();
+      const prev = tab.lastAllowedUrl;
       tab.blockedUrl = null;
-      tab.url = '';
-      tab.title = 'New Tab';
-      tab.loaded = false;
-      persistTabs();
-      render();
+      if (prev && prev !== tab.url) {
+        void navigateActiveTab(prev);
+      } else if (prev && tab.loaded) {
+        void api.browserNavAction(tab.id, 'back');
+        render();
+      } else {
+        void navigateActiveTab(HOME_URL);
+      }
     };
   }
 
@@ -1176,11 +1062,17 @@ function bindEvents(): void {
     openListsBtn.onclick = () => {
       currentView = 'lists';
       openedListId = null;
+      void api
+          .getInstalledApps()
+          .then((apps) => {
+            installedApps = apps;
+          })
+          .catch(() => {});
       render();
     };
   }
 
-  // --- Bookmarks & History overlay actions ---
+  // --- Bookmarks, History & Downloads overlay actions ---
   document
       .querySelectorAll<HTMLButtonElement>('[data-remove-bm]')
       .forEach((btn) => {
@@ -1198,7 +1090,23 @@ function bindEvents(): void {
   if (clearHistoryBtn) {
     clearHistoryBtn.onclick = async () => {
       snapshot = await api.clearHistory();
-      showToast('History cleared');
+      currentView = 'web';
+      render();
+    };
+  }
+
+  document
+      .querySelectorAll<HTMLButtonElement>('[data-open-downloads]')
+      .forEach((btn) => {
+        btn.onclick = () => {
+          void api.openDownloadsFolder().catch(() => {});
+        };
+      });
+
+  const clearDownloadsBtn = document.getElementById('clear-downloads-btn');
+  if (clearDownloadsBtn) {
+    clearDownloadsBtn.onclick = async () => {
+      snapshot = await api.clearDownloads();
       render();
     };
   }
@@ -1281,6 +1189,7 @@ function bindEvents(): void {
       sheet = {
         kind: 'list-schedule',
         listId: lid,
+        hasHours: win !== undefined,
         startHour: Math.floor((win?.start_min ?? 480) / 60),
         endHour: Math.floor((win?.end_min ?? 1320) / 60) || 24,
         quotaText: quota !== undefined ? String(quota) : '',
@@ -1406,6 +1315,7 @@ function bindEvents(): void {
             kind: 'rule-schedule',
             key,
             title: title ?? key,
+            hasHours: win !== undefined,
             startHour: Math.floor((win?.start_min ?? 480) / 60),
             endHour: Math.floor((win?.end_min ?? 1320) / 60) || 24,
             quotaText: quota !== undefined ? String(quota) : '',
@@ -1428,12 +1338,43 @@ function bindEvents(): void {
         };
       });
 
+  const generalCustomDelayForm = document.getElementById(
+      'general-custom-delay-form',
+  );
+  if (generalCustomDelayForm) {
+    generalCustomDelayForm.onsubmit = async (e) => {
+      e.preventDefault();
+      const input = document.getElementById(
+          'general-custom-delay-input',
+      ) as HTMLInputElement | null;
+      const raw = input?.value.trim() ?? '';
+      let minutes = Math.floor(Number(raw));
+      if (!raw || Number.isNaN(minutes) || minutes < 0) {
+        return;
+      }
+      if (appInfo.is_dev) {
+        minutes = appInfo.dev_system_daemon ? 0 : Math.min(30, minutes);
+      }
+      snapshot = await api.requestDelay(minutes);
+      render();
+    };
+  }
+
   const remoteBtn = document.getElementById('toggle-remote-btn');
   if (remoteBtn && snapshot) {
     const current = snapshot.remote_cosmetics_enabled;
     remoteBtn.onclick = async () => {
       snapshot = await api.setRemoteCosmetics(!current);
       invalidateOpenTabs();
+      render();
+    };
+  }
+
+  const lockdownBtn = document.getElementById('toggle-lockdown-btn');
+  if (lockdownBtn && snapshot) {
+    const current = snapshot.firewall_lockdown;
+    lockdownBtn.onclick = async () => {
+      snapshot = await api.setFirewallLockdown(!current);
       render();
     };
   }
@@ -1490,7 +1431,7 @@ function bindSheetEvents(): void {
     };
   }
 
-  // Browser overflow menu actions
+  // Browser overflow menu actions (aligned to Android BrowserBottomBar)
   document
       .querySelectorAll<HTMLButtonElement>('[data-menu-action]')
       .forEach((btn) => {
@@ -1512,19 +1453,26 @@ function bindSheetEvents(): void {
             return;
           }
           sheet = {kind: 'none'};
-          if (action === 'new-tab') {
-            createNewTab();
+          const tab = getActiveTab();
+          if (action === 'forward') {
+            void api.browserNavAction(tab.id, 'forward');
+            render();
+          } else if (action === 'reload') {
+            if (tab.url) {
+              void navigateActiveTab(tab.url);
+            } else {
+              render();
+            }
+          } else if (action === 'toggle-bookmark') {
+            await toggleBookmarkActiveTab();
           } else if (action === 'bookmarks') {
             currentView = 'bookmarks';
             render();
           } else if (action === 'history') {
             currentView = 'history';
             render();
-          } else if (action === 'toggle-bookmarks-bar') {
-            showBookmarksBar = !showBookmarksBar;
-            render();
-          } else if (action === 'toggle-compact') {
-            compactMode = !compactMode;
+          } else if (action === 'downloads') {
+            currentView = 'downloads';
             render();
           } else if (action === 'find') {
             findOpen = true;
@@ -1534,21 +1482,18 @@ function bindSheetEvents(): void {
             ) as HTMLInputElement | null;
             fi?.focus();
           } else if (action === 'copy-url') {
-            const url = getActiveTab().url;
-            if (url) {
-              await navigator.clipboard.writeText(url).catch(() => {});
+            if (tab.url) {
+              await navigator.clipboard.writeText(tab.url).catch(() => {});
               showToast('Address copied');
             }
             render();
-          } else if (action === 'block-current') {
-            const tab = getActiveTab();
-            const domain = hostOf(tab.url);
-            if (domain) {
-              snapshot = await api.blockWeb(domain);
-              invalidateOpenTabs();
-              tab.blockedUrl = tab.url;
-              showToast(`Blocked ${domain}`);
-            }
+          } else if (action === 'toggle-mobile') {
+            tab.mobileMode = !tab.mobileMode;
+            await api
+                .browserSetMobileMode(tab.id, tab.mobileMode)
+                .catch(() => {});
+            tab.loaded = false;
+            showToast(tab.mobileMode ? 'Mobile site' : 'Desktop site');
             render();
           }
         };
@@ -1672,7 +1617,7 @@ function bindSheetEvents(): void {
     };
   }
 
-  // Add rule / service picker
+  // Add rule / unified app + service picker
   const serviceSearch = document.getElementById(
       'sheet-service-search',
   ) as HTMLInputElement | null;
@@ -1699,7 +1644,8 @@ function bindSheetEvents(): void {
           if (!svcId || !snapshot || sheet.kind !== 'add-rule') {
             return;
           }
-          const svc = snapshot.services.find((s) => s.id === svcId);
+          const all = buildAllServices(snapshot, installedApps, sheet.query);
+          const svc = all.find((s) => s.id === svcId);
           if (!svc) {
             return;
           }
@@ -1708,44 +1654,23 @@ function bindSheetEvents(): void {
         };
       });
 
-  const customUrlForm = document.getElementById('sheet-custom-url-form');
-  if (customUrlForm && sheet.kind === 'add-rule') {
-    const lid = sheet.listId;
-    customUrlForm.onsubmit = async (e) => {
-      e.preventDefault();
-      const input = document.getElementById(
-          'sheet-custom-url',
-      ) as HTMLInputElement | null;
-      const pattern = input?.value.trim();
-      if (!pattern) {
-        return;
-      }
-      await api.addUserRule(pattern);
-      snapshot = await api.assignToList(`web:${pattern}`, lid);
-      invalidateOpenTabs();
-      sheet = {kind: 'none'};
-      render();
-    };
-  }
-
-  const customAppForm = document.getElementById('sheet-custom-app-form');
-  if (customAppForm && sheet.kind === 'add-rule') {
-    const lid = sheet.listId;
-    customAppForm.onsubmit = async (e) => {
-      e.preventDefault();
-      const input = document.getElementById(
-          'sheet-custom-app',
-      ) as HTMLInputElement | null;
-      const appName = input?.value.trim();
-      if (!appName) {
-        return;
-      }
-      await api.blockApp(appName);
-      snapshot = await api.assignToList(`app:${appName}`, lid);
-      sheet = {kind: 'none'};
-      render();
-    };
-  }
+  document
+      .querySelectorAll<HTMLButtonElement>('[data-add-apps]')
+      .forEach((btn) => {
+        btn.onclick = async () => {
+          const raw = btn.dataset.addApps ?? '';
+          if (!raw || sheet.kind !== 'site-options') {
+            return;
+          }
+          const lid = sheet.listId;
+          for (const appName of raw.split(',').filter(Boolean)) {
+            await api.blockApp(appName);
+            snapshot = await api.assignToList(`app:${appName}`, lid);
+          }
+          sheet = {kind: 'none'};
+          render();
+        };
+      });
 
   document
       .querySelectorAll<HTMLButtonElement>('[data-add-site]')
@@ -1800,7 +1725,51 @@ function bindSheetEvents(): void {
     };
   }
 
-  // Schedule steppers & save (both per-rule and per-list)
+  // Schedule controls (toggle allowed hours, remove allowed hours, steppers, save)
+  const toggleHoursBtn = document.getElementById('sheet-toggle-hours-btn');
+  if (
+    toggleHoursBtn &&
+    (sheet.kind === 'rule-schedule' || sheet.kind === 'list-schedule')
+  ) {
+    const currentSheet = sheet;
+    toggleHoursBtn.onclick = () => {
+      const qInput = document.getElementById(
+          'sheet-quota-input',
+      ) as HTMLInputElement | null;
+      const quotaText = qInput?.value ?? currentSheet.quotaText;
+      sheet = {
+        ...currentSheet,
+        hasHours: !currentSheet.hasHours,
+        quotaText,
+      };
+      render();
+    };
+  }
+
+  const removeHoursBtn = document.getElementById('sheet-remove-hours-btn');
+  if (
+    removeHoursBtn &&
+    (sheet.kind === 'rule-schedule' || sheet.kind === 'list-schedule')
+  ) {
+    const currentSheet = sheet;
+    const targetKey =
+        currentSheet.kind === 'rule-schedule'
+          ? currentSheet.key
+          : `list:${currentSheet.listId}`;
+    removeHoursBtn.onclick = async () => {
+      const qInput = document.getElementById(
+          'sheet-quota-input',
+      ) as HTMLInputElement | null;
+      const qRaw = qInput?.value.trim() ?? '';
+      const minutes = qRaw ? Number(qRaw) : null;
+      await api.requestWindow(targetKey, null);
+      snapshot = await api.requestQuota(targetKey, minutes);
+      invalidateOpenTabs();
+      sheet = {kind: 'none'};
+      render();
+    };
+  }
+
   document
       .querySelectorAll<HTMLButtonElement>('[data-step-hour]')
       .forEach((btn) => {
@@ -1867,10 +1836,13 @@ function bindSheetEvents(): void {
       ) as HTMLInputElement | null;
       const qRaw = qInput?.value.trim() ?? '';
       const minutes = qRaw ? Number(qRaw) : null;
-      await api.requestWindow(targetKey, {
-        start_min: currentSheet.startHour * 60,
-        end_min: (currentSheet.endHour % 24) * 60,
-      });
+      const nextWindow = currentSheet.hasHours
+        ? {
+            start_min: currentSheet.startHour * 60,
+            end_min: currentSheet.endHour * 60,
+          }
+        : null;
+      await api.requestWindow(targetKey, nextWindow);
       snapshot = await api.requestQuota(targetKey, minutes);
       invalidateOpenTabs();
       sheet = {kind: 'none'};
@@ -1878,7 +1850,7 @@ function bindSheetEvents(): void {
     };
   }
 
-  // Per-list reflection delay
+  // Per-list reflection delay (preset pills + Custom (min) input)
   document
       .querySelectorAll<HTMLButtonElement>('[data-set-list-delay]')
       .forEach((btn) => {
@@ -1892,6 +1864,27 @@ function bindSheetEvents(): void {
         };
       });
 
+  const listCustomDelayForm = document.getElementById('list-custom-delay-form');
+  if (listCustomDelayForm && sheet.kind === 'list-schedule') {
+    const lid = sheet.listId;
+    listCustomDelayForm.onsubmit = async (e) => {
+      e.preventDefault();
+      const input = document.getElementById(
+          'list-custom-delay-input',
+      ) as HTMLInputElement | null;
+      const raw = input?.value.trim() ?? '';
+      let minutes = Math.floor(Number(raw));
+      if (!raw || Number.isNaN(minutes) || minutes < 0) {
+        return;
+      }
+      if (appInfo.is_dev) {
+        minutes = appInfo.dev_system_daemon ? 0 : Math.min(30, minutes);
+      }
+      snapshot = await api.requestListDelay(lid, minutes);
+      render();
+    };
+  }
+
   const clearListDelayBtn = document.getElementById('clear-list-delay-btn');
   if (clearListDelayBtn && sheet.kind === 'list-schedule') {
     const lid = sheet.listId;
@@ -1899,6 +1892,51 @@ function bindSheetEvents(): void {
       snapshot = await api.requestListDelay(lid, null);
       render();
     };
+  }
+
+  // Debug-only DEV panel controls
+  if (appInfo.is_dev && sheet.kind === 'dev-panel') {
+    const devToggleDaemonBtn = document.getElementById('dev-toggle-daemon-btn');
+    if (devToggleDaemonBtn) {
+      devToggleDaemonBtn.onclick = async () => {
+        const next = !appInfo.dev_system_daemon;
+        snapshot = await api.devSetSystemDaemon(next);
+        [appInfo, backendMode, delayChoices] = await Promise.all([
+          api.getAppInfo(),
+          api.getBackendMode(),
+          api.getDelayChoices(),
+        ]);
+        invalidateOpenTabs();
+        showToast(
+            next
+              ? 'DEV relié au bloqueur PC système'
+              : 'DEV repassé sur bac à sable local (≤30s)',
+        );
+        render();
+      };
+    }
+
+    const devFastForwardBtn = document.getElementById('dev-fast-forward-btn');
+    if (devFastForwardBtn) {
+      devFastForwardBtn.onclick = async () => {
+        snapshot = await api.devFastForwardPending();
+        invalidateOpenTabs();
+        sheet = {kind: 'none'};
+        showToast('Comptes à rebours DEV terminés');
+        render();
+      };
+    }
+
+    const devResetBtn = document.getElementById('dev-reset-state-btn');
+    if (devResetBtn) {
+      devResetBtn.onclick = async () => {
+        snapshot = await api.devResetState();
+        invalidateOpenTabs();
+        sheet = {kind: 'none'};
+        showToast('Bac à sable DEV réinitialisé');
+        render();
+      };
+    }
   }
 }
 
@@ -1913,14 +1951,13 @@ function bindGlobalShortcuts(): void {
 
     if (mod && key === 't') {
       e.preventDefault();
-      createNewTab();
+      createNewTab(HOME_URL);
     } else if (mod && key === 'w') {
       e.preventDefault();
       void closeTab(activeTabId);
     } else if (mod && key === 'l') {
       e.preventDefault();
       currentView = 'web';
-      compactMode = false;
       omniboxEditing = true;
       omniboxDraft = getActiveTab().url;
       render();
@@ -1951,24 +1988,15 @@ function bindGlobalShortcuts(): void {
       e.preventDefault();
       currentView = currentView === 'history' ? 'web' : 'history';
       render();
-    } else if (mod && key === 'd') {
-      const tab = getActiveTab();
-      if (currentView === 'web' && tab.url && snapshot) {
-        e.preventDefault();
-        const exists = snapshot.bookmarks.some((b) => b.url === tab.url);
-        void (exists
-          ? api.removeBookmark(tab.url)
-          : api.addBookmark(tab.url, tab.title)
-        ).then((s) => {
-          snapshot = s;
-          showToast(exists ? 'Bookmark removed' : 'Bookmarked');
-          render();
-        });
-      }
-    } else if (mod && e.shiftKey && key === 'b') {
+    } else if (mod && key === 'j') {
       e.preventDefault();
-      showBookmarksBar = !showBookmarksBar;
+      currentView = currentView === 'downloads' ? 'web' : 'downloads';
       render();
+    } else if (mod && key === 'd') {
+      if (currentView === 'web' && getActiveTab().url && snapshot) {
+        e.preventDefault();
+        void toggleBookmarkActiveTab();
+      }
     } else if (mod && (e.key === '+' || e.key === '=')) {
       e.preventDefault();
       adjustZoom(0.1);
@@ -2007,28 +2035,38 @@ async function init(): Promise<void> {
     elementCatalog,
     delayChoices,
     blocklistPresets,
+    installedApps,
   ] = await Promise.all([
-    api
-        .getAppInfo()
-        .catch((): AppInfo => ({app_version: '0.3.1', core_version: '0.1.0'})),
+    api.getAppInfo().catch(
+        (): AppInfo => ({
+          app_version: '0.3.2',
+          core_version: '0.1.0',
+          is_dev: false,
+          dev_system_daemon: false,
+        }),
+    ),
     api.getBackendMode().catch((): BackendMode => 'local'),
     api.getSnapshot(),
     api.getElementCatalog(),
     api.getDelayChoices(),
     api.getBlocklistPresets(),
+    api.getInstalledApps().catch((): InstalledApp[] => []),
   ]);
 
-  // Restore saved tabs if any exist in the core store (Android parity).
+  // Restore saved tabs if any exist in the core store (Android BrowserScreen parity).
   if (snapshot.saved_tabs.length > 0) {
     tabs.length = 0;
-    for (const url of snapshot.saved_tabs) {
+    for (const rawUrl of snapshot.saved_tabs) {
+      const url = rawUrl || HOME_URL;
       tabs.push({
         id: String(nextTabCounter++),
         url,
-        title: url ? hostOf(url) || url : 'New Tab',
+        lastAllowedUrl: url,
+        title: hostOf(url) || url,
         blockedUrl: null,
         loaded: false,
         zoom: 1,
+        mobileMode: false,
       });
     }
     const idx = Math.min(snapshot.saved_tab_index, tabs.length - 1);
@@ -2039,7 +2077,6 @@ async function init(): Promise<void> {
     const tab = tabs.find((t) => t.id === tab_id);
     if (tab) {
       tab.blockedUrl = url;
-      tab.loaded = false;
       render();
     }
   });
@@ -2052,8 +2089,10 @@ async function init(): Promise<void> {
     if (!tab) {
       return;
     }
+    const changed = tab.url !== url;
     tab.url = url;
-    if (!tab.title || tab.title === 'New Tab' || tab.title === 'about:blank') {
+    tab.lastAllowedUrl = url;
+    if (!tab.title || tab.title === 'about:blank' || changed) {
       tab.title = hostOf(url) || url;
     }
     tab.blockedUrl = null;
@@ -2085,6 +2124,15 @@ async function init(): Promise<void> {
     if (titleEl) {
       titleEl.textContent = title;
     }
+  });
+
+  await api.onNewTabRequested(({url}) => {
+    createNewTab(url);
+  });
+
+  await api.onDownloadStarted(({name}) => {
+    showToast(`Downloading ${name}`);
+    void refreshSnapshot();
   });
 
   window.addEventListener('resize', () => {
@@ -2119,12 +2167,27 @@ async function init(): Promise<void> {
         .catch(() => {});
   }, QUOTA_TICK_MS);
 
-  // Periodic snapshot refresh on Lists/General screens for live countdowns.
+  // Live countdown refresh (every 1s while any pending countdown exists, else every 5s).
+  let refreshTicks = 0;
   setInterval(() => {
-    if (currentView !== 'web' && sheet.kind === 'none') {
+    refreshTicks++;
+    const hasPending =
+        snapshot !== null &&
+        (snapshot.pending_delay !== null ||
+          Object.keys(snapshot.pending_unblocks).length > 0 ||
+          Object.keys(snapshot.pending_web_removals).length > 0 ||
+          Object.keys(snapshot.pending_elements).length > 0 ||
+          Object.keys(snapshot.pending_list_removals).length > 0 ||
+          Object.keys(snapshot.pending_list_delays).length > 0 ||
+          Object.keys(snapshot.pending_schedules).length > 0);
+    if (
+      currentView !== 'web' &&
+      sheet.kind === 'none' &&
+      (hasPending || refreshTicks % 5 === 0)
+    ) {
       void refreshSnapshot();
     }
-  }, REFRESH_INTERVAL_MS);
+  }, 1_000);
 
   render();
 }

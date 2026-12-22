@@ -1319,3 +1319,46 @@ input {
   font-size: 13px;
   font-weight: 600;
 }
+
+/* Debug-only DEV mode badge (never rendered in production builds) */
+.dev-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 26px;
+  padding: 0 11px;
+  border-radius: var(--radius-pill);
+  border: 1px solid rgba(255, 159, 10, 0.55);
+  background: rgba(255, 159, 10, 0.18);
+  color: #d97706;
+  font-size: 11.5px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background 120ms ease, transform 120ms ease;
+}
+
+@media (prefers-color-scheme: dark) {
+  .dev-pill {
+    color: #ffb340;
+    background: rgba(255, 159, 10, 0.22);
+  }
+}
+
+.dev-pill:hover {
+  background: rgba(255, 159, 10, 0.28);
+}
+
+.dev-pill.system {
+  border-color: rgba(255, 69, 58, 0.6);
+  background: rgba(255, 69, 58, 0.18);
+  color: var(--danger);
+}
+
+.dev-pill-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: currentColor;
+}

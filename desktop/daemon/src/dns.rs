@@ -5,8 +5,8 @@
 //! upstream resolvers (`1.1.1.1:53` with `8.8.8.8:53` fallback).
 
 use std::collections::{BTreeSet, HashSet};
-use std::io;
-use std::net::{SocketAddr, UdpSocket};
+use std::io::{self, Read, Write};
+use std::net::{SocketAddr, TcpListener, TcpStream, UdpSocket};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock};
 use std::thread;
@@ -127,7 +127,7 @@ impl DnsFilterHandle {
     }
 }
 
-/// Starts a local UDP DNS filter server bound to `bind_addr`.
+/// Starts a local UDP + TCP DNS filter server bound to `bind_addr`.
 pub fn start_dns_filter(
     bind_addr: SocketAddr,
     upstream: SocketAddr,
@@ -135,6 +135,11 @@ pub fn start_dns_filter(
     let socket = UdpSocket::bind(bind_addr)?;
     let listen_addr = socket.local_addr()?;
     socket.set_read_timeout(Some(RECV_TIMEOUT))?;
+
+    let tcp_listener = TcpListener::bind(listen_addr).ok();
+    if let Some(ref tcp) = tcp_listener {
+        let _ = tcp.set_nonblocking(true);
+    }
 
     let blocked = Arc::new(RwLock::new(HashSet::new()));
     let running = Arc::new(AtomicBool::new(true));
@@ -148,6 +153,29 @@ pub fn start_dns_filter(
     let fallback: SocketAddr = DEFAULT_FALLBACK_UPSTREAM
         .parse()
         .expect("valid fallback DNS");
+
+    if let Some(tcp) = tcp_listener {
+        let tcp_blocked = Arc::clone(&blocked);
+        let tcp_running = Arc::clone(&running);
+        thread::spawn(move || {
+            while tcp_running.load(Ordering::SeqCst) {
+                match tcp.accept() {
+                    Ok((stream, _)) => {
+                        let _ = stream.set_nonblocking(false);
+                        let conn_blocked = Arc::clone(&tcp_blocked);
+                        thread::spawn(move || {
+                            let _ =
+                                handle_tcp_dns_client(stream, &conn_blocked, upstream, fallback);
+                        });
+                    }
+                    Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                        thread::sleep(RECV_TIMEOUT);
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+    }
 
     thread::spawn(move || {
         let mut buf = [0u8; MAX_DNS_PACKET];
@@ -206,6 +234,71 @@ fn relay_upstream(query: &[u8], primary: SocketAddr, fallback: SocketAddr) -> Op
         let mut buf = [0u8; MAX_DNS_PACKET];
         if let Ok((len, _)) = sock.recv_from(&mut buf) {
             return Some(buf[..len].to_vec());
+        }
+    }
+    None
+}
+
+fn handle_tcp_dns_client(
+    mut stream: TcpStream,
+    blocked: &Arc<RwLock<HashSet<String>>>,
+    primary: SocketAddr,
+    fallback: SocketAddr,
+) -> io::Result<()> {
+    let _ = stream.set_read_timeout(Some(UPSTREAM_TIMEOUT));
+    let _ = stream.set_write_timeout(Some(UPSTREAM_TIMEOUT));
+    let mut len_buf = [0u8; 2];
+    stream.read_exact(&mut len_buf)?;
+    let qlen = u16::from_be_bytes(len_buf) as usize;
+    if qlen == 0 || qlen > MAX_DNS_PACKET {
+        return Ok(());
+    }
+    let mut query = vec![0u8; qlen];
+    stream.read_exact(&mut query)?;
+
+    let is_blocked = parse_question(&query)
+        .and_then(|qname| blocked.read().ok().map(|set| suffix_match(&qname, &set)))
+        .unwrap_or(false);
+
+    let reply = if is_blocked {
+        build_nxdomain(&query)
+    } else {
+        relay_tcp_upstream(&query, primary, fallback)
+            .or_else(|| relay_upstream(&query, primary, fallback))
+    };
+
+    if let Some(pkt) = reply {
+        if let Ok(rlen) = u16::try_from(pkt.len()) {
+            stream.write_all(&rlen.to_be_bytes())?;
+            stream.write_all(&pkt)?;
+            stream.flush()?;
+        }
+    }
+    Ok(())
+}
+
+fn relay_tcp_upstream(query: &[u8], primary: SocketAddr, fallback: SocketAddr) -> Option<Vec<u8>> {
+    let qlen = u16::try_from(query.len()).ok()?;
+    for target in [primary, fallback] {
+        let Ok(mut upstream) = TcpStream::connect_timeout(&target, UPSTREAM_TIMEOUT) else {
+            continue;
+        };
+        let _ = upstream.set_read_timeout(Some(UPSTREAM_TIMEOUT));
+        let _ = upstream.set_write_timeout(Some(UPSTREAM_TIMEOUT));
+        if upstream.write_all(&qlen.to_be_bytes()).is_err() || upstream.write_all(query).is_err() {
+            continue;
+        }
+        let mut rlen_buf = [0u8; 2];
+        if upstream.read_exact(&mut rlen_buf).is_err() {
+            continue;
+        }
+        let rlen = u16::from_be_bytes(rlen_buf) as usize;
+        if rlen == 0 || rlen > 65_535 {
+            continue;
+        }
+        let mut reply = vec![0u8; rlen];
+        if upstream.read_exact(&mut reply).is_ok() {
+            return Some(reply);
         }
     }
     None

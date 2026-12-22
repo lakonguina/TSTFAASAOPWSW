@@ -1,13 +1,18 @@
 //! Multi-tab embedded browser controller built on Tauri v2 child webviews.
 //!
 //! Each open browser tab owns a dedicated child webview (`tab-<id>`) so switching tabs
-//! is instantaneous without reloading pages. Every top-level navigation is checked via
-//! `CoreBackend::check_url`, and active cosmetic CSS/JS rules are injected at
-//! `document_start` via `initialization_script`.
+//! is instantaneous without reloading pages. Top-level navigations and SPA `pushState`
+//! transitions are checked via `CoreBackend::check_url`, `target="_blank"` / `window.open`
+//! links open in a new tab, downloads are saved into `~/Downloads` and recorded in core
+//! state, and active cosmetic CSS/JS rules are injected at `document_start`.
 
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::env;
+use std::fs;
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
+use tauri::webview::{DownloadEvent, NewWindowResponse};
 use tauri::{
     AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, Rect, WebviewBuilder, WebviewUrl,
 };
@@ -17,6 +22,9 @@ use crate::backend::CoreBackend;
 use crate::cosmetics::build_injection_script;
 
 pub const MAIN_WINDOW_LABEL: &str = "main";
+const SPA_CHECK_HOST: &str = "tst-spa-check.invalid";
+const MOBILE_USER_AGENT: &str =
+    "Mozilla/5.0 (Android 14; Mobile; rv:128.0) Gecko/128.0 Firefox/128.0";
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 pub struct BrowserRect {
@@ -44,10 +52,80 @@ pub struct TabTitlePayload {
     pub title: String,
 }
 
-/// Tracks open browser tab webview labels and which tab is currently visible.
+#[derive(Debug, Clone, Serialize)]
+pub struct NewTabPayload {
+    pub url: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct DownloadPayload {
+    pub url: String,
+    pub name: String,
+}
+
+pub fn downloads_dir() -> PathBuf {
+    if let Ok(dir) = env::var("XDG_DOWNLOAD_DIR") {
+        if !dir.trim().is_empty() {
+            return PathBuf::from(dir);
+        }
+    }
+    if let Ok(home) = env::var("HOME") {
+        return PathBuf::from(home).join("Downloads");
+    }
+    PathBuf::from("/tmp")
+}
+
+/// Separate WebKitGTK profile directory in debug builds (Chrome Stable vs Canary style)
+/// so running `cargo tauri dev` alongside the installed app never collides on SQLite locks.
+pub fn dev_webkit_data_dir() -> Option<PathBuf> {
+    if !cfg!(debug_assertions) {
+        return None;
+    }
+    let base = env::var("HOME")
+        .map(|h| PathBuf::from(h).join(".local/share/tstfaasaopwsw/webkit-dev"))
+        .unwrap_or_else(|_| PathBuf::from("/tmp/tstfaasaopwsw-webkit-dev"));
+    let _ = fs::create_dir_all(&base);
+    Some(base)
+}
+
+fn evaluate_and_notify_url(
+    backend: &CoreBackend,
+    app: &AppHandle,
+    tab_id: &str,
+    label: &str,
+    url_s: String,
+) -> bool {
+    let is_blocked = backend.check_url(&url_s).unwrap_or(false);
+    if is_blocked {
+        let _ = app.emit(
+            "browser:blocked",
+            BlockedNavPayload {
+                tab_id: tab_id.to_string(),
+                url: url_s,
+            },
+        );
+        if let Some(wv) = app.get_webview(label) {
+            let _ = wv.hide();
+        }
+        false
+    } else {
+        let _ = backend.dispatch(Request::AddHistory { url: url_s.clone() });
+        let _ = app.emit(
+            "browser:url",
+            TabUrlPayload {
+                tab_id: tab_id.to_string(),
+                url: url_s,
+            },
+        );
+        true
+    }
+}
+
+/// Tracks open browser tab webview labels, mobile-UA overrides, and which tab is visible.
 #[derive(Default)]
 pub struct TabRegistry {
     open_labels: Mutex<HashSet<String>>,
+    mobile_tabs: Mutex<HashMap<String, bool>>,
     active_label: Mutex<Option<String>>,
 }
 
@@ -58,6 +136,24 @@ impl TabRegistry {
 
     fn label_for(tab_id: &str) -> String {
         format!("tab-{tab_id}")
+    }
+
+    pub fn set_mobile_mode(&self, tab_id: &str, mobile: bool) {
+        if let Ok(mut map) = self.mobile_tabs.lock() {
+            if mobile {
+                map.insert(tab_id.to_string(), true);
+            } else {
+                map.remove(tab_id);
+            }
+        }
+    }
+
+    fn is_mobile_mode(&self, tab_id: &str) -> bool {
+        self.mobile_tabs
+            .lock()
+            .ok()
+            .and_then(|m| m.get(tab_id).copied())
+            .unwrap_or(false)
     }
 
     fn hide_all_except(&self, app: &AppHandle, keep_label: Option<&str>) {
@@ -107,7 +203,7 @@ impl TabRegistry {
             snap.remote_cosmetics_enabled,
         );
 
-        // Recreate this tab's webview so updated cosmetic rules apply cleanly.
+        // Recreate this tab's webview so updated cosmetic rules or UA mode apply cleanly.
         if let Some(existing) = app.get_webview(&label) {
             let _ = existing.close();
         }
@@ -122,12 +218,19 @@ impl TabRegistry {
         let nav_tab_id = tab_id.to_string();
         let nav_label = label.clone();
 
+        let title_backend = Arc::clone(&backend);
         let title_app = app.clone();
         let title_tab_id = tab_id.to_string();
+        let title_label = label.clone();
+
+        let new_win_app = app.clone();
+
+        let dl_backend = Arc::clone(&backend);
+        let dl_app = app.clone();
 
         let mut builder = WebviewBuilder::new(&label, WebviewUrl::External(parsed))
             .initialization_script(&init_script)
-            .on_document_title_changed(move |_wv, title| {
+            .on_document_title_changed(move |wv, title| {
                 let trimmed = title.trim();
                 if !trimmed.is_empty() && trimmed != "about:blank" {
                     let _ = title_app.emit(
@@ -138,39 +241,101 @@ impl TabRegistry {
                         },
                     );
                 }
+                if let Ok(live_url) = wv.url() {
+                    let scheme = live_url.scheme();
+                    if (scheme == "http" || scheme == "https")
+                        && live_url.host_str() != Some(SPA_CHECK_HOST)
+                    {
+                        let _ = evaluate_and_notify_url(
+                            &title_backend,
+                            &title_app,
+                            &title_tab_id,
+                            &title_label,
+                            live_url.to_string(),
+                        );
+                    }
+                }
             })
             .on_navigation(move |target_url| {
                 let scheme = target_url.scheme();
                 if scheme != "http" && scheme != "https" {
                     return true;
                 }
-                let url_s = target_url.as_str().to_string();
-                let is_blocked = nav_backend.check_url(&url_s).unwrap_or(false);
-
-                if is_blocked {
-                    let _ = nav_app.emit(
-                        "browser:blocked",
-                        BlockedNavPayload {
-                            tab_id: nav_tab_id.clone(),
-                            url: url_s,
+                if target_url.host_str() == Some(SPA_CHECK_HOST) {
+                    for (k, v) in target_url.query_pairs() {
+                        if k == "u" && (v.starts_with("http://") || v.starts_with("https://")) {
+                            let _ = evaluate_and_notify_url(
+                                &nav_backend,
+                                &nav_app,
+                                &nav_tab_id,
+                                &nav_label,
+                                v.into_owned(),
+                            );
+                        }
+                    }
+                    return false;
+                }
+                evaluate_and_notify_url(
+                    &nav_backend,
+                    &nav_app,
+                    &nav_tab_id,
+                    &nav_label,
+                    target_url.as_str().to_string(),
+                )
+            })
+            .on_new_window(move |url, _features| {
+                let scheme = url.scheme();
+                if scheme == "http" || scheme == "https" {
+                    let _ = new_win_app.emit(
+                        "browser:new-tab",
+                        NewTabPayload {
+                            url: url.to_string(),
                         },
                     );
-                    if let Some(wv) = nav_app.get_webview(&nav_label) {
-                        let _ = wv.hide();
-                    }
-                    false
-                } else {
-                    let _ = nav_backend.dispatch(Request::AddHistory { url: url_s.clone() });
-                    let _ = nav_app.emit(
-                        "browser:url",
-                        TabUrlPayload {
-                            tab_id: nav_tab_id.clone(),
+                }
+                NewWindowResponse::Deny
+            })
+            .on_download(move |_wv, event| match event {
+                DownloadEvent::Requested { url, destination } => {
+                    let dir = downloads_dir();
+                    let _ = fs::create_dir_all(&dir);
+                    let file_name = destination
+                        .file_name()
+                        .and_then(|s| s.to_str())
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string)
+                        .or_else(|| {
+                            url.path_segments()
+                                .and_then(|mut segs| segs.next_back())
+                                .filter(|s| !s.is_empty())
+                                .map(str::to_string)
+                        })
+                        .unwrap_or_else(|| "download".to_string());
+                    *destination = dir.join(&file_name);
+                    let url_s = url.to_string();
+                    let _ = dl_backend.dispatch(Request::AddDownload {
+                        url: url_s.clone(),
+                        name: file_name.clone(),
+                    });
+                    let _ = dl_app.emit(
+                        "browser:download",
+                        DownloadPayload {
                             url: url_s,
+                            name: file_name,
                         },
                     );
                     true
                 }
+                DownloadEvent::Finished { .. } => true,
+                _ => true,
             });
+
+        if self.is_mobile_mode(tab_id) {
+            builder = builder.user_agent(MOBILE_USER_AGENT);
+        }
+        if let Some(dev_dir) = dev_webkit_data_dir() {
+            builder = builder.data_directory(dev_dir);
+        }
 
         // Route the tab through the daemon's root-exempt proxy explicitly (WebKitGTK custom
         // proxy mode). Relying on the process `http_proxy` env alone fails on Linux when no
@@ -236,6 +401,9 @@ impl TabRegistry {
         }
         if let Ok(mut set) = self.open_labels.lock() {
             set.remove(&label);
+        }
+        if let Ok(mut map) = self.mobile_tabs.lock() {
+            map.remove(tab_id);
         }
         if let Ok(mut active) = self.active_label.lock() {
             if active.as_deref() == Some(label.as_str()) {

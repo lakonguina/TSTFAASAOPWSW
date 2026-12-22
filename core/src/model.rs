@@ -105,6 +105,13 @@ pub struct Bookmark {
     pub title: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DownloadEntry {
+    pub url: String,
+    pub name: String,
+    pub time_ms: i64,
+}
+
 /// Persistent intent state owned by the core (JSON-serializable).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StoreState {
@@ -172,6 +179,8 @@ pub struct StoreState {
     pub history: Vec<String>,
     #[serde(default)]
     pub bookmarks: Vec<Bookmark>,
+    #[serde(default)]
+    pub downloads: Vec<DownloadEntry>,
 }
 
 fn default_schema_version() -> u32 {
@@ -214,6 +223,7 @@ impl Default for StoreState {
             saved_tab_index: 0,
             history: Vec::new(),
             bookmarks: Vec::new(),
+            downloads: Vec::new(),
         }
     }
 }
@@ -235,6 +245,9 @@ pub struct ReconcilePlan {
     pub enabled_elements: BTreeSet<String>,
     /// Whether remote `cosmetics.json` rules are enabled.
     pub remote_cosmetics_enabled: bool,
+    /// Whether strict firewall lockdown (block DoT / fail-closed bypasses) is enabled.
+    #[serde(default)]
+    pub firewall_lockdown: bool,
     /// Next wall-clock instant (epoch ms) when effective state may flip.
     pub next_wake_ms: Option<i64>,
 }
@@ -270,6 +283,8 @@ pub struct Snapshot {
     pub firewall_lockdown: bool,
     pub bookmarks: Vec<Bookmark>,
     pub history: Vec<String>,
+    #[serde(default)]
+    pub downloads: Vec<DownloadEntry>,
     pub saved_tabs: Vec<String>,
     pub saved_tab_index: usize,
 }
