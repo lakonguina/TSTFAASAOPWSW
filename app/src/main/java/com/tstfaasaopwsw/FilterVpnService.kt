@@ -79,6 +79,7 @@ class FilterVpnService : VpnService() {
         } catch (_: Exception) {
             // tun closed / thread interrupted: normal end.
         } finally {
+            running = false
             pool.shutdownNow()
         }
     }

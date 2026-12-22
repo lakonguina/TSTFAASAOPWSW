@@ -1,17 +1,21 @@
 package com.tstfaasaopwsw
 
+import android.content.Context
+import android.net.ConnectivityManager
 import android.net.VpnService
 import java.io.FileOutputStream
 import java.net.DatagramPacket
 import java.net.DatagramSocket
+import java.net.Inet4Address
 import java.net.InetAddress
 import java.util.concurrent.ExecutorService
 
 /** Decides, for an outgoing DNS packet, whether to block (NXDOMAIN) or relay concurrently. */
 object DnsFilter {
 
-    private val UPSTREAM_SERVERS = listOf("1.1.1.1", "8.8.8.8")
-    private const val UPSTREAM_TIMEOUT_MS = 2_500
+    private val FALLBACK_UPSTREAMS = listOf("1.1.1.1", "8.8.8.8")
+    private const val VIRT_DNS_IP = "10.111.222.2"
+    private const val UPSTREAM_TIMEOUT_MS = 1_800
 
     /**
      * Handles an IPv4/UDP packet to the virtual DNS:
@@ -59,9 +63,28 @@ object DnsFilter {
         }
     }
 
-    /** Relays [query] over a dedicated VPN-protected UDP socket with primary/fallback DNS. */
+    /** Discovers active network DHCP/router IPv4 DNS servers + public fallbacks (captive-portal safe). */
+    private fun activeUpstreams(vpn: VpnService): List<String> {
+        val list = ArrayList<String>(4)
+        runCatching {
+            val cm = vpn.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            val lp = cm?.getLinkProperties(cm.activeNetwork)
+            lp?.dnsServers?.forEach { addr ->
+                val ip = addr.hostAddress ?: return@forEach
+                if (addr is Inet4Address && !addr.isLoopbackAddress && ip != VIRT_DNS_IP && !list.contains(ip)) {
+                    list.add(ip)
+                }
+            }
+        }
+        for (fb in FALLBACK_UPSTREAMS) {
+            if (!list.contains(fb)) list.add(fb)
+        }
+        return list
+    }
+
+    /** Relays [query] over a dedicated VPN-protected UDP socket with DHCP + public fallback DNS. */
     private fun resolve(query: ByteArray, vpn: VpnService): ByteArray? {
-        for (host in UPSTREAM_SERVERS) {
+        for (host in activeUpstreams(vpn)) {
             val reply = runCatching {
                 DatagramSocket().use { socket ->
                     if (!vpn.protect(socket)) return@use null

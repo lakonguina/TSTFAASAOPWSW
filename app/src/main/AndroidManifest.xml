@@ -10,6 +10,7 @@
         tools:ignore="ProtectedPermissions" />
     <!-- Mise à jour auto depuis GitHub : télécharger l'APK puis l'installer. -->
     <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <!-- Device Owner qui doit pouvoir lister et bloquer n'importe quelle app :
          sans ça, Android 11+ ne laisse voir qu'une poignée de packages. -->
     <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" />

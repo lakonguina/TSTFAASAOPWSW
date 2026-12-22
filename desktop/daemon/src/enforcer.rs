@@ -3,12 +3,14 @@
 use std::collections::{BTreeSet, HashSet};
 use std::fs;
 use std::io::{self, Write};
+use std::net::UdpSocket;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
+use std::time::Duration;
 
 use tst_core::ReconcilePlan;
 
-use crate::dns::DnsFilterHandle;
+use crate::dns::{parse_question, DnsFilterHandle};
 use crate::usage::collect_pid_names;
 
 /// OS-specific adapter that pushes a declarative `ReconcilePlan` onto the host machine.
@@ -31,11 +33,12 @@ const NFT_TABLE: &str = "tstfaasaopwsw";
 
 /// Linux enforcement adapter:
 /// - Scans `/proc` (`comm` + `exe` basename) for blocked app executables and sends `SIGTERM`.
-/// - Updates the local UDP DNS filter (`DnsFilterHandle`) with all controlled + imported domains.
-/// - Manages an `nftables` redirect rule (`inet tstfaasaopwsw`) sending all non-root DNS traffic
-///   (Chrome, Firefox, curl, etc.) to our filtering DNS while leaving root (`tst_daemon` + its
-///   authenticated browser proxy) exempt.
-/// - Optionally maintains a managed block section in `/etc/hosts` when `hosts_path` is set.
+/// - Updates the local UDP/TCP DNS filter (`DnsFilterHandle`) with all controlled + imported domains.
+/// - Manages an `nftables` redirect rule (`inet tstfaasaopwsw`) sending non-root DNS traffic to our
+///   filtering DNS while leaving root (`tst_daemon` + its authenticated browser proxy) exempt.
+/// - **Fail-open health watchdog**: verifies the local DNS port is live before installing or keeping
+///   `nftables` rules; if the DNS socket is ever unreachable, `nftables` is removed immediately so
+///   host networking is never disrupted.
 pub struct LinuxEnforcer {
     pub dry_run: bool,
     pub hosts_path: Option<PathBuf>,
@@ -146,7 +149,46 @@ impl LinuxEnforcer {
         Ok(domains.len())
     }
 
-    fn apply_nft_redirect(dns_port: u16, lockdown: bool) -> bool {
+    /// Performs a sub-millisecond in-memory loopback probe (`healthcheck.tstfaasaopwsw.invalid`,
+    /// zero external network traffic) to prove the UDP DNS listener is bound and actively replying
+    /// before `nftables` redirects system DNS traffic to it.
+    fn probe_local_dns_alive(dns: &DnsFilterHandle) -> bool {
+        if !dns.is_healthy() {
+            return false;
+        }
+        let Ok(probe) = UdpSocket::bind("127.0.0.1:0") else {
+            return dns.is_healthy();
+        };
+        let _ = probe.set_read_timeout(Some(Duration::from_millis(120)));
+        // Minimal DNS A query for `healthcheck.tstfaasaopwsw.invalid` (tx_id = 0x7374).
+        let pkt: &[u8] = &[
+            0x73, 0x74, 0x01, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, //
+            11, b'h', b'e', b'a', b'l', b't', b'h', b'c', b'h', b'e', b'c', b'k', //
+            13, b't', b's', b't', b'f', b'a', b'a', b's', b'a', b'o', b'p', b'w', b's',
+            b'w', //
+            7, b'i', b'n', b'v', b'a', b'l', b'i', b'd', 0, //
+            0x00, 0x01, 0x00, 0x01,
+        ];
+        debug_assert_eq!(
+            parse_question(pkt).as_deref(),
+            Some("healthcheck.tstfaasaopwsw.invalid")
+        );
+        if probe.connect(dns.listen_addr()).is_err() || probe.send(pkt).is_err() {
+            return false;
+        }
+        let mut buf = [0u8; 96];
+        matches!(probe.recv(&mut buf), Ok(n) if n >= 12 && buf[0] == 0x73 && buf[1] == 0x74)
+    }
+
+    fn apply_nft_redirect(dns_port: u16, ipv6_enabled: bool, lockdown: bool) -> bool {
+        let ipv6_dns_rules = if ipv6_enabled {
+            format!(
+                "                 meta nfproto ipv6 meta skuid != 0 udp dport 53 redirect to :{dns_port}\n\
+                 meta nfproto ipv6 meta skuid != 0 tcp dport 53 redirect to :{dns_port}\n"
+            )
+        } else {
+            String::new()
+        };
         let dot_rules = if lockdown {
             "                 meta skuid != 0 tcp dport 853 reject\n\
                  meta skuid != 0 udp dport 853 reject\n"
@@ -159,8 +201,9 @@ impl LinuxEnforcer {
              table inet {NFT_TABLE} {{\n\
                chain output {{\n\
                  type nat hook output priority dstnat; policy accept;\n\
-                 meta skuid != 0 udp dport 53 redirect to :{dns_port}\n\
-                 meta skuid != 0 tcp dport 53 redirect to :{dns_port}\n\
+                 meta nfproto ipv4 meta skuid != 0 udp dport 53 redirect to :{dns_port}\n\
+                 meta nfproto ipv4 meta skuid != 0 tcp dport 53 redirect to :{dns_port}\n\
+{ipv6_dns_rules}\
 {dot_rules}\
                }}\n\
              }}\n"
@@ -221,16 +264,20 @@ impl PlatformEnforcer for LinuxEnforcer {
             dns.update_domains(&plan.firewall_domains);
             dns_domains_loaded = plan.firewall_domains.len();
             if self.nft_enabled && !self.dry_run {
-                if !plan.firewall_domains.is_empty() {
+                let want_nft = !plan.firewall_domains.is_empty();
+                let dns_alive = want_nft && Self::probe_local_dns_alive(dns);
+                if want_nft && dns_alive {
                     if !self.nft_installed || self.nft_lockdown != plan.firewall_lockdown {
                         self.nft_installed = Self::apply_nft_redirect(
                             dns.listen_addr().port(),
+                            dns.ipv6_enabled(),
                             plan.firewall_lockdown,
                         );
                         self.nft_lockdown = plan.firewall_lockdown;
                     }
                     nft_active = self.nft_installed;
                 } else if self.nft_installed {
+                    // Either no firewall domains remain OR local DNS failed health probe -> fail-safe!
                     Self::clear_nft_redirect();
                     self.nft_installed = false;
                     self.nft_lockdown = false;
