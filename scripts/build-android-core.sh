@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
-# Builds the shared Rust core (`tst_core_ffi`) for Android ABIs (arm64-v8a and
-# x86_64) and regenerates the UniFFI Kotlin bindings in `app/src/main/java/`.
+# Builds the shared Rust core (`tst_core_ffi`) for Android ABIs and regenerates
+# the UniFFI Kotlin bindings in `app/src/main/java/`.
 #
-# Prerequisites (one-time):
-#   rustup target add aarch64-linux-android x86_64-linux-android
-#   cargo install cargo-ndk
-#   Install Android NDK via Android Studio SDK Manager (ANDROID_NDK_HOME).
+# Environment toggles:
+#   ANDROID_ABIS    Space-separated ABIs to cross-compile (default: "arm64-v8a x86_64").
+#                   Release CI passes ANDROID_ABIS="arm64-v8a" to avoid compiling unused x86_64.
+#   SKIP_NDK_BUILD  Set to 1 to only regenerate Kotlin UniFFI bindings (used by fast CI checks).
+#   SKIP_UI_BUILD   Set to 1 when `./scripts/build-ui.sh` was already run by the caller.
 
 set -euo pipefail
 
@@ -26,11 +27,6 @@ main() {
 
   cd "${root_dir}"
 
-  if ! command -v cargo-ndk >/dev/null 2>&1; then
-    err "Missing cargo-ndk. Install once with: cargo install cargo-ndk"
-    exit 1
-  fi
-
   echo "==> Building host library for UniFFI metadata..."
   cargo build -p tst_core_ffi
 
@@ -41,18 +37,30 @@ main() {
     --config "${root_dir}/core-ffi/uniffi.toml" \
     --out-dir "${kotlin_out_dir}"
 
-  echo "==> Cross-compiling Android .so libraries (arm64-v8a, x86_64)..."
-  cargo ndk \
-    -t arm64-v8a \
-    -t x86_64 \
-    -o "${jni_libs_dir}" \
-    build -p tst_core_ffi --release
+  if [[ "${SKIP_NDK_BUILD:-0}" != "1" ]]; then
+    if ! command -v cargo-ndk >/dev/null 2>&1; then
+      err "Missing cargo-ndk. Install once with: cargo install cargo-ndk"
+      exit 1
+    fi
 
-  if command -v pnpm >/dev/null 2>&1; then
+    local abis_str="${ANDROID_ABIS:-arm64-v8a x86_64}"
+    local -a ndk_args=()
+    for abi in ${abis_str}; do
+      ndk_args+=(-t "${abi}")
+    done
+
+    echo "==> Cross-compiling Android .so libraries (${abis_str})..."
+    cargo ndk \
+      "${ndk_args[@]}" \
+      -o "${jni_libs_dir}" \
+      build -p tst_core_ffi --release
+  fi
+
+  if [[ "${SKIP_UI_BUILD:-0}" != "1" ]] && command -v pnpm >/dev/null 2>&1; then
     "${script_dir}/build-ui.sh"
   fi
 
-  echo "Done. Native libraries written to ${jni_libs_dir}."
+  echo "Done."
 }
 
 main "$@"

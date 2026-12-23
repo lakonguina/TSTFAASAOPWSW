@@ -22,6 +22,10 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: desktop-linux-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
 jobs:
   build-linux:
     runs-on: ubuntu-24.04
@@ -33,6 +37,8 @@ jobs:
         with:
           components: rustfmt, clippy
 
+      - uses: Swatinem/rust-cache@v2
+
       - name: Setup pnpm
         uses: pnpm/action-setup@v4
         with:
@@ -42,6 +48,19 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: 24
+          cache: pnpm
+          cache-dependency-path: |
+            ui/pnpm-lock.yaml
+            desktop/app/pnpm-lock.yaml
+
+      - name: Cache Electron & electron-builder binaries
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cache/electron
+            ~/.cache/electron-builder
+          key: electron-linux-${{ hashFiles('desktop/app/pnpm-lock.yaml') }}
+          restore-keys: electron-linux-
 
       - name: Check Rust formatting, clippy, and core/daemon tests
         run: |

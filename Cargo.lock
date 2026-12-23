@@ -1620,7 +1620,6 @@ dependencies = [
  "sentry-core",
  "sentry-panic",
  "sentry-tracing",
- "tokio",
  "ureq",
 ]
 
