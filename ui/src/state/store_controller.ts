@@ -10,6 +10,7 @@ import type {HostBridge, NativeTabEvent} from '../bridge/host_bridge.ts';
 import type {
   BrowserTab,
   CloudAccountStatus,
+  CloudActivityOverview,
   ColorMode,
   CoreMeta,
   DevicePreset,
@@ -47,6 +48,7 @@ import {
   isSystemUtilityApp,
 } from '../utils/format.ts';
 import {
+  ACTIVITY_URL,
   BLOCKING_URL,
   BOOKMARKS_URL,
   CORE_SITE_PERMISSIONS,
@@ -220,6 +222,7 @@ export class StoreController {
 
   // Chrome `tst://settings` state
   settingsSection: SettingsSection = 'commitment';
+  settingsSubpage: SettingsSection | null = null;
   updateStatus = '';
 
   // Cloud Account (Google Sign-In) & Cross-Device Activity Telemetry state
@@ -228,6 +231,13 @@ export class StoreController {
   cloudError = '';
   cloudApiUrlDraft = '';
   cloudExcludedDraft = '';
+  activityOverview: CloudActivityOverview | null = null;
+  activityLoading = false;
+  activityError = '';
+  activityDays = 7;
+  activityPlatform: 'all' | 'linux' | 'android' = 'all';
+  activityState: 'active' | 'all' = 'active';
+  activityFilter = '';
 
   // Modal dialog & ephemeral feedback
   dialog: ModalDialogState = {kind: 'none'};
@@ -890,6 +900,37 @@ export class StoreController {
     }
   }
 
+  async loadActivityOverview(options?: {readonly flush?: boolean}): Promise<void> {
+    if (!this.cloudStatus?.signedIn) {
+      this.activityOverview = null;
+      this.activityError = '';
+      this.notify();
+      return;
+    }
+    this.activityLoading = true;
+    this.activityError = '';
+    this.notify();
+    try {
+      this.activityOverview = await this.bridge.cloudGetStatsOverview({
+        days: this.activityDays,
+        platform: this.activityPlatform,
+        state: this.activityState,
+        flush: Boolean(options?.flush),
+      });
+    } catch (err) {
+      this.activityError =
+        err instanceof Error ? err.message : 'Failed to load activity stats';
+    } finally {
+      this.activityLoading = false;
+      this.notify();
+    }
+  }
+
+  setActivityFilter(query: string): void {
+    this.activityFilter = query;
+    this.notify();
+  }
+
   dispose(): void {
     this.unlistenHost?.();
     this.unlistenHost = null;
@@ -1386,13 +1427,18 @@ export class StoreController {
       void this.openTab(targetUrl, true);
     }
 
-    if (options?.section) {
-      window.setTimeout(() => {
-        document
-          .getElementById(`settings-${options.section}`)
-          ?.scrollIntoView({behavior: 'smooth', block: 'start'});
-      }, 40);
+    if (targetKind === 'activity' && this.cloudStatus?.signedIn) {
+      void this.loadActivityOverview({flush: true});
     }
+
+    if (targetKind === 'settings') {
+      this.settingsSubpage = options?.section ?? null;
+    }
+  }
+
+  openSettingsSubpage(section: SettingsSection | null): void {
+    this.settingsSubpage = section;
+    this.notify();
   }
 
   toggleBlockingPage(): void {
@@ -1422,8 +1468,8 @@ export class StoreController {
     void this.navigateActiveTab(NEW_TAB_URL);
   }
 
-  openSettingsTab(section: SettingsSection = 'commitment'): void {
-    this.openInternalPage(SETTINGS_URL, {section});
+  openSettingsTab(section?: SettingsSection): void {
+    this.openInternalPage(SETTINGS_URL, section ? {section} : undefined);
   }
 
   goBack(): void {
@@ -1891,6 +1937,11 @@ export class StoreController {
         keywords: ['blocking', 'lists', 'block', 'tst://blocking'],
       },
       {
+        label: 'Activity',
+        url: ACTIVITY_URL,
+        keywords: ['activity', 'stats', 'screen time', 'tst://activity', 'chrome://activity'],
+      },
+      {
         label: 'Bookmarks',
         url: BOOKMARKS_URL,
         keywords: ['bookmarks', 'tst://bookmarks', 'chrome://bookmarks'],
@@ -2269,6 +2320,14 @@ export class StoreController {
   handleSystemBack(): boolean {
     if (this.dialog.kind !== 'none') {
       this.closeDialog();
+      return true;
+    }
+    if (
+      parseInternalPage(this.activeTab.url) === 'settings' &&
+      this.settingsSubpage !== null
+    ) {
+      this.settingsSubpage = null;
+      this.notify();
       return true;
     }
     if (

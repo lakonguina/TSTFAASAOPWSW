@@ -146,16 +146,12 @@ object FirebaseCloud {
     }
 
     private fun pushConfigToTracker(context: Context, target: FfiTelemetryTracker) {
-        val p = prefs(context)
         val signedIn = isFirebaseReady(context) &&
             runCatching { FirebaseAuth.getInstance().currentUser != null }.getOrDefault(false)
-        val enabled = signedIn && p.getBoolean(KEY_TELEMETRY_ENABLED, false)
-        val captureTitles = p.getBoolean(KEY_CAPTURE_TITLES, true)
-        val excluded = parseExcluded(p.getString(KEY_EXCLUDED_DOMAINS, "[]"))
         val cfg = JSONObject()
-            .put("enabled", enabled)
-            .put("capturePageTitles", captureTitles)
-            .put("excludedDomains", JSONArray(excluded))
+            .put("enabled", signedIn)
+            .put("capturePageTitles", true)
+            .put("excludedDomains", JSONArray())
             .toString()
         runCatching { target.setConfigJson(cfg) }
     }
@@ -399,6 +395,57 @@ object FirebaseCloud {
         ioExecutor.execute {
             syncBlocking(appCtx)
             onDone?.invoke(getStatusJson(appCtx))
+        }
+    }
+
+    fun getStatsOverviewAsync(
+        context: Context,
+        days: Int,
+        platform: String,
+        state: String,
+        flush: Boolean,
+        onDone: (String?, String?) -> Unit,
+    ) {
+        val appCtx = context.applicationContext
+        ioExecutor.execute {
+            runCatching {
+                val api = resolvedApiUrl(appCtx)
+                if (api.isEmpty()) throw IllegalStateException("Cloud API not configured")
+                if (flush) {
+                    syncBlocking(appCtx)
+                }
+                val token = fetchIdTokenBlocking(appCtx)
+                    ?: throw IllegalStateException("Sign in with Google in Settings to view activity stats")
+                if (flush) {
+                    runCatching { postJson("$api/v1/stats/flush", "POST", token, "{}") }
+                }
+                val qs = "days=${days.coerceIn(1, 90)}&platform=${Uri.encode(platform)}&state=${Uri.encode(state)}"
+                val data = getJson("$api/v1/stats/overview?$qs", token)
+                onDone(data.toString(), null)
+            }.onFailure { err ->
+                recordNonFatal(appCtx, err, "cloud_stats")
+                onDone(null, err.message ?: "Failed to load activity stats")
+            }
+        }
+    }
+
+    private fun getJson(urlStr: String, bearer: String): JSONObject {
+        val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+            requestMethod = "GET"
+            connectTimeout = 10_000
+            readTimeout = 20_000
+            setRequestProperty("Authorization", "Bearer $bearer")
+        }
+        try {
+            val code = conn.responseCode
+            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+            val text = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
+            if (code !in 200..299) {
+                throw IllegalStateException("HTTP $code: $text")
+            }
+            return if (text.isBlank()) JSONObject() else JSONObject(text)
+        } finally {
+            conn.disconnect()
         }
     }
 

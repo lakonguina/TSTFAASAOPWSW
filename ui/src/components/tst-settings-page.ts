@@ -1,9 +1,10 @@
 /**
- * @fileoverview Single-page vertical Google Chrome Settings (`tst://settings`).
+ * @fileoverview Material 3 Google-style Settings (`tst://settings`) using a clean
+ * Hub -> Dedicated Subpage architecture across PC and Android.
  *
- * Eliminates horizontal/side menu rails completely: all 4 concise preferences
- * sections (Unlock wait time, Appearance, Device protection, About — plus DEV
- * tools when running locally) stack cleanly on one scrollable vertical page.
+ * Follows Modern Web Guidance (`form-factor-adaptation`, `card`): native button
+ * targets >= 44px, balanced headings, zero horizontal rails, and zero manual
+ * controls for behaviors the app manages automatically.
  */
 
 import {html, nothing, type TemplateResult} from 'lit';
@@ -12,6 +13,7 @@ import {CHROME_ICONS} from '../icons/chrome_icons.ts';
 import type {
   ColorMode,
   SearchEngineId,
+  SettingsSection,
   SitePermissionDecision,
   Snapshot,
   StartupMode,
@@ -20,6 +22,7 @@ import type {
 import type {StoreController} from '../state/store_controller.ts';
 import {formatCountdown, formatDelay} from '../utils/format.ts';
 import {
+  ACTIVITY_URL,
   BLOCKING_URL,
   CORE_SITE_PERMISSIONS,
   EXTENSIONS_URL,
@@ -27,11 +30,25 @@ import {
   SEARCH_ENGINES,
 } from '../utils/url.ts';
 
+const SECTION_TITLES: Readonly<Record<SettingsSection, string>> = {
+  account: 'Account',
+  commitment: 'Unlock wait time',
+  search: 'Search & startup',
+  appearance: 'Appearance',
+  permissions: 'Site permissions',
+  network: 'Device protection',
+  about: 'About',
+  dev: 'Developer tools',
+};
+
 export function renderSettingsPage(store: StoreController): TemplateResult {
   const snap = store.snapshot;
   if (!snap) {
     return html`${nothing}`;
   }
+
+  const subpage = store.settingsSubpage;
+  const title = subpage ? SECTION_TITLES[subpage] : 'Settings';
 
   return html`
     <div class="cr-internal-page">
@@ -40,67 +57,188 @@ export function renderSettingsPage(store: StoreController): TemplateResult {
           <button
             type="button"
             class="cr-icon-btn"
-            aria-label="Back"
-            title="Back"
-            @click=${() => store.leaveInternalPage()}
+            aria-label=${subpage ? 'Back to Settings' : 'Back'}
+            title=${subpage ? 'Back to Settings' : 'Back'}
+            @click=${() =>
+              subpage
+                ? store.openSettingsSubpage(null)
+                : store.leaveInternalPage()}
           >
             ${CHROME_ICONS.back}
           </button>
-          <h1 class="cr-page-title">Settings</h1>
+          <h1 class="cr-page-title" style="text-wrap:balance">${title}</h1>
         </div>
       </header>
 
       <main class="cr-page-content">
-        <section id="settings-account" class="cr-settings-section">
-          ${renderAccountAndTelemetrySettings(store)}
-        </section>
-
-        <section id="settings-commitment" class="cr-settings-section">
-          ${renderWaitTimeSettings(store, snap)}
-        </section>
-
-        <section id="settings-search" class="cr-settings-section">
-          ${renderSearchAndStartupSettings(store)}
-        </section>
-
-        <section id="settings-appearance" class="cr-settings-section">
-          ${renderAppearanceSettings(store)}
-        </section>
-
-        <section id="settings-permissions" class="cr-settings-section">
-          ${renderSitePermissionsSettings(store)}
-        </section>
-
-        <section id="settings-network" class="cr-settings-section">
-          ${renderProtectionSettings(store, snap)}
-        </section>
-
-        ${store.hostInfo.isDev
-          ? html`
-              <section id="settings-dev" class="cr-settings-section">
-                ${renderDevSettings(store)}
-              </section>
-            `
-          : nothing}
-
-        <section id="settings-about" class="cr-settings-section">
-          ${renderAboutSettings(store)}
-        </section>
+        ${subpage === null
+          ? renderSettingsHub(store, snap)
+          : renderSettingsSubpage(store, snap, subpage)}
       </main>
     </div>
   `;
 }
 
-function renderAccountAndTelemetrySettings(
+function renderSettingsHub(
   store: StoreController,
+  snap: Snapshot,
 ): TemplateResult {
+  const cloud = store.cloudStatus;
+  const host = store.hostInfo;
+  const engineLabel = SEARCH_ENGINES[store.searchEngine]?.label ?? 'Google';
+  const modeLabel =
+    store.colorMode === 'system'
+      ? 'Auto'
+      : store.colorMode === 'light'
+        ? 'Light'
+        : 'Dark';
+  const seedLabel =
+    store.themeSeed.charAt(0).toUpperCase() + store.themeSeed.slice(1);
+  const overrideCount = Object.keys(store.sitePermissions.overrides).length;
+
+  const items: Array<{
+    readonly id: SettingsSection;
+    readonly icon: TemplateResult;
+    readonly tone: string;
+    readonly title: string;
+    readonly subtitle: string;
+  }> = [
+    {
+      id: 'account',
+      icon: CHROME_ICONS.devices,
+      tone: cloud?.signedIn ? 'emerald' : 'blue',
+      title: 'Account',
+      subtitle: cloud?.signedIn
+        ? cloud.email || 'Signed in with Google'
+        : 'Sign in with Google to sync activity across devices',
+    },
+    {
+      id: 'commitment',
+      icon: CHROME_ICONS.schedule,
+      tone: 'blue',
+      title: 'Unlock wait time',
+      subtitle: formatDelay(snap.delay_minutes, store.isDevSandbox),
+    },
+    {
+      id: 'search',
+      icon: CHROME_ICONS.search,
+      tone: 'surface',
+      title: 'Search & startup',
+      subtitle: `${engineLabel} · ${
+        store.startupMode === 'restore'
+          ? 'Continue where you left off'
+          : 'Open New Tab page'
+      }`,
+    },
+    {
+      id: 'appearance',
+      icon: CHROME_ICONS.palette,
+      tone: 'surface',
+      title: 'Appearance',
+      subtitle: `${modeLabel} · ${seedLabel}`,
+    },
+    {
+      id: 'permissions',
+      icon: CHROME_ICONS.lock,
+      tone: 'surface',
+      title: 'Site permissions',
+      subtitle:
+        overrideCount > 0
+          ? `Popups, camera, location · ${overrideCount} saved exceptions`
+          : 'Popups, camera, microphone and location',
+    },
+    {
+      id: 'network',
+      icon: CHROME_ICONS.shieldCheck,
+      tone: host.enforcementActive ? 'emerald' : 'surface',
+      title: 'Device protection',
+      subtitle: host.enforcementActive
+        ? 'Active across this device'
+        : 'Device-wide protection inactive',
+    },
+    {
+      id: 'about',
+      icon: CHROME_ICONS.info,
+      tone: 'surface',
+      title: 'About',
+      subtitle: `Version ${host.appVersion} · ${
+        host.platform === 'android' ? 'Android' : 'Linux PC'
+      }`,
+    },
+  ];
+
+  if (host.isDev) {
+    items.push({
+      id: 'dev',
+      icon: CHROME_ICONS.bug,
+      tone: 'surface',
+      title: 'Developer tools',
+      subtitle: host.devSystemDaemon
+        ? 'Connected to system protection service'
+        : 'Isolated local test rules',
+    });
+  }
+
+  return html`
+    <div class="cr-card" role="navigation" aria-label="Settings categories">
+      ${items.map(
+        (item) => html`
+          <button
+            type="button"
+            class="cr-row clickable"
+            style="width:100%;border:0;background:transparent;text-align:left;min-block-size:60px"
+            @click=${() => store.openSettingsSubpage(item.id)}
+          >
+            <span class="cr-icon-tile ${item.tone}" aria-hidden="true">
+              ${item.icon}
+            </span>
+            <div class="cr-row-body">
+              <div class="cr-row-title">${item.title}</div>
+              <div class="cr-row-subtitle" style="text-wrap:pretty">
+                ${item.subtitle}
+              </div>
+            </div>
+            <span aria-hidden="true">${CHROME_ICONS.chevronRight}</span>
+          </button>
+        `,
+      )}
+    </div>
+  `;
+}
+
+function renderSettingsSubpage(
+  store: StoreController,
+  snap: Snapshot,
+  subpage: SettingsSection,
+): TemplateResult {
+  switch (subpage) {
+    case 'account':
+      return renderAccountSettings(store);
+    case 'commitment':
+      return renderWaitTimeSettings(store, snap);
+    case 'search':
+      return renderSearchAndStartupSettings(store);
+    case 'appearance':
+      return renderAppearanceSettings(store);
+    case 'permissions':
+      return renderSitePermissionsSettings(store);
+    case 'network':
+      return renderProtectionSettings(store, snap);
+    case 'about':
+      return renderAboutSettings(store);
+    case 'dev':
+      return store.hostInfo.isDev ? renderDevSettings(store) : html`${nothing}`;
+  }
+}
+
+function renderAccountSettings(store: StoreController): TemplateResult {
   const cloud = store.cloudStatus ?? {
     signedIn: false,
     uid: null,
     email: null,
-    deviceId: 'initializing',
-    apiUrl: 'https://europe-west1-tstfaasaopwsw.cloudfunctions.net/api',
-    telemetryEnabled: false,
+    deviceId: '',
+    apiUrl: '',
+    telemetryEnabled: true,
     capturePageTitles: true,
     excludedDomains: [],
     queuedEvents: 0,
@@ -109,35 +247,27 @@ function renderAccountAndTelemetrySettings(
     usageAccessGranted: true,
     isDefaultBrowser: false,
   };
-  const lastSyncLabel = cloud.lastSyncMs
-    ? new Date(cloud.lastSyncMs).toLocaleTimeString([], {
-        hour: '2-digit',
-        minute: '2-digit',
-      })
-    : 'Not synced yet';
 
   return html`
-    <h2 class="cr-section-header">Account &amp; activity telemetry</h2>
     <div class="cr-card">
       ${cloud.signedIn
         ? html`
-            <div class="cr-row" style="justify-content:space-between;gap:12px">
+            <div class="cr-row" style="justify-content:space-between;gap:12px;flex-wrap:wrap">
               <div class="cr-row-body">
-                <div class="cr-row-title">${cloud.email || 'Signed in with Google'}</div>
-                <div class="cr-row-subtitle" style="white-space:normal">
-                  Device: ${cloud.deviceId} · Queued: ${cloud.queuedEvents} ·
-                  Last sync: ${lastSyncLabel}
-                  ${cloud.lastSyncError ? ` · Error: ${cloud.lastSyncError}` : ''}
+                <div class="cr-row-title">
+                  ${cloud.email || 'Signed in with Google'}
+                </div>
+                <div class="cr-row-subtitle" style="white-space:normal;text-wrap:pretty">
+                  Cross-device activity syncs automatically in the background.
                 </div>
               </div>
-              <div style="display:flex;gap:8px;flex-shrink:0">
+              <div style="display:flex;gap:8px;flex-shrink:0;flex-wrap:wrap">
                 <button
                   type="button"
-                  class="cr-btn cr-btn-outline"
-                  ?disabled=${store.cloudBusy || !cloud.apiUrl}
-                  @click=${() => void store.cloudSyncNow()}
+                  class="cr-btn cr-btn-primary"
+                  @click=${() => store.openInternalPage(ACTIVITY_URL)}
                 >
-                  Sync now
+                  View activity
                 </button>
                 <button
                   type="button"
@@ -149,81 +279,13 @@ function renderAccountAndTelemetrySettings(
                 </button>
               </div>
             </div>
-
-            <div class="cr-row" style="justify-content:space-between">
-              <div class="cr-row-body">
-                <div class="cr-row-title">Sync screen time, websites &amp; open apps</div>
-                <div class="cr-row-subtitle">
-                  Per-site granularity (domain + cleaned path, no query params, never incognito)
-                </div>
-              </div>
-              <input
-                type="checkbox"
-                class="cr-switch"
-                ?checked=${cloud.telemetryEnabled}
-                ?disabled=${store.cloudBusy}
-                @change=${(e: Event) =>
-                  void store.cloudUpdatePrefs({
-                    telemetryEnabled: (e.target as HTMLInputElement).checked,
-                  })}
-              />
-            </div>
-
-            <div class="cr-row" style="justify-content:space-between">
-              <div class="cr-row-body">
-                <div class="cr-row-title">Include page titles</div>
-                <div class="cr-row-subtitle">
-                  Stores truncated tab titles (max 120 chars) for richer long-term context
-                </div>
-              </div>
-              <input
-                type="checkbox"
-                class="cr-switch"
-                ?checked=${cloud.capturePageTitles}
-                ?disabled=${store.cloudBusy}
-                @change=${(e: Event) =>
-                  void store.cloudUpdatePrefs({
-                    capturePageTitles: (e.target as HTMLInputElement).checked,
-                  })}
-              />
-            </div>
-
-            <div class="cr-row" style="flex-direction:column;align-items:stretch;gap:8px">
-              <div class="cr-row-title">Excluded domains</div>
-              <div style="display:flex;gap:8px">
-                <input
-                  type="text"
-                  class="cr-input"
-                  style="flex:1"
-                  placeholder="mybank.fr, intranet.company.com"
-                  .value=${store.cloudExcludedDraft}
-                  @input=${(e: Event) => {
-                    store.cloudExcludedDraft = (e.target as HTMLInputElement).value;
-                  }}
-                />
-                <button
-                  type="button"
-                  class="cr-btn cr-btn-outline"
-                  ?disabled=${store.cloudBusy}
-                  @click=${() => {
-                    const domains = store.cloudExcludedDraft
-                      .split(',')
-                      .map((d) => d.trim().toLowerCase())
-                      .filter(Boolean);
-                    void store.cloudUpdatePrefs({excludedDomains: domains});
-                  }}
-                >
-                  Save
-                </button>
-              </div>
-            </div>
           `
         : html`
             <div class="cr-row" style="justify-content:space-between;gap:12px;flex-wrap:wrap">
               <div class="cr-row-body">
                 <div class="cr-row-title">Sign in with Google</div>
-                <div class="cr-row-subtitle" style="white-space:normal">
-                  Sync cross-device screen time, per-website activity, and open apps across PC and Android.
+                <div class="cr-row-subtitle" style="white-space:normal;text-wrap:pretty">
+                  Sync screen time, websites, and open apps automatically across PC and Android.
                 </div>
               </div>
               <button
@@ -248,9 +310,9 @@ function renderAccountAndTelemetrySettings(
         ? html`
             <div class="cr-row" style="justify-content:space-between;gap:12px">
               <div class="cr-row-body">
-                <div class="cr-row-title">Usage access required for other Android apps</div>
-                <div class="cr-row-subtitle" style="white-space:normal">
-                  Enable "Usage access" for TSTFAASAOPWSW so screen time outside the browser is tracked.
+                <div class="cr-row-title">Usage access</div>
+                <div class="cr-row-subtitle" style="white-space:normal;text-wrap:pretty">
+                  Required by Android to measure screen time in other apps.
                 </div>
               </div>
               <button
@@ -259,7 +321,7 @@ function renderAccountAndTelemetrySettings(
                 style="flex-shrink:0"
                 @click=${() => void store.openUsageAccessSettings()}
               >
-                Enable now
+                Enable
               </button>
             </div>
           `
@@ -270,8 +332,8 @@ function renderAccountAndTelemetrySettings(
             <div class="cr-row" style="justify-content:space-between;gap:12px">
               <div class="cr-row-body">
                 <div class="cr-row-title">Default web browser</div>
-                <div class="cr-row-subtitle" style="white-space:normal">
-                  Set TSTFAASAOPWSW as your system default browser so every web link opens here.
+                <div class="cr-row-subtitle" style="white-space:normal;text-wrap:pretty">
+                  Open web links across your device in TSTFAASAOPWSW.
                 </div>
               </div>
               <button
@@ -305,10 +367,11 @@ function renderWaitTimeSettings(
 ): TemplateResult {
   const pendingDelay = snap.pending_delay;
   return html`
-    <h2 class="cr-section-header">Unlock wait time</h2>
     <div class="cr-card">
-      <div
+      <button
+        type="button"
         class="cr-row clickable"
+        style="width:100%;border:0;background:transparent;text-align:left"
         @click=${() =>
           store.openDialog({
             kind: 'delay',
@@ -316,11 +379,13 @@ function renderWaitTimeSettings(
             title: 'Default unlock wait time',
           })}
       >
-        <span class="cr-icon-tile blue">${CHROME_ICONS.schedule}</span>
+        <span class="cr-icon-tile blue" aria-hidden="true">
+          ${CHROME_ICONS.schedule}
+        </span>
         <div class="cr-row-body">
           <div class="cr-row-title">Default unlock wait time</div>
-          <div class="cr-row-subtitle" style="white-space:normal">
-            Blocking is instant. Unblocking a rule waits out this timer.
+          <div class="cr-row-subtitle" style="white-space:normal;text-wrap:pretty">
+            Blocking is instant. Unblocking waits out this timer.
           </div>
           ${pendingDelay !== null
             ? html`<div style="margin-top:6px">
@@ -334,22 +399,26 @@ function renderWaitTimeSettings(
         <span style="font-weight:600;color:var(--cr-primary);flex-shrink:0">
           ${formatDelay(snap.delay_minutes, store.isDevSandbox)}
         </span>
-        ${CHROME_ICONS.chevronRight}
-      </div>
+        <span aria-hidden="true">${CHROME_ICONS.chevronRight}</span>
+      </button>
 
-      <div
+      <button
+        type="button"
         class="cr-row clickable"
+        style="width:100%;border:0;background:transparent;text-align:left"
         @click=${() => store.openInternalPage(BLOCKING_URL)}
       >
-        <span class="cr-icon-tile surface">${CHROME_ICONS.shield}</span>
+        <span class="cr-icon-tile surface" aria-hidden="true">
+          ${CHROME_ICONS.shield}
+        </span>
         <div class="cr-row-body">
           <div class="cr-row-title">Manage blocking lists</div>
-          <div class="cr-row-subtitle" style="white-space:normal">
-            Add websites, feed filters, apps, and schedules inside Blocking.
+          <div class="cr-row-subtitle" style="white-space:normal;text-wrap:pretty">
+            Configure websites, feed filters, apps, and schedules.
           </div>
         </div>
-        ${CHROME_ICONS.chevronRight}
-      </div>
+        <span aria-hidden="true">${CHROME_ICONS.chevronRight}</span>
+      </button>
     </div>
   `;
 }
@@ -367,14 +436,12 @@ function renderSearchAndStartupSettings(
   const isDesktop = store.hostInfo.platform === 'desktop';
 
   return html`
-    <h2 class="cr-section-header">Search &amp; startup</h2>
     <div class="cr-card">
       <div class="cr-row" style="flex-direction:column;align-items:flex-start">
         <div>
-          <div class="cr-row-title">Search engine used in the address bar</div>
+          <div class="cr-row-title">Search engine</div>
           <div class="cr-row-subtitle">
-            Applies to omnibox queries, New Tab search, and right-click web
-            search
+            Used in the address bar and New Tab page
           </div>
         </div>
         <div class="cr-chip-grid">
@@ -422,7 +489,7 @@ function renderSearchAndStartupSettings(
               <div class="cr-row-body">
                 <div class="cr-row-title">Show bookmarks bar</div>
                 <div class="cr-row-subtitle">
-                  Quickly toggle anytime with <code>Ctrl+Shift+B</code>
+                  Shortcut <code>Ctrl+Shift+B</code>
                 </div>
               </div>
               <button
@@ -441,7 +508,7 @@ function renderSearchAndStartupSettings(
                   Ask where to save each file before downloading
                 </div>
                 <div class="cr-row-subtitle">
-                  Choose a custom folder instead of saving directly to Downloads
+                  Choose a folder instead of saving directly to Downloads
                 </div>
               </div>
               <button
@@ -455,11 +522,13 @@ function renderSearchAndStartupSettings(
               ></button>
             </div>
 
-            <div
+            <button
+              type="button"
               class="cr-row clickable"
+              style="width:100%;border:0;background:transparent;text-align:left"
               @click=${() => store.openInternalPage(EXTENSIONS_URL)}
             >
-              <span class="cr-icon-tile surface">
+              <span class="cr-icon-tile surface" aria-hidden="true">
                 ${CHROME_ICONS.extension}
               </span>
               <div class="cr-row-body">
@@ -471,8 +540,8 @@ function renderSearchAndStartupSettings(
                     : 'extensions installed'}
                 </div>
               </div>
-              ${CHROME_ICONS.chevronRight}
-            </div>
+              <span aria-hidden="true">${CHROME_ICONS.chevronRight}</span>
+            </button>
           `
         : nothing}
     </div>
@@ -483,11 +552,11 @@ function renderSitePermissionsSettings(store: StoreController): TemplateResult {
   const overrideEntries = Object.entries(store.sitePermissions.overrides);
 
   return html`
-    <h2 class="cr-section-header">Site permissions &amp; popups</h2>
     <div class="cr-card">
       ${CORE_SITE_PERMISSIONS.map((perm) => {
         const val = store.defaultPermissionDecision(perm.id);
-        const allowAskOption = perm.id !== 'popups' && perm.id !== 'automatic-downloads';
+        const allowAskOption =
+          perm.id !== 'popups' && perm.id !== 'automatic-downloads';
         return html`
           <div class="cr-row">
             <div class="cr-row-body">
@@ -495,7 +564,7 @@ function renderSitePermissionsSettings(store: StoreController): TemplateResult {
               <div class="cr-row-subtitle">
                 ${perm.id === 'popups'
                   ? 'Allow redirects, login popups, and platform handoffs'
-                  : 'Default behavior across websites (overridable via the 🔒 address bar icon)'}
+                  : 'Default behavior across websites'}
               </div>
             </div>
             <select
@@ -524,7 +593,7 @@ function renderSitePermissionsSettings(store: StoreController): TemplateResult {
             <div class="cr-row" style="justify-content:space-between">
               <div class="cr-row-body">
                 <div class="cr-row-title">
-                  Saved site exceptions (${overrideEntries.length})
+                  ${overrideEntries.length} saved site exceptions
                 </div>
                 <div class="cr-row-subtitle" style="white-space:normal">
                   ${overrideEntries
@@ -595,7 +664,6 @@ function renderAppearanceSettings(store: StoreController): TemplateResult {
   ];
 
   return html`
-    <h2 class="cr-section-header">Appearance</h2>
     <div class="cr-card">
       <div class="cr-row" style="flex-wrap:wrap">
         <div class="cr-row-body">
@@ -623,7 +691,7 @@ function renderAppearanceSettings(store: StoreController): TemplateResult {
         <div style="padding:14px 16px 2px">
           <div class="cr-row-title">Color palette</div>
           <div class="cr-row-subtitle">
-            Material You colors applied across tabs, toolbar, and pages
+            Material You colors across tabs, toolbar, and pages
           </div>
         </div>
         <div class="cr-theme-grid">
@@ -661,20 +729,20 @@ function renderProtectionSettings(
   const isPhone = host.platform === 'android';
   const friendlyStatus = host.isDev
     ? host.devSystemDaemon
-      ? 'Connected to your computer protection service (0s test wait time).'
-      : 'Developer test mode · separate test rules (max 30s wait time).'
+      ? 'Connected to your computer protection service with zero test wait time.'
+      : 'Developer test mode with isolated rules capped at 30 seconds.'
     : host.enforcementActive
       ? isPhone
-        ? 'Active across your entire phone (websites and apps).'
-        : 'Active across your entire computer (websites and apps).'
+        ? 'Active across your entire phone for websites and apps.'
+        : 'Active across your entire computer for websites and apps.'
       : host.enforcementSummary.replace(/\s+/g, ' ').trim();
 
   return html`
-    <h2 class="cr-section-header">Device protection</h2>
     <div class="cr-card">
       <div class="cr-row">
         <span
           class="cr-icon-tile ${host.enforcementActive ? 'emerald' : 'surface'}"
+          aria-hidden="true"
         >
           ${CHROME_ICONS.shieldCheck}
         </span>
@@ -684,7 +752,7 @@ function renderProtectionSettings(
               ? 'Protection active on this device'
               : 'Device-wide protection inactive'}
           </div>
-          <div class="cr-row-subtitle" style="white-space:normal">
+          <div class="cr-row-subtitle" style="white-space:normal;text-wrap:pretty">
             ${friendlyStatus}
           </div>
         </div>
@@ -695,7 +763,7 @@ function renderProtectionSettings(
           <div class="cr-row-title">
             Block bypasses in other apps &amp; browsers
           </div>
-          <div class="cr-row-subtitle" style="white-space:normal">
+          <div class="cr-row-subtitle" style="white-space:normal;text-wrap:pretty">
             Prevents opening blocked websites outside this browser.
           </div>
         </div>
@@ -713,9 +781,8 @@ function renderProtectionSettings(
       <div class="cr-row">
         <div class="cr-row-body">
           <div class="cr-row-title">Keep feed filters up to date</div>
-          <div class="cr-row-subtitle" style="white-space:normal">
-            Automatically adapts when sites like YouTube, X, or Instagram update
-            their design.
+          <div class="cr-row-subtitle" style="white-space:normal;text-wrap:pretty">
+            Automatically adapts when sites like YouTube, X, or Instagram update their design.
           </div>
         </div>
         <button
@@ -734,7 +801,6 @@ function renderProtectionSettings(
 
 function renderAboutSettings(store: StoreController): TemplateResult {
   return html`
-    <h2 class="cr-section-header">About</h2>
     <div class="cr-card">
       <div class="cr-row" style="flex-wrap:wrap">
         <div class="cr-row-body">
@@ -780,15 +846,14 @@ function renderAboutSettings(store: StoreController): TemplateResult {
 function renderDevSettings(store: StoreController): TemplateResult {
   const onSystem = store.hostInfo.devSystemDaemon;
   return html`
-    <h2 class="cr-section-header">Developer test tools (hidden in prod)</h2>
     <div class="cr-card">
       <div class="cr-row">
         <div class="cr-row-body">
           <div class="cr-row-title">Use real computer rules</div>
-          <div class="cr-row-subtitle" style="white-space:normal">
+          <div class="cr-row-subtitle" style="white-space:normal;text-wrap:pretty">
             ${onSystem
-              ? 'Using real installed rules (wait time locked to 0s for safety).'
-              : 'Isolated test rules (wait time capped at 30 seconds).'}
+              ? 'Using real installed rules with zero wait time.'
+              : 'Isolated test rules capped at 30 seconds.'}
           </div>
         </div>
         <button
@@ -813,7 +878,7 @@ function renderDevSettings(store: StoreController): TemplateResult {
               </button>
               <button
                 type="button"
-                class="cr-btn cr-btn-danger"
+                class="cr-btn cr-btn-outline"
                 @click=${() => void store.devResetState()}
               >
                 Reset test rules

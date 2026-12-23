@@ -57,6 +57,7 @@ import {
   renderExtensionsPage,
   renderHistoryPage,
 } from './tst-pages.ts';
+import {renderActivityPage} from './tst-activity-page.ts';
 import {renderSettingsPage} from './tst-settings-page.ts';
 import {renderSitePopover} from './tst-site-popover.ts';
 
@@ -1154,7 +1155,9 @@ export class TstAppElement extends LitElement implements InlineWebviewDriver {
                       ? renderNewTabPage(this.store)
                       : internalKind === 'blocking'
                         ? renderBlockingPage(this.store)
-                        : internalKind === 'bookmarks'
+                        : internalKind === 'activity'
+                          ? renderActivityPage(this.store)
+                          : internalKind === 'bookmarks'
                           ? renderBookmarksPage(this.store)
                           : internalKind === 'history'
                             ? renderHistoryPage(this.store)

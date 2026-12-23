@@ -332,6 +332,18 @@ internal class AndroidUiBridge(
     }
 
     @JavascriptInterface
+    fun cloudGetStatsOverview(days: Int, platform: String, state: String, flush: Boolean) {
+        FirebaseCloud.getStatsOverviewAsync(activity, days, platform, state, flush) { dataJson, err ->
+            val payload = JSONObject()
+            if (dataJson != null) {
+                payload.put("data", JSONObject(dataJson))
+            }
+            payload.put("error", err ?: JSONObject.NULL)
+            activity.emitUiEvent("cloud-stats-result", payload)
+        }
+    }
+
+    @JavascriptInterface
     fun reportOpenTabsJson(payloadJson: String) {
         activity.handleReportOpenTabs(payloadJson)
     }

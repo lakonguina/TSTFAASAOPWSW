@@ -10,6 +10,7 @@
 import type {
   Bookmark,
   CloudAccountStatus,
+  CloudActivityOverview,
   CoreMeta,
   HostInfo,
   InstalledApp,
@@ -221,6 +222,12 @@ export interface HostBridge {
     readonly excludedDomains?: readonly string[];
   }): Promise<CloudAccountStatus | null>;
   cloudSyncNow(): Promise<CloudAccountStatus | null>;
+  cloudGetStatsOverview(params: {
+    readonly days: number;
+    readonly platform: 'all' | 'linux' | 'android';
+    readonly state: 'active' | 'all';
+    readonly flush?: boolean;
+  }): Promise<CloudActivityOverview>;
   reportOpenTabs(payload: OpenTabsTelemetryPayload): void;
   openUsageAccessSettings(): Promise<void>;
   setDefaultBrowser(): Promise<boolean>;
@@ -279,6 +286,12 @@ interface AndroidJsInterface {
   cloudSignOut?(): string;
   cloudUpdatePrefsJson?(patchJson: string): string;
   cloudSyncNow?(): void;
+  cloudGetStatsOverview?(
+    days: number,
+    platform: string,
+    state: string,
+    flush: boolean,
+  ): void;
   reportOpenTabsJson?(payloadJson: string): void;
   openUsageAccessSettings?(): void;
   setDefaultBrowser?(): void;
@@ -644,6 +657,14 @@ abstract class BaseHostBridge implements HostBridge {
   cloudSyncNow(): Promise<CloudAccountStatus | null> {
     return Promise.resolve(null);
   }
+  cloudGetStatsOverview(_params: {
+    readonly days: number;
+    readonly platform: 'all' | 'linux' | 'android';
+    readonly state: 'active' | 'all';
+    readonly flush?: boolean;
+  }): Promise<CloudActivityOverview> {
+    return Promise.reject(new Error('Activity stats unavailable on this host'));
+  }
   reportOpenTabs(_payload: OpenTabsTelemetryPayload): void {}
   openUsageAccessSettings(): Promise<void> {
     return Promise.resolve();
@@ -962,6 +983,18 @@ class ElectronHostBridge extends BaseHostBridge {
     return this.bridge.invoke<CloudAccountStatus | null>('cloud_sync_now');
   }
 
+  override cloudGetStatsOverview(params: {
+    readonly days: number;
+    readonly platform: 'all' | 'linux' | 'android';
+    readonly state: 'active' | 'all';
+    readonly flush?: boolean;
+  }): Promise<CloudActivityOverview> {
+    return this.bridge.invoke<CloudActivityOverview>(
+      'cloud_get_stats_overview',
+      params,
+    );
+  }
+
   override reportOpenTabs(payload: OpenTabsTelemetryPayload): void {
     this.bridge.send?.('report_open_tabs', payload as unknown as Record<string, unknown>);
   }
@@ -1056,6 +1089,12 @@ class AndroidHostBridge extends BaseHostBridge {
     | null = null;
   private pendingCloudSync:
     | ((s: CloudAccountStatus | null) => void)
+    | null = null;
+  private pendingCloudStats:
+    | {
+        readonly resolve: (d: CloudActivityOverview) => void;
+        readonly reject: (e: Error) => void;
+      }
     | null = null;
 
   constructor(android: AndroidJsInterface) {
@@ -1305,6 +1344,27 @@ class AndroidHostBridge extends BaseHostBridge {
     });
   }
 
+  override cloudGetStatsOverview(params: {
+    readonly days: number;
+    readonly platform: 'all' | 'linux' | 'android';
+    readonly state: 'active' | 'all';
+    readonly flush?: boolean;
+  }): Promise<CloudActivityOverview> {
+    return new Promise((resolve, reject) => {
+      if (!this.android.cloudGetStatsOverview) {
+        reject(new Error('Activity stats unavailable'));
+        return;
+      }
+      this.pendingCloudStats = {resolve, reject};
+      this.android.cloudGetStatsOverview(
+        params.days,
+        params.platform,
+        params.state,
+        Boolean(params.flush),
+      );
+    });
+  }
+
   override reportOpenTabs(payload: OpenTabsTelemetryPayload): void {
     this.android.reportOpenTabsJson?.(JSON.stringify(payload));
   }
@@ -1348,6 +1408,17 @@ class AndroidHostBridge extends BaseHostBridge {
           const resolve = this.pendingCloudSync;
           this.pendingCloudSync = null;
           resolve(status);
+        }
+      } else if (eventName === 'cloud-stats-result') {
+        if (this.pendingCloudStats) {
+          const pending = this.pendingCloudStats;
+          this.pendingCloudStats = null;
+          const err = p['error'];
+          if (typeof err === 'string' && err) {
+            pending.reject(new Error(err));
+          } else {
+            pending.resolve(p['data'] as CloudActivityOverview);
+          }
         }
       } else if (eventName === 'cloud-status') {
         handlers.onCloudStatusChanged?.(payload as CloudAccountStatus);

@@ -21,6 +21,7 @@ import {
   minutesToHhMm,
 } from './format.ts';
 import {
+  ACTIVITY_URL,
   BLOCKING_URL,
   BOOKMARKS_URL,
   defaultTitleForUrl,
@@ -47,6 +48,8 @@ test('normalizeOmniboxInput maps internal pages, domains, and search queries', (
   assert.equal(normalizeOmniboxInput('chrome://settings'), SETTINGS_URL);
   assert.equal(normalizeOmniboxInput('tst://settings'), SETTINGS_URL);
   assert.equal(normalizeOmniboxInput('tst://blocking'), BLOCKING_URL);
+  assert.equal(normalizeOmniboxInput('tst://activity'), ACTIVITY_URL);
+  assert.equal(normalizeOmniboxInput('chrome://activity'), ACTIVITY_URL);
   assert.equal(normalizeOmniboxInput('chrome://extensions'), EXTENSIONS_URL);
   assert.equal(normalizeOmniboxInput('tst://extensions'), EXTENSIONS_URL);
   assert.equal(normalizeOmniboxInput('chrome://bookmarks'), BOOKMARKS_URL);
@@ -100,6 +103,7 @@ test('hostOf, pathOf, and matchesDomain align with tst_core semantics', () => {
   assert.equal(looksLikeUrl('search terms'), false);
   assert.equal(parseInternalPage(NEW_TAB_URL), 'newtab');
   assert.equal(parseInternalPage(BLOCKING_URL), 'blocking');
+  assert.equal(parseInternalPage(ACTIVITY_URL), 'activity');
   assert.equal(parseInternalPage(BOOKMARKS_URL), 'bookmarks');
   assert.equal(parseInternalPage(HISTORY_URL), 'history');
   assert.equal(parseInternalPage(DOWNLOADS_URL), 'downloads');
@@ -110,6 +114,7 @@ test('hostOf, pathOf, and matchesDomain align with tst_core semantics', () => {
     'chrome-extension://abcdefghijklmnopabcdefghijklmnop/options.html',
   );
   assert.equal(defaultTitleForUrl(BLOCKING_URL), 'Blocking');
+  assert.equal(defaultTitleForUrl(ACTIVITY_URL), 'Activity');
   assert.equal(defaultTitleForUrl(BOOKMARKS_URL), 'Bookmarks');
   assert.equal(defaultTitleForUrl(HISTORY_URL), 'History');
   assert.equal(defaultTitleForUrl(DOWNLOADS_URL), 'Downloads');

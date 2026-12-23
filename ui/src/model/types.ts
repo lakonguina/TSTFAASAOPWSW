@@ -30,17 +30,20 @@ export type StartupMode = 'restore' | 'newtab';
 export type InternalPageKind =
   | 'newtab'
   | 'blocking'
+  | 'activity'
   | 'bookmarks'
   | 'history'
   | 'downloads'
   | 'extensions'
   | 'settings';
 
-/** Anchor sections inside the single-page `tst://settings` view. */
+/** Dedicated subpage sections inside `tst://settings`. */
 export type SettingsSection =
+  | 'account'
   | 'commitment'
   | 'search'
   | 'appearance'
+  | 'permissions'
   | 'network'
   | 'about'
   | 'dev';
@@ -253,6 +256,46 @@ export interface CloudAccountStatus {
   readonly lastSyncError: string | null;
   readonly usageAccessGranted?: boolean;
   readonly isDefaultBrowser?: boolean;
+}
+
+/** Cross-device BigQuery activity overview returned by `GET /v1/stats/overview`. */
+export interface CloudActivityOverview {
+  readonly totals: {
+    readonly totalSec: number;
+    readonly linuxSec: number;
+    readonly androidSec: number;
+    readonly webSec: number;
+    readonly appSec: number;
+    readonly segmentCount: number;
+  };
+  readonly devices: readonly {
+    readonly deviceId: string;
+    readonly name: string;
+    readonly platform: string;
+    readonly appVersion: string;
+    readonly lastSeenAt: string | null;
+  }[];
+  readonly daily: readonly {
+    readonly day: string;
+    readonly linuxSec: number;
+    readonly androidSec: number;
+    readonly totalSec: number;
+  }[];
+  readonly hourly: readonly {
+    readonly hour: number;
+    readonly webSec: number;
+    readonly appSec: number;
+    readonly totalSec: number;
+  }[];
+  readonly targets: readonly {
+    readonly target: string;
+    readonly label: string;
+    readonly kind: string;
+    readonly platform: string;
+    readonly path: string | null;
+    readonly totalSec: number;
+    readonly segments: number;
+  }[];
 }
 
 /** Live open/active browser tabs reported to the Rust activity tracker. */

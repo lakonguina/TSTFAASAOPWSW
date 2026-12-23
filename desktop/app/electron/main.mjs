@@ -2111,6 +2111,10 @@ function registerIpcHandlers() {
     if (!cloudManager) return null;
     return cloudManager.syncNow();
   });
+  ipcMain.handle('tst:cloud_get_stats_overview', async (_e, params = {}) => {
+    if (!cloudManager) throw new Error('Cloud manager not ready');
+    return cloudManager.getStatsOverview(params);
+  });
   ipcMain.handle('tst:set_default_browser', async () => {
     if (!cloudManager) return false;
     return cloudManager.setAsDefaultBrowser();

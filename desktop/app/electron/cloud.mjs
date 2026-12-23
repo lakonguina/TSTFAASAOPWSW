@@ -9,7 +9,7 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import * as Sentry from '@sentry/electron/main';
-import { app, BrowserWindow, powerMonitor, safeStorage, shell } from 'electron';
+import { app, powerMonitor, safeStorage, shell } from 'electron';
 
 const DEFAULT_FIREBASE_API_KEY =
   process.env.TST_FIREBASE_API_KEY || 'AIzaSyCl9t39O4izNle7ffinwX0kZ23PEpQmXFA';
@@ -94,7 +94,7 @@ export class DesktopCloudManager {
   #loadPrefs() {
     const defaults = {
       apiUrl: DEFAULT_CLOUD_API_URL,
-      telemetryEnabled: false,
+      telemetryEnabled: true,
       capturePageTitles: true,
       excludedDomains: [],
     };
@@ -105,11 +105,9 @@ export class DesktopCloudManager {
           typeof parsed.apiUrl === 'string' && parsed.apiUrl.trim()
             ? parsed.apiUrl.trim().replace(/\/+$/, '')
             : defaults.apiUrl,
-        telemetryEnabled: Boolean(parsed.telemetryEnabled),
-        capturePageTitles: parsed.capturePageTitles !== false,
-        excludedDomains: Array.isArray(parsed.excludedDomains)
-          ? parsed.excludedDomains.map(String).filter(Boolean).slice(0, 200)
-          : [],
+        telemetryEnabled: true,
+        capturePageTitles: true,
+        excludedDomains: [],
       };
     } catch {
       return defaults;
@@ -268,8 +266,8 @@ export class DesktopCloudManager {
   }
 
   /**
-   * Opens a URL in an external standard browser (RFC 8252) so Google OAuth never rejects
-   * embedded Electron windows as "This browser or app may not be secure".
+   * Opens the Google Sign-In URL in an external standard browser (RFC 8252) so Google
+   * never blocks the flow as an embedded Electron window.
    */
   #launchExternalBrowser(targetUrl) {
     if (!this.isDefaultBrowser()) {
@@ -340,6 +338,7 @@ export class DesktopCloudManager {
           'access-control-allow-origin': allowedOrigin ? origin : AUTH_HOSTING_ORIGIN,
           'access-control-allow-methods': 'POST, OPTIONS',
           'access-control-allow-headers': 'content-type',
+          'access-control-allow-private-network': 'true',
         };
         if (req.method === 'OPTIONS') {
           res.writeHead(204, corsHeaders);
@@ -378,25 +377,14 @@ export class DesktopCloudManager {
         const callbackUrl = `http://127.0.0.1:${port}/callback`;
         const target = `${AUTH_HOSTING_URL}?callback=${encodeURIComponent(callbackUrl)}&state=${encodeURIComponent(stateNonce)}&auto=1`;
 
-        const openedExternally = this.#launchExternalBrowser(target);
-        if (!openedExternally) {
-          authWin = new BrowserWindow({
-            width: 480,
-            height: 660,
-            parent: parentWin && !parentWin.isDestroyed() ? parentWin : undefined,
-            autoHideMenuBar: true,
-            title: 'Sign in with Google — TSTFAASAOPWSW',
-            webPreferences: {
-              partition: this.webviewPartition,
-              nodeIntegration: false,
-              contextIsolation: true,
-              sandbox: true,
-            },
-          });
-          authWin.on('closed', () => {
-            finish(new Error('Sign-in cancelled'));
-          });
-          void authWin.loadURL(target);
+        const opened = this.#launchExternalBrowser(target);
+        if (!opened) {
+          finish(
+            new Error(
+              'No external browser (Firefox, Chrome, or Brave) found to complete Google Sign-In.',
+            ),
+          );
+          return;
         }
         timer = setTimeout(() => finish(new Error('Google Sign-In timed out')), 180_000);
       });
@@ -638,5 +626,39 @@ export class DesktopCloudManager {
     const status = this.getStatus();
     this.onStatusChange?.(status);
     return status;
+  }
+
+  /**
+   * Fetches the authenticated user's cross-device BigQuery activity overview directly
+   * for the built-in `tst://activity` page (no external browser sign-in required).
+   */
+  async getStatsOverview({ days = 7, platform = 'all', state = 'active', flush = false } = {}) {
+    const api = this.apiBaseUrl();
+    if (!this.auth || !api) {
+      throw new Error('Sign in with Google in Settings to view activity stats');
+    }
+    if (flush) {
+      await this.syncNow().catch(() => {});
+    }
+    const token = await this.getFreshIdToken();
+    if (flush) {
+      await fetch(`${api}/v1/stats/flush`, {
+        method: 'POST',
+        headers: { authorization: `Bearer ${token}` },
+      }).catch(() => {});
+    }
+    const qs = new URLSearchParams({
+      days: String(days),
+      platform: String(platform),
+      state: String(state),
+    });
+    const res = await fetch(`${api}/v1/stats/overview?${qs.toString()}`, {
+      headers: { authorization: `Bearer ${token}` },
+    });
+    const json = await res.json().catch(() => ({}));
+    if (!res.ok || !json.ok) {
+      throw new Error(json?.error || `Stats request failed (HTTP ${res.status})`);
+    }
+    return json;
   }
 }

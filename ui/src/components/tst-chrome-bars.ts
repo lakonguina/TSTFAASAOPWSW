@@ -14,6 +14,7 @@ import type {BrowserTab, OmniboxSuggestion, Snapshot} from '../model/types.ts';
 import type {StoreController} from '../state/store_controller.ts';
 import {domainRemainingQuotaSeconds} from '../utils/format.ts';
 import {
+  ACTIVITY_URL,
   BLOCKING_URL,
   BOOKMARKS_URL,
   defaultTitleForUrl,
@@ -1000,6 +1001,14 @@ export function renderAppMenu(store: StoreController): TemplateResult {
         ${activeBlockCount > 0
           ? html`<span class="cr-menu-badge">${activeBlockCount}</span>`
           : nothing}
+      </button>
+      <button
+        type="button"
+        class="cr-menu-item"
+        @click=${() => store.openInternalPage(ACTIVITY_URL)}
+      >
+        ${CHROME_ICONS.schedule}
+        <span>Activity</span>
       </button>
       <button
         type="button"

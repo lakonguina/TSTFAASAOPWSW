@@ -11,6 +11,7 @@ import type {
 
 export const NEW_TAB_URL = 'tst://newtab';
 export const BLOCKING_URL = 'tst://blocking';
+export const ACTIVITY_URL = 'tst://activity';
 export const BOOKMARKS_URL = 'tst://bookmarks';
 export const HISTORY_URL = 'tst://history';
 export const DOWNLOADS_URL = 'tst://downloads';
@@ -90,6 +91,9 @@ export function parseInternalPage(url: string): InternalPageKind | null {
   }
   if (trimmed === BLOCKING_URL || trimmed.startsWith(`${BLOCKING_URL}/`)) {
     return 'blocking';
+  }
+  if (trimmed === ACTIVITY_URL || trimmed.startsWith(`${ACTIVITY_URL}/`)) {
+    return 'activity';
   }
   if (trimmed === BOOKMARKS_URL || trimmed.startsWith(`${BOOKMARKS_URL}/`)) {
     return 'bookmarks';
@@ -221,6 +225,13 @@ export function normalizeOmniboxInput(
     return BLOCKING_URL;
   }
   if (
+    lower === 'chrome://activity' ||
+    lower === ACTIVITY_URL ||
+    lower.startsWith(`${ACTIVITY_URL}/`)
+  ) {
+    return ACTIVITY_URL;
+  }
+  if (
     lower === 'chrome://extensions' ||
     lower === EXTENSIONS_URL ||
     lower.startsWith(`${EXTENSIONS_URL}/`)
@@ -285,6 +296,9 @@ export function defaultTitleForUrl(url: string): string {
   }
   if (internal === 'blocking') {
     return 'Blocking';
+  }
+  if (internal === 'activity') {
+    return 'Activity';
   }
   if (internal === 'bookmarks') {
     return 'Bookmarks';

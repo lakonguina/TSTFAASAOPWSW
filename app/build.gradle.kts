@@ -30,9 +30,9 @@ android {
         applicationId = "com.tstfaasaopwsw"
         minSdk = 24
         targetSdk = 34
-        // En CI : ./gradlew assembleRelease -PversionCode=26 (dérivé du tag vN).
-        versionCode = (project.findProperty("versionCode") as String?)?.toIntOrNull() ?: 26
-        versionName = ((project.findProperty("versionCode") as String?)?.toIntOrNull() ?: 26).toString()
+        // En CI : ./gradlew assembleRelease -PversionCode=27 (dérivé du tag vN).
+        versionCode = (project.findProperty("versionCode") as String?)?.toIntOrNull() ?: 27
+        versionName = ((project.findProperty("versionCode") as String?)?.toIntOrNull() ?: 27).toString()
         buildConfigField("String", "SENTRY_DSN", "\"${sentryDsn.replace("\"", "\\\"")}\"")
 
         // Bibliothèques natives Rust (tst_core_ffi) : arm64 pour le téléphone réel,
