@@ -61,6 +61,8 @@ object FirebaseCloud {
     private const val KEY_TERMS_ACCEPTED_VERSION = "terms_accepted_version"
     private const val KEY_LAST_SYNC_MS = "last_sync_ms"
     private const val KEY_LAST_USAGE_SWEEP_MS = "last_usage_sweep_ms"
+    private const val KEY_OPEN_USAGE_PKG = "open_usage_pkg"
+    private const val KEY_OPEN_USAGE_START_MS = "open_usage_start_ms"
 
     private val ioExecutor = Executors.newSingleThreadExecutor()
     @Volatile private var tracker: FfiTelemetryTracker? = null
@@ -378,23 +380,22 @@ object FirebaseCloud {
         val t = ensureTracker(appCtx) ?: return
         val pm = appCtx.getSystemService(Context.POWER_SERVICE) as? PowerManager
         val isIdle = pm != null && !pm.isInteractive
-        val fgApp = if (browserInForeground) {
-            Pair(appCtx.packageName, "TSTFAASAOPWSW")
-        } else {
-            detectForegroundAppPackage(appCtx)?.let { Pair(it, it) }
-        }
 
+        // External Android apps are swept exclusively via contiguous `UsageEvents` in `syncBlocking`,
+        // so `recordSample` only tracks foreground TSTF sessions (zero double-counting).
         val sample = JSONObject()
             .put("isUserIdle", isIdle)
             .put("timezone", TimeZone.getDefault().id)
-        if (fgApp != null) {
+        if (browserInForeground) {
             sample.put(
                 "activeApp",
-                JSONObject().put("appId", fgApp.first).put("appLabel", fgApp.second),
+                JSONObject().put("appId", appCtx.packageName).put("appLabel", "TSTFAASAOPWSW"),
             )
             sample.put(
                 "openApps",
-                JSONArray().put(JSONObject().put("appId", fgApp.first).put("appLabel", fgApp.second)),
+                JSONArray().put(
+                    JSONObject().put("appId", appCtx.packageName).put("appLabel", "TSTFAASAOPWSW"),
+                ),
             )
         }
         if (browserInForeground && !activeTabUrl.isNullOrBlank()) {
@@ -473,24 +474,6 @@ object FirebaseCloud {
         }
     }
 
-    private fun detectForegroundAppPackage(context: Context): String? {
-        if (!AppUsage.hasPermission(context)) return null
-        return runCatching {
-            val usm = context.getSystemService(Context.USAGE_STATS_SERVICE) as UsageStatsManager
-            val now = System.currentTimeMillis()
-            val events = usm.queryEvents(now - 60_000L, now)
-            val ev = UsageEvents.Event()
-            var latestPkg: String? = null
-            while (events.hasNextEvent()) {
-                events.getNextEvent(ev)
-                if (ev.eventType == UsageEvents.Event.ACTIVITY_RESUMED) {
-                    latestPkg = ev.packageName
-                }
-            }
-            latestPkg
-        }.getOrNull()
-    }
-
     private fun fetchIdTokenBlocking(context: Context): String? {
         if (!isFirebaseReady(context)) return null
         val user = FirebaseAuth.getInstance().currentUser ?: return null
@@ -554,26 +537,42 @@ object FirebaseCloud {
         return sb.toString()
     }
 
+    private data class UsageSweepResult(
+        val events: List<JSONObject>,
+        val nextOpenPkg: String?,
+        val nextOpenStartMs: Long,
+    )
+
     /**
-     * Incrementally replays Android `UsageEvents` (`ACTIVITY_RESUMED` -> `ACTIVITY_PAUSED`/`STOPPED`)
-     * since the last synced cursor so screen time spent in all external Android apps is captured
-     * accurately even when TSTF is closed in the background.
+     * Incrementally replays contiguous Android `UsageEvents` (`sinceMs`..`nowMs`) with carried-over
+     * foreground app state so external Android app screen time is captured with zero gaps and zero
+     * overlapping `eventId`s.
      */
     private fun collectExternalAppUsageEvents(
         context: Context,
         sinceMs: Long,
         nowMs: Long,
-    ): List<JSONObject> {
-        if (!AppUsage.hasPermission(context) || nowMs <= sinceMs + 1000L) return emptyList()
+        carriedPkg: String?,
+        carriedStartMs: Long,
+    ): UsageSweepResult {
+        if (!AppUsage.hasPermission(context) || nowMs <= sinceMs + 1000L) {
+            return UsageSweepResult(emptyList(), carriedPkg, carriedStartMs)
+        }
         val usm = context.getSystemService(Context.USAGE_STATS_SERVICE) as? UsageStatsManager
-            ?: return emptyList()
+            ?: return UsageSweepResult(emptyList(), null, 0L)
         val pm = context.packageManager
+        val power = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
+        val isInteractiveNow = power?.isInteractive ?: true
         val devId = deviceId(context)
         val tz = TimeZone.getDefault().id
         val selfPkg = context.packageName
         val labelCache = HashMap<String, String>()
-        val activeStart = HashMap<String, Long>()
+        val activeStart = LinkedHashMap<String, Long>()
         val out = ArrayList<JSONObject>()
+
+        if (!carriedPkg.isNullOrBlank() && carriedPkg != selfPkg && carriedStartMs in (sinceMs - 60_000L)..nowMs) {
+            activeStart[carriedPkg] = maxOf(carriedStartMs, sinceMs)
+        }
 
         fun appLabelFor(pkg: String): String = labelCache.getOrPut(pkg) {
             runCatching {
@@ -614,6 +613,16 @@ object FirebaseCloud {
             }
         }
 
+        fun closeAllAt(ts: Long, exceptPkg: String? = null) {
+            val it = activeStart.entries.iterator()
+            while (it.hasNext()) {
+                val (openPkg, started) = it.next()
+                if (openPkg == exceptPkg) continue
+                if (ts > started) emitSplitSegments(openPkg, started, ts)
+                it.remove()
+            }
+        }
+
         val events = usm.queryEvents(sinceMs, nowMs)
         val ev = UsageEvents.Event()
         while (events.hasNextEvent()) {
@@ -622,8 +631,12 @@ object FirebaseCloud {
             val ts = ev.timeStamp
             when (ev.eventType) {
                 UsageEvents.Event.ACTIVITY_RESUMED -> {
-                    if (pkg.isNotEmpty() && pkg != selfPkg) {
-                        activeStart[pkg] = ts
+                    if (pkg.isNotEmpty()) {
+                        // Any foreground switch (including returning to TSTF) closes prior apps immediately.
+                        closeAllAt(ts, exceptPkg = pkg)
+                        if (pkg != selfPkg && !activeStart.containsKey(pkg)) {
+                            activeStart[pkg] = ts
+                        }
                     }
                 }
                 UsageEvents.Event.ACTIVITY_PAUSED,
@@ -635,17 +648,23 @@ object FirebaseCloud {
                 }
                 UsageEvents.Event.SCREEN_NON_INTERACTIVE,
                 UsageEvents.Event.KEYGUARD_SHOWN -> {
-                    for ((openPkg, started) in activeStart) {
-                        if (ts > started) emitSplitSegments(openPkg, started, ts)
-                    }
-                    activeStart.clear()
+                    closeAllAt(ts)
                 }
             }
         }
-        for ((openPkg, started) in activeStart) {
-            if (nowMs > started) emitSplitSegments(openPkg, started, nowMs)
+
+        var nextOpenPkg: String? = null
+        var nextOpenStartMs = 0L
+        if (isInteractiveNow && activeStart.isNotEmpty()) {
+            val latest = activeStart.entries.last()
+            val started = latest.value
+            if (nowMs > started && nowMs - started <= 6L * 3_600_000L) {
+                emitSplitSegments(latest.key, started, nowMs)
+                nextOpenPkg = latest.key
+                nextOpenStartMs = nowMs
+            }
         }
-        return out
+        return UsageSweepResult(out, nextOpenPkg, nextOpenStartMs)
     }
 
     private fun syncBlocking(context: Context) {
@@ -676,22 +695,30 @@ object FirebaseCloud {
                 t.ackEvents(ids)
             }
 
-            // Sweep external Android app foreground sessions via UsageEvents since last cursor.
+            // Sweep external Android app foreground sessions via contiguous UsageEvents since last cursor.
             if (AppUsage.hasPermission(context)) {
                 val nowMs = System.currentTimeMillis()
                 val prevSweep = p.getLong(KEY_LAST_USAGE_SWEEP_MS, 0L)
                 val sinceMs = if (prevSweep > 0L) {
-                    maxOf(prevSweep - 5_000L, nowMs - 7L * 86_400_000L)
+                    maxOf(prevSweep, nowMs - 7L * 86_400_000L)
                 } else {
                     nowMs - 24L * 3_600_000L
                 }
-                val externalEvents = collectExternalAppUsageEvents(context, sinceMs, nowMs)
+                val carriedPkg = if (prevSweep > 0L) p.getString(KEY_OPEN_USAGE_PKG, null) else null
+                val carriedStart = if (prevSweep > 0L) p.getLong(KEY_OPEN_USAGE_START_MS, 0L) else 0L
+                val sweep = collectExternalAppUsageEvents(
+                    context,
+                    sinceMs,
+                    nowMs,
+                    carriedPkg,
+                    carriedStart,
+                )
                 var offset = 0
-                while (offset < externalEvents.size) {
+                while (offset < sweep.events.size) {
                     val chunk = JSONArray()
-                    val end = minOf(offset + 400, externalEvents.size)
+                    val end = minOf(offset + 400, sweep.events.size)
                     for (i in offset until end) {
-                        chunk.put(externalEvents[i])
+                        chunk.put(sweep.events[i])
                     }
                     val extPayload = JSONObject()
                         .put("deviceId", deviceId(context))
@@ -703,7 +730,11 @@ object FirebaseCloud {
                     postJson("$api/v1/activity/sync", "POST", token, extPayload)
                     offset = end
                 }
-                p.edit().putLong(KEY_LAST_USAGE_SWEEP_MS, nowMs).apply()
+                p.edit()
+                    .putLong(KEY_LAST_USAGE_SWEEP_MS, nowMs)
+                    .putString(KEY_OPEN_USAGE_PKG, sweep.nextOpenPkg)
+                    .putLong(KEY_OPEN_USAGE_START_MS, sweep.nextOpenStartMs)
+                    .apply()
             }
 
             p.edit().putLong(KEY_LAST_SYNC_MS, System.currentTimeMillis()).apply()

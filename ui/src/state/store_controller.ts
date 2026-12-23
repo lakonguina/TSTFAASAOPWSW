@@ -239,6 +239,8 @@ export class StoreController {
   activityPlatform: 'all' | 'linux' | 'android' = 'all';
   activityState: 'active' | 'all' = 'active';
   activityFilter = '';
+  hoveredDailyIndex: number | null = null;
+  hoveredHourlyIndex: number | null = null;
 
   // Modal dialog & ephemeral feedback
   dialog: ModalDialogState = {kind: 'none'};
@@ -988,6 +990,8 @@ export class StoreController {
     }
     this.activityLoading = true;
     this.activityError = '';
+    this.hoveredDailyIndex = null;
+    this.hoveredHourlyIndex = null;
     this.notify();
     try {
       this.activityOverview = await this.bridge.cloudGetStatsOverview({
@@ -1007,6 +1011,17 @@ export class StoreController {
 
   setActivityFilter(query: string): void {
     this.activityFilter = query;
+    this.notify();
+  }
+
+  setHoveredChartBar(chart: 'daily' | 'hourly', index: number | null): void {
+    if (chart === 'daily') {
+      if (this.hoveredDailyIndex === index) return;
+      this.hoveredDailyIndex = index;
+    } else {
+      if (this.hoveredHourlyIndex === index) return;
+      this.hoveredHourlyIndex = index;
+    }
     this.notify();
   }
 

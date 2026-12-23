@@ -274,9 +274,26 @@ impl ActivityTracker {
 
         let mut present: BTreeMap<SegmentKey, (Option<String>, Option<String>)> = BTreeMap::new();
 
-        // 1. Active app (only when user is not idle).
+        // 1. Single active focus invariant (only when user is not idle):
+        // At any instant on one device, a human has AT MOST ONE active focus target.
+        // If a trackable web tab is active inside TSTF, attribute 100% of that active time
+        // to the website (`kind = web`) instead of double-counting it as `app: tstfaasaopwsw`.
         if !sample.is_user_idle {
-            if let Some(ref app) = sample.active_app {
+            let active_web = sample
+                .active_tab
+                .as_ref()
+                .and_then(|tab| sanitize_web_target(tab, &self.config));
+
+            if let Some(target) = active_web {
+                let key = SegmentKey {
+                    kind: ActivityKind::Web,
+                    state: ActivityState::Active,
+                    app_id: None,
+                    host: Some(target.host),
+                    path: Some(target.path),
+                };
+                present.insert(key, (None, target.page_title));
+            } else if let Some(ref app) = sample.active_app {
                 if let Some(clean_id) = sanitize_app_id(&app.app_id) {
                     let key = SegmentKey {
                         kind: ActivityKind::App,
@@ -314,23 +331,7 @@ impl ActivityTracker {
             }
         }
 
-        // 3. Active web tab (only when user is not idle).
-        if !sample.is_user_idle {
-            if let Some(ref tab) = sample.active_tab {
-                if let Some(target) = sanitize_web_target(tab, &self.config) {
-                    let key = SegmentKey {
-                        kind: ActivityKind::Web,
-                        state: ActivityState::Active,
-                        app_id: None,
-                        host: Some(target.host),
-                        path: Some(target.path),
-                    };
-                    present.insert(key, (None, target.page_title));
-                }
-            }
-        }
-
-        // 4. All open web tabs (deduplicated per host+path).
+        // 3. All open web tabs (deduplicated per host+path).
         for tab in &sample.open_tabs {
             if let Some(target) = sanitize_web_target(tab, &self.config) {
                 let key = SegmentKey {
@@ -406,13 +407,19 @@ impl ActivityTracker {
         self.queue.len().saturating_sub(before_queue)
     }
 
-    /// Flushes all open segments up to `now_ms` (e.g. on clean shutdown or sync tick).
+    /// Flushes all open segments up to `now_ms` (e.g. on clean shutdown or sync tick),
+    /// clamping across sleep/suspend gaps (> `MAX_SAMPLE_GAP_MS`) so idle sleep never counts.
     pub fn flush_all(&mut self, now_ms: i64) -> usize {
         let before = self.queue.len();
         let keys: Vec<SegmentKey> = self.open_segments.keys().cloned().collect();
         for key in keys {
             if let Some(seg) = self.open_segments.remove(&key) {
-                let end = now_ms.max(seg.last_seen_ms);
+                let end =
+                    if now_ms - seg.last_seen_ms > MAX_SAMPLE_GAP_MS || now_ms < seg.last_seen_ms {
+                        seg.last_seen_ms
+                    } else {
+                        now_ms
+                    };
                 self.emit_segment(&key, &seg, end);
             }
         }
@@ -864,5 +871,109 @@ mod tests {
             .sum();
         assert_eq!(active_code, 30);
         assert_eq!(open_code, 60);
+    }
+
+    #[test]
+    fn active_web_tab_does_not_double_count_browser_app() {
+        let cfg = TelemetryConfig {
+            enabled: true,
+            capture_page_titles: true,
+            excluded_domains: BTreeSet::new(),
+        };
+        let mut tracker = ActivityTracker::new("linux-1".into(), ActivityPlatform::Linux, cfg);
+        let base = 1_700_002_800_000_i64;
+
+        let browsing_sample = ActivitySample {
+            is_user_idle: false,
+            timezone: "Europe/Paris".into(),
+            active_app: Some(AppSample {
+                app_id: "tstfaasaopwsw".into(),
+                app_label: Some("TSTFAASAOPWSW".into()),
+            }),
+            open_apps: vec![AppSample {
+                app_id: "tstfaasaopwsw".into(),
+                app_label: Some("TSTFAASAOPWSW".into()),
+            }],
+            active_tab: Some(TabSample {
+                url: "https://youtube.com/watch?v=abc".into(),
+                title: Some("Video".into()),
+                incognito: false,
+            }),
+            open_tabs: vec![],
+        };
+        let internal_sample = ActivitySample {
+            active_tab: Some(TabSample {
+                url: "tst://settings".into(),
+                title: Some("Settings".into()),
+                incognito: false,
+            }),
+            ..browsing_sample.clone()
+        };
+
+        tracker.record_sample(base, &browsing_sample);
+        tracker.record_sample(base + 30_000, &browsing_sample);
+        tracker.record_sample(base + 60_000, &internal_sample);
+        tracker.flush_all(base + 90_000);
+
+        let events = tracker.peek_batch(50);
+        let active_total: u32 = events
+            .iter()
+            .filter(|e| e.state == ActivityState::Active)
+            .map(|e| e.duration_sec)
+            .sum();
+        let active_web: u32 = events
+            .iter()
+            .filter(|e| e.state == ActivityState::Active && e.kind == ActivityKind::Web)
+            .map(|e| e.duration_sec)
+            .sum();
+        let active_app: u32 = events
+            .iter()
+            .filter(|e| e.state == ActivityState::Active && e.kind == ActivityKind::App)
+            .map(|e| e.duration_sec)
+            .sum();
+
+        assert_eq!(active_web, 60, "web tab gets the 60s browsing window");
+        assert_eq!(
+            active_app, 30,
+            "browser app only gets the 30s internal-page window"
+        );
+        assert_eq!(
+            active_total, 90,
+            "total active time must never exceed elapsed wall time"
+        );
+    }
+
+    #[test]
+    fn flush_all_clamps_long_sleep_gap() {
+        let cfg = TelemetryConfig {
+            enabled: true,
+            capture_page_titles: true,
+            excluded_domains: BTreeSet::new(),
+        };
+        let mut tracker = ActivityTracker::new("linux-1".into(), ActivityPlatform::Linux, cfg);
+        let base = 1_700_002_800_000_i64;
+        let sample = ActivitySample {
+            is_user_idle: false,
+            timezone: "Europe/Paris".into(),
+            active_app: Some(AppSample {
+                app_id: "code".into(),
+                app_label: Some("VS Code".into()),
+            }),
+            open_apps: vec![],
+            active_tab: None,
+            open_tabs: vec![],
+        };
+
+        tracker.record_sample(base, &sample);
+        tracker.record_sample(base + 15_000, &sample);
+        // Simulate laptop waking up 10 hours later before next sample arrives.
+        tracker.flush_all(base + 10 * 3_600_000);
+
+        let events = tracker.peek_batch(50);
+        let total: u32 = events.iter().map(|e| e.duration_sec).sum();
+        assert_eq!(
+            total, 15,
+            "flush_all must clamp to last_seen_ms across >90s sleep gap"
+        );
     }
 }

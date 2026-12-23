@@ -79,6 +79,15 @@ export class DesktopCloudManager {
 
     this.sampleTimer = null;
     this.syncTimer = null;
+    this.screenLocked = false;
+    this._onPowerLock = () => {
+      this.screenLocked = true;
+      void this.daemon.dispatch({ op: 'flush_telemetry' }).catch(() => {});
+    };
+    this._onPowerUnlock = () => {
+      this.screenLocked = false;
+      void this.sampleNow().catch(() => {});
+    };
   }
 
   #loadOrCreateDeviceId() {
@@ -402,6 +411,13 @@ export class DesktopCloudManager {
       this.registerDevice().catch(() => {});
     }
 
+    try {
+      powerMonitor.on('lock-screen', this._onPowerLock);
+      powerMonitor.on('suspend', this._onPowerLock);
+      powerMonitor.on('unlock-screen', this._onPowerUnlock);
+      powerMonitor.on('resume', this._onPowerUnlock);
+    } catch {}
+
     this.sampleTimer = setInterval(() => {
       this.sampleNow().catch(() => {});
     }, SAMPLE_INTERVAL_MS);
@@ -413,6 +429,12 @@ export class DesktopCloudManager {
   async shutdown() {
     if (this.sampleTimer) clearInterval(this.sampleTimer);
     if (this.syncTimer) clearInterval(this.syncTimer);
+    try {
+      powerMonitor.off('lock-screen', this._onPowerLock);
+      powerMonitor.off('suspend', this._onPowerLock);
+      powerMonitor.off('unlock-screen', this._onPowerUnlock);
+      powerMonitor.off('resume', this._onPowerUnlock);
+    } catch {}
     try {
       await this.daemon.dispatch({ op: 'flush_telemetry' });
       await this.syncNow();
@@ -740,10 +762,12 @@ export class DesktopCloudManager {
 
   async sampleNow() {
     if (!this.auth || !this.isTermsAccepted()) return;
-    let isIdle = false;
-    try {
-      isIdle = powerMonitor.getSystemIdleTime() >= IDLE_THRESHOLD_SECS;
-    } catch {}
+    let isIdle = this.screenLocked;
+    if (!isIdle) {
+      try {
+        isIdle = powerMonitor.getSystemIdleTime() >= IDLE_THRESHOLD_SECS;
+      } catch {}
+    }
 
     const winState = this.getWindowState();
     const isTstFocused = Boolean(winState?.isFocused);
@@ -775,6 +799,7 @@ export class DesktopCloudManager {
       return this.getStatus();
     }
     try {
+      await this.sampleNow().catch(() => {});
       await this.daemon.dispatch({ op: 'flush_telemetry' });
       const batchResp = await this.daemon.dispatch({ op: 'peek_telemetry_batch', max: 500 });
       const events = Array.isArray(batchResp?.events) ? batchResp.events : [];

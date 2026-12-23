@@ -1,88 +1,235 @@
 /**
- * @fileoverview Built-in cross-device Activity Dashboard (`tst://activity`).
+ * @fileoverview Built-in cross-device Activity Dashboard (`tst://activity`) and
+ * shared embedded dashboard rendered directly inside Settings -> Account.
  *
  * Authenticates directly with the host's native Firebase token (PC or Android),
- * so users view their BigQuery screen time across devices without ever hitting
- * Google's blocked embedded-browser OAuth flow.
+ * so users inspect BigQuery screen time across devices with crisp Y-axis scale,
+ * non-truncated date/hour ticks, and interactive hover/tap tooltips.
  */
 
 import {html, nothing, type TemplateResult} from 'lit';
 
 import {CHROME_ICONS} from '../icons/chrome_icons.ts';
 import type {StoreController} from '../state/store_controller.ts';
+import {
+  buildDailySeries,
+  buildHourlySeries,
+  formatAxisDuration,
+  formatDuration,
+  niceDurationScale,
+  pickAxisTickIndices,
+  type ActivityChartBar,
+} from '../utils/activity_chart.ts';
 import {SETTINGS_URL} from '../utils/url.ts';
-
-function formatSeconds(sec: number): string {
-  const s = Math.max(0, Math.round(sec || 0));
-  if (s < 60) return `${s}s`;
-  const h = Math.floor(s / 3600);
-  const m = Math.floor((s % 3600) / 60);
-  return h > 0 ? `${h}h ${String(m).padStart(2, '0')}m` : `${m}m`;
-}
 
 function formatPct(part: number, total: number): string {
   if (!total) return '0%';
   return `${Math.round((part / total) * 100)}% of total`;
 }
 
-function renderBarChart(
-  items: ReadonlyArray<{
-    readonly label: string;
-    readonly tooltip: string;
-    readonly total: number;
-    readonly a: number;
-    readonly b: number;
-  }>,
-): TemplateResult {
-  if (!items.length) {
-    return html`
-      <div
-        style="height:140px;display:grid;place-items:center;color:var(--cr-on-surface-variant);font-size:13px;text-align:center"
-      >
-        No activity synced in this window yet.
-      </div>
-    `;
-  }
-  const maxVal = Math.max(1, ...items.map((i) => i.total));
+function renderInteractiveBarChart(options: {
+  readonly chartId: 'daily' | 'hourly';
+  readonly title: string;
+  readonly seriesALabel: string;
+  readonly seriesBLabel: string;
+  readonly items: readonly ActivityChartBar[];
+  readonly activeIndex: number | null;
+  readonly maxTicks: number;
+  readonly store: StoreController;
+}): TemplateResult {
+  const {
+    chartId,
+    title,
+    seriesALabel,
+    seriesBLabel,
+    items,
+    activeIndex,
+    maxTicks,
+    store,
+  } = options;
+
+  const hasAnyData = items.some((i) => i.total > 0);
+  const rawMax = Math.max(0, ...items.map((i) => i.total));
+  const yMax = niceDurationScale(rawMax);
+  const yMid = Math.round(yMax / 2);
+  const tickIndices = pickAxisTickIndices(items.length, maxTicks);
+  const activeItem =
+    activeIndex !== null && activeIndex >= 0 && activeIndex < items.length
+      ? items[activeIndex]
+      : null;
+
+  const tooltipAlign =
+    activeIndex === null || items.length <= 1
+      ? 'center'
+      : activeIndex <= Math.floor(items.length * 0.22)
+        ? 'left'
+        : activeIndex >= Math.ceil(items.length * 0.78)
+          ? 'right'
+          : 'center';
+  const activePct =
+    activeIndex !== null && items.length > 0
+      ? ((activeIndex + 0.5) / items.length) * 100
+      : 50;
+
   return html`
     <div
-      style=${`display:grid;grid-template-columns:repeat(${items.length},minmax(0,1fr));align-items:end;gap:4px;height:150px;padding-top:8px`}
+      class="cr-card cr-chart-card"
+      @pointerleave=${() => store.setHoveredChartBar(chartId, null)}
     >
-      ${items.map((item) => {
-        const totalPct = Math.max(
-          item.total > 0 ? 4 : 0,
-          (item.total / maxVal) * 100,
-        );
-        const sum = Math.max(1, item.a + item.b);
-        const aPct = (item.a / sum) * 100;
-        const bPct = (item.b / sum) * 100;
-        return html`
-          <div
-            title=${item.tooltip}
-            style="display:flex;flex-direction:column;align-items:center;justify-content:flex-end;height:100%;gap:4px;min-width:0"
-          >
-            <div
-              style=${`width:100%;max-width:22px;height:${totalPct}%;min-height:2px;display:flex;flex-direction:column-reverse;border-radius:5px 5px 2px 2px;overflow:hidden;background:var(--cr-surface-container-high)`}
-            >
-              ${item.a > 0
-                ? html`<div
-                    style=${`height:${aPct}%;background:var(--cr-primary)`}
-                  ></div>`
-                : nothing}
-              ${item.b > 0
-                ? html`<div
-                    style=${`height:${bPct}%;background:#188038`}
-                  ></div>`
-                : nothing}
-            </div>
-            <span
-              style="font-size:10.5px;color:var(--cr-on-surface-variant);font-variant-numeric:tabular-nums;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%"
-            >
-              ${item.label}
-            </span>
+      <div class="cr-chart-head">
+        <div>
+          <div class="cr-row-title">${title}</div>
+          <div class="cr-chart-readout">
+            ${activeItem
+              ? html`
+                  <strong>${activeItem.fullLabel}</strong> ·
+                  ${formatDuration(activeItem.total)}
+                  (${seriesALabel} ${formatDuration(activeItem.a)},
+                  ${seriesBLabel} ${formatDuration(activeItem.b)})
+                `
+              : html`Hover or tap a bar for exact duration`}
           </div>
-        `;
-      })}
+        </div>
+        <div class="cr-chart-legend" aria-hidden="true">
+          <span class="cr-legend-item">
+            <span class="cr-legend-dot primary"></span>${seriesALabel}
+          </span>
+          <span class="cr-legend-item">
+            <span class="cr-legend-dot secondary"></span>${seriesBLabel}
+          </span>
+        </div>
+      </div>
+
+      ${!hasAnyData
+        ? html`
+            <div class="cr-chart-empty">
+              No activity synced in this window yet.
+            </div>
+          `
+        : html`
+            <div class="cr-chart-frame">
+              <div class="cr-chart-yaxis" aria-hidden="true">
+                <span>${formatAxisDuration(yMax)}</span>
+                <span>${formatAxisDuration(yMid)}</span>
+                <span>0</span>
+              </div>
+
+              <div class="cr-chart-plot-wrap">
+                ${activeItem
+                  ? html`
+                      <div
+                        class="cr-chart-tooltip align-${tooltipAlign}"
+                        style=${`left:${activePct.toFixed(2)}%`}
+                        role="status"
+                      >
+                        <div class="cr-chart-tooltip-title">
+                          ${activeItem.fullLabel}
+                        </div>
+                        <div class="cr-chart-tooltip-total">
+                          ${formatDuration(activeItem.total)}
+                        </div>
+                        <div class="cr-chart-tooltip-split">
+                          <span>
+                            <i class="cr-legend-dot primary"></i>
+                            ${seriesALabel}: ${formatDuration(activeItem.a)}
+                          </span>
+                          <span>
+                            <i class="cr-legend-dot secondary"></i>
+                            ${seriesBLabel}: ${formatDuration(activeItem.b)}
+                          </span>
+                        </div>
+                      </div>
+                    `
+                  : nothing}
+
+                <div class="cr-chart-plot">
+                  <div class="cr-chart-grid" aria-hidden="true">
+                    <div class="cr-chart-gridline"></div>
+                    <div class="cr-chart-gridline"></div>
+                    <div class="cr-chart-gridline baseline"></div>
+                  </div>
+
+                  <div
+                    class="cr-chart-bars"
+                    style=${`grid-template-columns:repeat(${items.length},minmax(0,1fr))`}
+                  >
+                    ${items.map((item, idx) => {
+                      const heightPct =
+                        item.total > 0
+                          ? Math.max(3, Math.min(100, (item.total / yMax) * 100))
+                          : 0;
+                      const sum = Math.max(1, item.a + item.b);
+                      const aPct = (item.a / sum) * 100;
+                      const bPct = (item.b / sum) * 100;
+                      const isActive = activeIndex === idx;
+                      const aria = `${item.fullLabel}: ${formatDuration(item.total)}, ${seriesALabel} ${formatDuration(item.a)}, ${seriesBLabel} ${formatDuration(item.b)}`;
+                      return html`
+                        <button
+                          type="button"
+                          class="cr-chart-bar-hit ${isActive ? 'is-active' : ''}"
+                          aria-label=${aria}
+                          @pointerenter=${() =>
+                            store.setHoveredChartBar(chartId, idx)}
+                          @focus=${() => store.setHoveredChartBar(chartId, idx)}
+                          @blur=${() => {
+                            if (activeIndex === idx) {
+                              store.setHoveredChartBar(chartId, null);
+                            }
+                          }}
+                          @click=${() =>
+                            store.setHoveredChartBar(
+                              chartId,
+                              isActive ? null : idx,
+                            )}
+                        >
+                          <span
+                            class="cr-chart-bar-stack"
+                            style=${`height:${heightPct.toFixed(2)}%`}
+                          >
+                            ${item.a > 0
+                              ? html`<span
+                                  class="cr-chart-seg primary"
+                                  style=${`height:${aPct.toFixed(2)}%`}
+                                ></span>`
+                              : nothing}
+                            ${item.b > 0
+                              ? html`<span
+                                  class="cr-chart-seg secondary"
+                                  style=${`height:${bPct.toFixed(2)}%`}
+                                ></span>`
+                              : nothing}
+                          </span>
+                        </button>
+                      `;
+                    })}
+                  </div>
+                </div>
+
+                <div class="cr-chart-xaxis" aria-hidden="true">
+                  ${tickIndices.map((idx, pos) => {
+                    const pct =
+                      items.length <= 1
+                        ? 50
+                        : ((idx + 0.5) / items.length) * 100;
+                    const edgeClass =
+                      pos === 0
+                        ? 'is-first'
+                        : pos === tickIndices.length - 1
+                          ? 'is-last'
+                          : '';
+                    return html`
+                      <span
+                        class="cr-chart-xtick ${edgeClass}"
+                        style=${`left:${pct.toFixed(2)}%`}
+                      >
+                        ${items[idx]?.shortLabel ?? ''}
+                      </span>
+                    `;
+                  })}
+                </div>
+              </div>
+            </div>
+          `}
     </div>
   `;
 }
@@ -102,33 +249,10 @@ export function renderActivityDashboard(
       : true,
   );
 
-  const hourMap = new Map((data?.hourly ?? []).map((h) => [h.hour, h]));
-  const hourlyItems =
-    data && data.hourly.length > 0
-      ? Array.from({length: 24}, (_, h) => {
-          const entry = hourMap.get(h) ?? {
-            hour: h,
-            webSec: 0,
-            appSec: 0,
-            totalSec: 0,
-          };
-          return {
-            label: h % 3 === 0 ? `${h}h` : '',
-            tooltip: `${String(h).padStart(2, '0')}:00 — ${formatSeconds(entry.totalSec)} (Web ${formatSeconds(entry.webSec)}, Apps ${formatSeconds(entry.appSec)})`,
-            total: entry.totalSec,
-            a: entry.webSec,
-            b: entry.appSec,
-          };
-        })
-      : [];
-
-  const dailyItems = (data?.daily ?? []).map((d) => ({
-    label: d.day.slice(5),
-    tooltip: `${d.day}: ${formatSeconds(d.totalSec)} (PC ${formatSeconds(d.linuxSec)}, Android ${formatSeconds(d.androidSec)})`,
-    total: d.totalSec,
-    a: d.linuxSec,
-    b: d.androidSec,
-  }));
+  const dailyItems = data
+    ? buildDailySeries(data.daily, store.activityDays)
+    : [];
+  const hourlyItems = data ? buildHourlySeries(data.hourly) : [];
 
   return html`
     <div
@@ -201,9 +325,9 @@ export function renderActivityDashboard(
       style="display:grid;grid-template-columns:repeat(auto-fit,minmax(175px,1fr));gap:10px;margin-bottom:14px"
     >
       <div class="cr-card" style="padding:14px 16px">
-        <div class="cr-row-subtitle">Total screen time</div>
+        <div class="cr-row-subtitle">Total active time</div>
         <div style="font-size:22px;font-weight:600;margin-top:4px;font-variant-numeric:tabular-nums">
-          ${data ? formatSeconds(data.totals.totalSec) : '—'}
+          ${data ? formatDuration(data.totals.totalSec) : '—'}
         </div>
         <div class="cr-row-subtitle" style="margin-top:2px">
           ${data ? `${data.totals.segmentCount} segments` : ''}
@@ -212,7 +336,7 @@ export function renderActivityDashboard(
       <div class="cr-card" style="padding:14px 16px">
         <div class="cr-row-subtitle">PC</div>
         <div style="font-size:22px;font-weight:600;margin-top:4px;font-variant-numeric:tabular-nums">
-          ${data ? formatSeconds(data.totals.linuxSec) : '—'}
+          ${data ? formatDuration(data.totals.linuxSec) : '—'}
         </div>
         <div class="cr-row-subtitle" style="margin-top:2px">
           ${data ? formatPct(data.totals.linuxSec, data.totals.totalSec) : ''}
@@ -221,7 +345,7 @@ export function renderActivityDashboard(
       <div class="cr-card" style="padding:14px 16px">
         <div class="cr-row-subtitle">Android</div>
         <div style="font-size:22px;font-weight:600;margin-top:4px;font-variant-numeric:tabular-nums">
-          ${data ? formatSeconds(data.totals.androidSec) : '—'}
+          ${data ? formatDuration(data.totals.androidSec) : '—'}
         </div>
         <div class="cr-row-subtitle" style="margin-top:2px">
           ${data ? formatPct(data.totals.androidSec, data.totals.totalSec) : ''}
@@ -231,7 +355,7 @@ export function renderActivityDashboard(
         <div class="cr-row-subtitle">Web / Apps</div>
         <div style="font-size:20px;font-weight:600;margin-top:4px;font-variant-numeric:tabular-nums">
           ${data
-            ? `${formatSeconds(data.totals.webSec)} / ${formatSeconds(data.totals.appSec)}`
+            ? `${formatDuration(data.totals.webSec)} / ${formatDuration(data.totals.appSec)}`
             : '—'}
         </div>
         <div class="cr-row-subtitle" style="margin-top:2px">
@@ -258,23 +382,28 @@ export function renderActivityDashboard(
       : nothing}
 
     <div
-      style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,340px),1fr));gap:12px;margin-bottom:16px"
+      style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,380px),1fr));gap:12px;margin-bottom:16px"
     >
-      <div class="cr-card" style="padding:14px 16px">
-        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
-          <div class="cr-row-title">Daily screen time</div>
-          <div class="cr-row-subtitle">PC / Android</div>
-        </div>
-        ${renderBarChart(dailyItems)}
-      </div>
-
-      <div class="cr-card" style="padding:14px 16px">
-        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
-          <div class="cr-row-title">By hour of day</div>
-          <div class="cr-row-subtitle">Web / Apps</div>
-        </div>
-        ${renderBarChart(hourlyItems)}
-      </div>
+      ${renderInteractiveBarChart({
+        chartId: 'daily',
+        title: 'Daily screen time',
+        seriesALabel: 'PC',
+        seriesBLabel: 'Android',
+        items: dailyItems,
+        activeIndex: store.hoveredDailyIndex,
+        maxTicks: 5,
+        store,
+      })}
+      ${renderInteractiveBarChart({
+        chartId: 'hourly',
+        title: 'By hour of day',
+        seriesALabel: 'Web',
+        seriesBLabel: 'Apps',
+        items: hourlyItems,
+        activeIndex: store.hoveredHourlyIndex,
+        maxTicks: 7,
+        store,
+      })}
     </div>
 
     <div class="cr-card">
@@ -312,7 +441,7 @@ export function renderActivityDashboard(
                   </div>
                 </div>
                 <span style="font-weight:600;font-variant-numeric:tabular-nums;flex-shrink:0">
-                  ${formatSeconds(row.totalSec)}
+                  ${formatDuration(row.totalSec)}
                 </span>
               </div>
             `,
