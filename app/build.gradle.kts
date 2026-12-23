@@ -30,9 +30,9 @@ android {
         applicationId = "com.tstfaasaopwsw"
         minSdk = 24
         targetSdk = 34
-        // En CI : ./gradlew assembleRelease -PversionCode=23 (dérivé du tag vN).
-        versionCode = (project.findProperty("versionCode") as String?)?.toIntOrNull() ?: 23
-        versionName = ((project.findProperty("versionCode") as String?)?.toIntOrNull() ?: 23).toString()
+        // En CI : ./gradlew assembleRelease -PversionCode=24 (dérivé du tag vN).
+        versionCode = (project.findProperty("versionCode") as String?)?.toIntOrNull() ?: 24
+        versionName = ((project.findProperty("versionCode") as String?)?.toIntOrNull() ?: 24).toString()
         buildConfigField("String", "SENTRY_DSN", "\"${sentryDsn.replace("\"", "\\\"")}\"")
 
         // Bibliothèques natives Rust (tst_core_ffi) : arm64 pour le téléphone réel,
@@ -97,6 +97,7 @@ dependencies {
     // Toute l'interface utilisateur (@tst/ui, Lit + Material 3) est partagée avec la version PC.
     implementation("androidx.activity:activity-ktx:1.9.3")
     implementation("androidx.core:core-ktx:1.13.1")
+    implementation("androidx.fragment:fragment-ktx:1.8.6") // overrides transitive 1.0.0 from play-services-base
     implementation("androidx.swiperefreshlayout:swiperefreshlayout:1.1.0")
     implementation("androidx.webkit:webkit:1.12.1")
 
