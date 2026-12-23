@@ -1527,7 +1527,7 @@ function registerIpcHandlers() {
     let attempts = 0;
     debInstallWatchTimer = setInterval(async () => {
       attempts += 1;
-      if (attempts > 30) {
+      if (attempts > 80) {
         clearInterval(debInstallWatchTimer);
         debInstallWatchTimer = null;
         return;
@@ -1552,7 +1552,7 @@ function registerIpcHandlers() {
       }
     }
     const op = mode === 'daemon' ? 'check_update' : 'check_standalone_update';
-    const resp = await daemon.dispatch({ op });
+    const resp = await daemon.dispatch({ op }, 25_000);
     const o = resp.outcome;
     if (o.kind === 'up_to_date') {
       if (o.current_version && o.current_version !== APP_VERSION) {

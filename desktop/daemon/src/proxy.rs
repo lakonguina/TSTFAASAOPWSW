@@ -11,7 +11,7 @@
 //! sinkhole still forces other apps through NXDOMAIN.
 
 use std::io::{self, BufRead, BufReader, Write};
-use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::net::{IpAddr, SocketAddr, TcpListener, TcpStream, ToSocketAddrs};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -19,6 +19,7 @@ use std::time::Duration;
 
 use tst_core::time;
 
+use crate::dns::resolve_host_upstream;
 use crate::DaemonState;
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -152,7 +153,7 @@ fn handle_client(mut client: TcpStream, state: &Arc<Mutex<DaemonState>>) -> io::
         return Ok(());
     }
 
-    let mut upstream = match TcpStream::connect((host.as_str(), port)) {
+    let mut upstream = match connect_upstream(&host, port) {
         Ok(s) => s,
         Err(_) => {
             let _ = client.write_all(b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n");
@@ -223,4 +224,86 @@ fn parse_http_url(url: &str) -> Option<(String, u16, String)> {
         return None;
     }
     Some((host, port, path.to_string()))
+}
+
+fn is_explicit_local_host(host: &str) -> bool {
+    let lower = host.trim().to_ascii_lowercase();
+    lower == "localhost" || lower.ends_with(".localhost")
+}
+
+/// Drops `/etc/hosts` sinkhole addresses (`0.0.0.0`, `::`, loopback) for public domains so
+/// `connect_upstream` falls back to real upstream DNS (`resolve_host_upstream`).
+fn filter_non_sinkholed_addrs(
+    addrs: impl IntoIterator<Item = SocketAddr>,
+    allow_loopback: bool,
+) -> Vec<SocketAddr> {
+    let mut out = Vec::new();
+    for addr in addrs {
+        let ip = addr.ip();
+        if ip.is_unspecified() {
+            continue;
+        }
+        if !allow_loopback && ip.is_loopback() {
+            continue;
+        }
+        if !out.contains(&addr) {
+            out.push(addr);
+        }
+    }
+    // Prefer IPv4 first so hosts without global IPv6 routing never stall on dead AAAA addresses.
+    out.sort_by_key(|a| if a.is_ipv4() { 0 } else { 1 });
+    out
+}
+
+fn connect_upstream(host: &str, port: u16) -> io::Result<TcpStream> {
+    if let Ok(ip) = host.parse::<IpAddr>() {
+        return TcpStream::connect_timeout(&SocketAddr::new(ip, port), CONNECT_TIMEOUT);
+    }
+
+    let allow_loopback = is_explicit_local_host(host);
+    let mut candidates = (host, port)
+        .to_socket_addrs()
+        .map(|iter| filter_non_sinkholed_addrs(iter, allow_loopback))
+        .unwrap_or_default();
+
+    // When `/etc/hosts` or local DNS sinkholes a controlled domain (e.g. `0.0.0.0 youtube.com`
+    // for feed-only rules), resolve directly against upstream DNS bypassing `/etc/hosts`.
+    if candidates.is_empty() && !allow_loopback {
+        candidates = resolve_host_upstream(host)
+            .into_iter()
+            .map(|ip| SocketAddr::new(ip, port))
+            .collect();
+    }
+
+    let mut last_err = io::Error::new(
+        io::ErrorKind::AddrNotAvailable,
+        format!("unable to resolve upstream host {host}"),
+    );
+    for addr in candidates {
+        match TcpStream::connect_timeout(&addr, CONNECT_TIMEOUT) {
+            Ok(stream) => return Ok(stream),
+            Err(e) => last_err = e,
+        }
+    }
+    Err(last_err)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn filter_drops_etc_hosts_sinkholes_for_public_domains() {
+        let raw: Vec<SocketAddr> = vec![
+            "0.0.0.0:443".parse().unwrap(),
+            "[::]:443".parse().unwrap(),
+            "127.0.0.1:443".parse().unwrap(),
+        ];
+        assert!(
+            filter_non_sinkholed_addrs(raw.clone(), false).is_empty(),
+            "sinkholed /etc/hosts addresses must trigger upstream DNS lookup"
+        );
+        let local = filter_non_sinkholed_addrs(raw, true);
+        assert_eq!(local, vec!["127.0.0.1:443".parse().unwrap()]);
+    }
 }

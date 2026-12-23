@@ -105,6 +105,8 @@ class PersistentUnixClient {
         if (idx !== -1) {
           this.queue.splice(idx, 1);
         }
+        // Tear down the socket on timeout so a late response never desynchronizes future IPC calls.
+        this.reset();
         reject(new Error('daemon socket timeout'));
       }, timeoutMs);
       this.queue.push({ resolve, reject, timer });
@@ -305,7 +307,7 @@ export class DaemonConnectionManager {
     return this.cachedActiveTarget;
   }
 
-  async dispatch(reqObj) {
+  async dispatch(reqObj, timeoutMs = 3000) {
     let effectiveReq = reqObj;
     if (this.isDev && this.devUseSystemDaemon) {
       if (reqObj.op === 'request_delay') {
@@ -322,10 +324,10 @@ export class DaemonConnectionManager {
     let target = await this.resolveActiveSocket(false);
     let resp;
     try {
-      resp = await this.client.request(target.socket, effectiveReq);
+      resp = await this.client.request(target.socket, effectiveReq, timeoutMs);
     } catch {
       target = await this.resolveActiveSocket(true);
-      resp = await this.client.request(target.socket, effectiveReq);
+      resp = await this.client.request(target.socket, effectiveReq, timeoutMs);
     }
     if (resp.status === 'error') {
       throw new Error(resp.message || 'daemon error');

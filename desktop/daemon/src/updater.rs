@@ -12,9 +12,33 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, OnceLock};
+use std::thread;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 use tst_core::GITHUB_REPO;
+
+static UPDATE_IN_FLIGHT: AtomicBool = AtomicBool::new(false);
+
+#[derive(Default)]
+struct AsyncUpdateState {
+    target_version: Option<String>,
+    last_error: Option<String>,
+}
+
+fn async_update_state() -> &'static Mutex<AsyncUpdateState> {
+    static STATE: OnceLock<Mutex<AsyncUpdateState>> = OnceLock::new();
+    STATE.get_or_init(|| Mutex::new(AsyncUpdateState::default()))
+}
+
+struct InFlightGuard;
+impl Drop for InFlightGuard {
+    fn drop(&mut self) {
+        UPDATE_IN_FLIGHT.store(false, Ordering::SeqCst);
+    }
+}
 
 /// Minimum interval between automatic background checks (6 hours, matching Android).
 pub const UPDATE_CHECK_INTERVAL_SECS: u64 = 6 * 3600;
@@ -115,24 +139,45 @@ fn format_semver(v: (u32, u32, u32)) -> String {
 
 fn fetch_recent_releases() -> Result<Vec<GithubRelease>, String> {
     let url = format!("https://api.github.com/repos/{GITHUB_REPO}/releases?per_page=20");
-    let out = Command::new("curl")
-        .args([
-            "-fsSL",
-            "--max-time",
-            "15",
-            "-H",
-            "Accept: application/vnd.github+json",
-            "-H",
-            "User-Agent: TSTFAASAOPWSW-Updater",
-            &url,
-        ])
-        .output()
-        .map_err(|e| format!("curl error: {e}"))?;
-    if !out.status.success() {
-        return Err("could not reach GitHub Releases".into());
+    let mut last_err = String::from("could not reach GitHub Releases");
+    for attempt in 0..3 {
+        if attempt > 0 {
+            thread::sleep(Duration::from_millis(600 * attempt));
+        }
+        let out = match Command::new("curl")
+            .args([
+                "-fsSL",
+                "--connect-timeout",
+                "8",
+                "--max-time",
+                "15",
+                "-H",
+                "Accept: application/vnd.github+json",
+                "-H",
+                "User-Agent: TSTFAASAOPWSW-Updater",
+                &url,
+            ])
+            .output()
+        {
+            Ok(o) => o,
+            Err(e) => {
+                last_err = format!("curl error: {e}");
+                continue;
+            }
+        };
+        if !out.status.success() {
+            let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+            last_err = if stderr.is_empty() {
+                "could not reach GitHub Releases".into()
+            } else {
+                format!("GitHub Releases unreachable ({stderr})")
+            };
+            continue;
+        }
+        return serde_json::from_slice::<Vec<GithubRelease>>(&out.stdout)
+            .map_err(|e| format!("invalid releases JSON: {e}"));
     }
-    serde_json::from_slice::<Vec<GithubRelease>>(&out.stdout)
-        .map_err(|e| format!("invalid releases JSON: {e}"))
+    Err(last_err)
 }
 
 /// Picks the highest-semver non-draft, non-prerelease asset matching `predicate`,
@@ -169,24 +214,31 @@ fn download_file(url: &str, dest: &Path) -> Result<(), String> {
     let dest_str = dest
         .to_str()
         .ok_or_else(|| "invalid destination path".to_string())?;
-    let status = Command::new("curl")
-        .args([
-            "-fsSL",
-            "--max-time",
-            "180",
-            "-H",
-            "User-Agent: TSTFAASAOPWSW-Updater",
-            "-o",
-            dest_str,
-            url,
-        ])
-        .status()
-        .map_err(|e| format!("download failed: {e}"))?;
-    if !status.success() {
+    for attempt in 0..2 {
+        if attempt > 0 {
+            thread::sleep(Duration::from_secs(1));
+        }
+        let status = Command::new("curl")
+            .args([
+                "-fsSL",
+                "--connect-timeout",
+                "10",
+                "--max-time",
+                "180",
+                "-H",
+                "User-Agent: TSTFAASAOPWSW-Updater",
+                "-o",
+                dest_str,
+                url,
+            ])
+            .status()
+            .map_err(|e| format!("download failed: {e}"))?;
+        if status.success() {
+            return Ok(());
+        }
         let _ = fs::remove_file(dest);
-        return Err("download interrupted".into());
     }
-    Ok(())
+    Err("download interrupted".into())
 }
 
 /// Returns the installed Debian package version (`tstfaasaopwsw`) when present,
@@ -206,7 +258,10 @@ pub fn installed_deb_version(fallback: &str) -> String {
     fallback.to_string()
 }
 
-/// Daemon-side check & silent `.deb` self-upgrade (runs as root via `systemd-run`).
+/// Daemon-side check & non-blocking silent `.deb` self-upgrade (runs as root via `systemd-run`).
+///
+/// Downloads and installs in a detached worker thread so IPC callers get an immediate
+/// `UpdateOutcome::Installing` response instead of hitting socket timeouts during the 100 MB fetch.
 pub fn check_and_apply_deb_update(
     current_version: &str,
     work_dir: &Path,
@@ -217,6 +272,18 @@ pub fn check_and_apply_deb_update(
             message: format!("invalid current version: {current_version}"),
         };
     };
+
+    if UPDATE_IN_FLIGHT.load(Ordering::SeqCst) {
+        let target = async_update_state()
+            .lock()
+            .ok()
+            .and_then(|s| s.target_version.clone())
+            .unwrap_or_else(|| current_version.to_string());
+        return UpdateOutcome::Installing {
+            current_version: current_version.to_string(),
+            target_version: target,
+        };
+    }
 
     let releases = match fetch_recent_releases() {
         Ok(r) => r,
@@ -250,13 +317,50 @@ pub fn check_and_apply_deb_update(
         };
     }
 
-    let part_path = work_dir.join("pending-update.deb.part");
-    let deb_path = work_dir.join("pending-update.deb");
-    if let Err(message) = download_file(&asset.browser_download_url, &part_path) {
-        return UpdateOutcome::Error { message };
+    if UPDATE_IN_FLIGHT
+        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+        .is_err()
+    {
+        return UpdateOutcome::Installing {
+            current_version: current_version.to_string(),
+            target_version,
+        };
+    }
+    if let Ok(mut st) = async_update_state().lock() {
+        st.target_version = Some(target_version.clone());
+        st.last_error = None;
     }
 
-    // Verify archive integrity before invoking dpkg.
+    let download_url = asset.browser_download_url.clone();
+    let work_dir_owned = work_dir.to_path_buf();
+    let target_clone = target_version.clone();
+    thread::spawn(move || {
+        let _guard = InFlightGuard;
+        let res = download_and_install_deb(&download_url, &work_dir_owned);
+        if let Err(err) = res {
+            eprintln!("tst_daemon background .deb update v{target_clone} failed: {err}");
+            if let Ok(mut st) = async_update_state().lock() {
+                st.last_error = Some(err);
+            }
+        }
+    });
+
+    UpdateOutcome::Installing {
+        current_version: current_version.to_string(),
+        target_version,
+    }
+}
+
+fn download_and_install_deb(download_url: &str, work_dir: &Path) -> Result<(), String> {
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let part_path = work_dir.join(format!("pending-update-{stamp}.deb.part"));
+    let deb_path = work_dir.join("pending-update.deb");
+
+    download_file(download_url, &part_path)?;
+
     let valid = Command::new("dpkg-deb")
         .arg("--info")
         .arg(&part_path)
@@ -265,35 +369,28 @@ pub fn check_and_apply_deb_update(
         .unwrap_or(false);
     if !valid {
         let _ = fs::remove_file(&part_path);
-        return UpdateOutcome::Error {
-            message: "downloaded .deb failed integrity check".into(),
-        };
+        return Err("downloaded .deb failed integrity check".into());
     }
     if let Err(e) = fs::rename(&part_path, &deb_path) {
         let _ = fs::remove_file(&part_path);
-        return UpdateOutcome::Error {
-            message: format!("rename failed: {e}"),
-        };
+        return Err(format!("rename failed: {e}"));
     }
 
-    let deb_str = match deb_path.to_str() {
-        Some(s) => s.to_string(),
-        None => {
-            return UpdateOutcome::Error {
-                message: "invalid .deb path".into(),
-            }
-        }
-    };
+    let deb_str = deb_path
+        .to_str()
+        .ok_or_else(|| "invalid .deb path".to_string())?
+        .to_string();
 
-    // Spawn dpkg in its own transient systemd unit so postinst's `systemctl restart`
-    // of `tstfaasaopwsw-daemon` does not kill the installer mid-transaction.
+    // Unique transient systemd unit name so prior units never block installation, and restarting
+    // `tstfaasaopwsw-daemon` inside postinst never interrupts dpkg mid-transaction.
+    let unit_arg = format!("--unit=tstfaasaopwsw-self-update-{stamp}");
     let launched =
         if Path::new("/usr/bin/systemd-run").exists() || Path::new("/bin/systemd-run").exists() {
             Command::new("systemd-run")
                 .args([
                     "--no-block",
                     "--collect",
-                    "--unit=tstfaasaopwsw-self-update",
+                    &unit_arg,
                     "/usr/bin/dpkg",
                     "-i",
                     &deb_str,
@@ -311,14 +408,9 @@ pub fn check_and_apply_deb_update(
         };
 
     if launched {
-        UpdateOutcome::Installing {
-            current_version: current_version.to_string(),
-            target_version,
-        }
+        Ok(())
     } else {
-        UpdateOutcome::Error {
-            message: "failed to launch background dpkg installer".into(),
-        }
+        Err("failed to launch background dpkg installer".into())
     }
 }
 

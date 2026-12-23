@@ -12,23 +12,26 @@
 //! 4. **LAN / Captive-portal compatibility**: Discovers non-loopback system resolvers from
 //!    `/run/systemd/resolve/resolv.conf` and `/etc/resolv.conf` alongside public DNS fallbacks.
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::io::{self, Read, Write};
-use std::net::{IpAddr, Ipv6Addr, SocketAddr, TcpListener, TcpStream, UdpSocket};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener, TcpStream, UdpSocket};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, OnceLock, RwLock};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use tst_core::suffix_match;
 
 const DEFAULT_FALLBACK_UPSTREAM: &str = "8.8.8.8:53";
+const DEFAULT_PRIMARY_UPSTREAM: &str = "1.1.1.1:53";
 const UPSTREAM_TIMEOUT: Duration = Duration::from_millis(1500);
 const RECV_TIMEOUT: Duration = Duration::from_millis(250);
 const MAX_DNS_PACKET: usize = 4096;
 const MAX_INFLIGHT_RELAYS: usize = 128;
+const RESOLVE_CACHE_TTL: Duration = Duration::from_secs(60);
+const RESOLVE_CACHE_MAX: usize = 512;
 
 /// Extracts the lowercased QNAME from a DNS query packet (uncompressed labels).
 pub fn parse_question(pkt: &[u8]) -> Option<String> {
@@ -565,6 +568,183 @@ fn relay_tcp_upstream(query: &[u8], upstreams: &[SocketAddr]) -> Option<Vec<u8>>
     None
 }
 
+/// Builds a standard RFC 1035 recursive DNS query packet (`qtype`: 1=A, 28=AAAA).
+fn build_dns_query(host: &str, qtype: u16, tx_id: u16) -> Option<Vec<u8>> {
+    let trimmed = host.trim().trim_end_matches('.');
+    if trimmed.is_empty() || trimmed.len() > 253 {
+        return None;
+    }
+    let mut pkt = Vec::with_capacity(trimmed.len() + 24);
+    pkt.extend_from_slice(&tx_id.to_be_bytes());
+    pkt.extend_from_slice(&[0x01, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]);
+    for label in trimmed.split('.') {
+        if label.is_empty() || label.len() > 63 {
+            return None;
+        }
+        pkt.push(label.len() as u8);
+        pkt.extend_from_slice(label.as_bytes());
+    }
+    pkt.push(0);
+    pkt.extend_from_slice(&qtype.to_be_bytes());
+    pkt.extend_from_slice(&1u16.to_be_bytes()); // IN
+    Some(pkt)
+}
+
+/// Skips a DNS wire-format name (handling both uncompressed labels and RFC 1035 `0xC0` pointers).
+fn skip_dns_name(pkt: &[u8], mut offset: usize) -> Option<usize> {
+    let mut hops = 0usize;
+    while offset < pkt.len() {
+        let len = pkt[offset];
+        if len == 0 {
+            return Some(offset + 1);
+        }
+        if (len & 0xC0) == 0xC0 {
+            return (offset + 2 <= pkt.len()).then_some(offset + 2);
+        }
+        if (len & 0xC0) != 0 {
+            return None;
+        }
+        offset += 1 + (len as usize);
+        hops += 1;
+        if hops > 128 {
+            return None;
+        }
+    }
+    None
+}
+
+/// Extracts all non-sinkholed `A` (IPv4) and `AAAA` (IPv6) answer IPs from a DNS response packet.
+pub fn parse_dns_answer_ips(pkt: &[u8], expected_tx_id: u16) -> Vec<IpAddr> {
+    if pkt.len() < 12 {
+        return Vec::new();
+    }
+    if u16::from_be_bytes([pkt[0], pkt[1]]) != expected_tx_id {
+        return Vec::new();
+    }
+    // Check QR=1 (response) and RCODE=0 (NOERROR).
+    if (pkt[2] & 0x80) == 0 || (pkt[3] & 0x0F) != 0 {
+        return Vec::new();
+    }
+    let qdcount = u16::from_be_bytes([pkt[4], pkt[5]]) as usize;
+    let ancount = u16::from_be_bytes([pkt[6], pkt[7]]) as usize;
+    let mut offset = 12usize;
+    for _ in 0..qdcount {
+        let Some(next) = skip_dns_name(pkt, offset) else {
+            return Vec::new();
+        };
+        if next + 4 > pkt.len() {
+            return Vec::new();
+        }
+        offset = next + 4;
+    }
+    let mut ips = Vec::new();
+    for _ in 0..ancount {
+        let Some(next) = skip_dns_name(pkt, offset) else {
+            break;
+        };
+        if next + 10 > pkt.len() {
+            break;
+        }
+        let rtype = u16::from_be_bytes([pkt[next], pkt[next + 1]]);
+        let rclass = u16::from_be_bytes([pkt[next + 2], pkt[next + 3]]);
+        let rdlen = u16::from_be_bytes([pkt[next + 8], pkt[next + 9]]) as usize;
+        let rdata_start = next + 10;
+        let rdata_end = rdata_start + rdlen;
+        if rdata_end > pkt.len() {
+            break;
+        }
+        if rclass == 1 {
+            match (rtype, rdlen) {
+                (1, 4) => {
+                    let ip = IpAddr::V4(Ipv4Addr::new(
+                        pkt[rdata_start],
+                        pkt[rdata_start + 1],
+                        pkt[rdata_start + 2],
+                        pkt[rdata_start + 3],
+                    ));
+                    if !ip.is_unspecified() && !ip.is_loopback() && !ips.contains(&ip) {
+                        ips.push(ip);
+                    }
+                }
+                (28, 16) => {
+                    let mut octets = [0u8; 16];
+                    octets.copy_from_slice(&pkt[rdata_start..rdata_end]);
+                    let ip = IpAddr::V6(Ipv6Addr::from(octets));
+                    if !ip.is_unspecified() && !ip.is_loopback() && !ips.contains(&ip) {
+                        ips.push(ip);
+                    }
+                }
+                _ => {}
+            }
+        }
+        offset = rdata_end;
+    }
+    ips
+}
+
+type DnsCache = RwLock<HashMap<String, (Instant, Vec<IpAddr>)>>;
+
+/// Resolves `host` directly against upstream DNS servers (bypassing `/etc/hosts` and local DNS
+/// sinkholes) so the daemon's embedded browser proxy can reach feed-controlled sites like YouTube
+/// even when `/etc/hosts` maps them to `0.0.0.0` for all other browsers/apps.
+pub fn resolve_host_upstream(host: &str) -> Vec<IpAddr> {
+    static CACHE: OnceLock<DnsCache> = OnceLock::new();
+    static TX_SEQ: AtomicUsize = AtomicUsize::new(0x1337);
+
+    let key = host.trim().trim_end_matches('.').to_ascii_lowercase();
+    if key.is_empty() {
+        return Vec::new();
+    }
+    let cache = CACHE.get_or_init(|| RwLock::new(HashMap::new()));
+    if let Ok(guard) = cache.read() {
+        if let Some((expires_at, ips)) = guard.get(&key) {
+            if Instant::now() < *expires_at && !ips.is_empty() {
+                return ips.clone();
+            }
+        }
+    }
+
+    let primary: SocketAddr = DEFAULT_PRIMARY_UPSTREAM.parse().unwrap();
+    let fallback: SocketAddr = DEFAULT_FALLBACK_UPSTREAM.parse().unwrap();
+    let upstreams = discover_upstreams(primary, fallback);
+
+    let mut resolved = Vec::new();
+    for qtype in [1u16, 28u16] {
+        let tx_id = (TX_SEQ.fetch_add(1, Ordering::Relaxed) & 0xFFFF) as u16;
+        let Some(query) = build_dns_query(&key, qtype, tx_id) else {
+            continue;
+        };
+        let reply = relay_upstream(&query, &upstreams)
+            .filter(|pkt| pkt.len() >= 12 && (pkt[2] & 0x02) == 0)
+            .or_else(|| relay_tcp_upstream(&query, &upstreams));
+        if let Some(pkt) = reply {
+            for ip in parse_dns_answer_ips(&pkt, tx_id) {
+                if !resolved.contains(&ip) {
+                    resolved.push(ip);
+                }
+            }
+        }
+        // Prefer IPv4 first; if we already have IPv4 addresses, skip extra AAAA latency.
+        if qtype == 1 && !resolved.is_empty() {
+            break;
+        }
+    }
+
+    if !resolved.is_empty() {
+        if let Ok(mut guard) = cache.write() {
+            if guard.len() >= RESOLVE_CACHE_MAX {
+                let now = Instant::now();
+                guard.retain(|_, (exp, _)| *exp > now);
+                if guard.len() >= RESOLVE_CACHE_MAX {
+                    guard.clear();
+                }
+            }
+            guard.insert(key, (Instant::now() + RESOLVE_CACHE_TTL, resolved.clone()));
+        }
+    }
+    resolved
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -645,5 +825,31 @@ mod tests {
 
         dns.stop();
         upstream_running.store(false, Ordering::SeqCst);
+    }
+
+    #[test]
+    fn parses_compressed_cname_and_a_aaaa_dns_answers() {
+        let tx_id = 0xBEEF;
+        let mut pkt = build_dns_query("www.youtube.com", 1, tx_id).unwrap();
+        // Mark as standard response with 3 answers: CNAME, sinkholed 0.0.0.0 A, real A.
+        pkt[2] = 0x81;
+        pkt[3] = 0x80;
+        pkt[6] = 0x00;
+        pkt[7] = 0x03;
+
+        // Answer 1: compressed name pointer (0xC00C) -> CNAME "yt.google.com"
+        pkt.extend_from_slice(&[0xC0, 0x0C, 0x00, 0x05, 0x00, 0x01, 0, 0, 0, 60, 0x00, 0x04]);
+        pkt.extend_from_slice(&[2, b'y', b't', 0]);
+
+        // Answer 2: compressed name pointer -> A 0.0.0.0 (must be ignored!)
+        pkt.extend_from_slice(&[0xC0, 0x0C, 0x00, 0x01, 0x00, 0x01, 0, 0, 0, 60, 0x00, 0x04]);
+        pkt.extend_from_slice(&[0, 0, 0, 0]);
+
+        // Answer 3: compressed name pointer -> A 142.250.74.206
+        pkt.extend_from_slice(&[0xC0, 0x0C, 0x00, 0x01, 0x00, 0x01, 0, 0, 0, 60, 0x00, 0x04]);
+        pkt.extend_from_slice(&[142, 250, 74, 206]);
+
+        let ips = parse_dns_answer_ips(&pkt, tx_id);
+        assert_eq!(ips, vec![IpAddr::V4(Ipv4Addr::new(142, 250, 74, 206))]);
     }
 }

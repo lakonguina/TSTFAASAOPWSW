@@ -264,6 +264,31 @@ pub fn handle_connection(stream: UnixStream, state: Arc<Mutex<DaemonState>>) -> 
             continue;
         }
         let resp = match serde_json::from_str::<Request>(&line) {
+            // Run network update checks WITHOUT holding `state.lock()` so proxy/ping/UI RPCs never stall.
+            Ok(Request::Daemon(DaemonControlRequest::CheckUpdate)) => {
+                let meta = state.lock().ok().map(|g| {
+                    let dir = g
+                        .state_path
+                        .parent()
+                        .unwrap_or_else(|| Path::new("/tmp"))
+                        .to_path_buf();
+                    (dir, g.dry_run)
+                });
+                match meta {
+                    Some((work_dir, dry_run)) => {
+                        let cur = installed_deb_version(env!("CARGO_PKG_VERSION"));
+                        let outcome = check_and_apply_deb_update(&cur, &work_dir, dry_run);
+                        Response::Daemon(DaemonControlResponse::UpdateStatus { outcome })
+                    }
+                    None => Response::Core(CoreRpcResponse::Error {
+                        message: "daemon state lock poisoned".into(),
+                    }),
+                }
+            }
+            Ok(Request::Daemon(DaemonControlRequest::CheckStandaloneUpdate)) => {
+                let outcome = check_and_apply_standalone_update(env!("CARGO_PKG_VERSION"));
+                Response::Daemon(DaemonControlResponse::UpdateStatus { outcome })
+            }
             Ok(req) => match state.lock() {
                 Ok(mut guard) => guard.handle(req),
                 Err(_) => Response::Core(CoreRpcResponse::Error {
