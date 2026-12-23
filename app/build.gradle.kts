@@ -30,9 +30,9 @@ android {
         applicationId = "com.tstfaasaopwsw"
         minSdk = 24
         targetSdk = 34
-        // En CI : ./gradlew assembleRelease -PversionCode=22 (dérivé du tag vN).
-        versionCode = (project.findProperty("versionCode") as String?)?.toIntOrNull() ?: 22
-        versionName = ((project.findProperty("versionCode") as String?)?.toIntOrNull() ?: 22).toString()
+        // En CI : ./gradlew assembleRelease -PversionCode=23 (dérivé du tag vN).
+        versionCode = (project.findProperty("versionCode") as String?)?.toIntOrNull() ?: 23
+        versionName = ((project.findProperty("versionCode") as String?)?.toIntOrNull() ?: 23).toString()
         buildConfigField("String", "SENTRY_DSN", "\"${sentryDsn.replace("\"", "\\\"")}\"")
 
         // Bibliothèques natives Rust (tst_core_ffi) : arm64 pour le téléphone réel,
@@ -104,7 +104,8 @@ dependencies {
     implementation("net.java.dev.jna:jna:5.15.0@aar")
 
     // Firebase Auth (cross-device account) + Sentry (unified Kotlin/NDK crash & perf observability).
-    implementation(platform("com.google.firebase:firebase-bom:35.3.0"))
+    // Pinned to BoM 34.x (Kotlin 2.2 metadata compatible with AGP 9.1 bundled Kotlin compiler).
+    implementation(platform("com.google.firebase:firebase-bom:34.19.0"))
     implementation("com.google.firebase:firebase-auth")
     implementation("io.sentry:sentry-android:8.69.1")
 

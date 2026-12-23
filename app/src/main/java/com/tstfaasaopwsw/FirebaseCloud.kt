@@ -5,9 +5,8 @@ import android.app.usage.UsageStatsManager
 import android.content.Context
 import android.os.Build
 import android.os.PowerManager
-import com.google.firebase.Firebase
 import com.google.firebase.FirebaseApp
-import com.google.firebase.auth.auth
+import com.google.firebase.auth.FirebaseAuth
 import com.tstfaasaopwsw.core.FfiTelemetryTracker
 import io.sentry.ITransaction
 import io.sentry.Sentry
@@ -65,7 +64,7 @@ object FirebaseCloud {
                     options.setTag("platform", "android")
                 }
                 val uid = if (isFirebaseReady(appCtx)) {
-                    runCatching { Firebase.auth.currentUser?.uid }.getOrNull()
+                    runCatching { FirebaseAuth.getInstance().currentUser?.uid }.getOrNull()
                 } else {
                     null
                 }
@@ -129,7 +128,8 @@ object FirebaseCloud {
 
     private fun pushConfigToTracker(context: Context, target: FfiTelemetryTracker) {
         val p = prefs(context)
-        val signedIn = isFirebaseReady(context) && runCatching { Firebase.auth.currentUser != null }.getOrDefault(false)
+        val signedIn = isFirebaseReady(context) &&
+            runCatching { FirebaseAuth.getInstance().currentUser != null }.getOrDefault(false)
         val enabled = signedIn && p.getBoolean(KEY_TELEMETRY_ENABLED, false)
         val captureTitles = p.getBoolean(KEY_CAPTURE_TITLES, true)
         val excluded = parseExcluded(p.getString(KEY_EXCLUDED_DOMAINS, "[]"))
@@ -149,7 +149,11 @@ object FirebaseCloud {
     fun getStatusJson(context: Context): String {
         val appCtx = context.applicationContext
         val p = prefs(appCtx)
-        val user = if (isFirebaseReady(appCtx)) runCatching { Firebase.auth.currentUser }.getOrNull() else null
+        val user = if (isFirebaseReady(appCtx)) {
+            runCatching { FirebaseAuth.getInstance().currentUser }.getOrNull()
+        } else {
+            null
+        }
         val queued = ensureTracker(appCtx)?.let { runCatching { it.queuedCount().toInt() }.getOrDefault(0) } ?: 0
         val lastSync = p.getLong(KEY_LAST_SYNC_MS, 0L)
         return JSONObject()
@@ -172,7 +176,7 @@ object FirebaseCloud {
             onDone(getStatusJson(context), "Firebase not configured in this build")
             return
         }
-        Firebase.auth.createUserWithEmailAndPassword(email.trim(), password)
+        FirebaseAuth.getInstance().createUserWithEmailAndPassword(email.trim(), password)
             .addOnCompleteListener { task ->
                 if (task.isSuccessful) {
                     onSignedIn(context)
@@ -188,7 +192,7 @@ object FirebaseCloud {
             onDone(getStatusJson(context), "Firebase not configured in this build")
             return
         }
-        Firebase.auth.signInWithEmailAndPassword(email.trim(), password)
+        FirebaseAuth.getInstance().signInWithEmailAndPassword(email.trim(), password)
             .addOnCompleteListener { task ->
                 if (task.isSuccessful) {
                     onSignedIn(context)
@@ -203,7 +207,7 @@ object FirebaseCloud {
         val appCtx = context.applicationContext
         ensureTracker(appCtx)?.let { runCatching { it.flushAll() } }
         if (isFirebaseReady(appCtx)) {
-            runCatching { Firebase.auth.signOut() }
+            runCatching { FirebaseAuth.getInstance().signOut() }
         }
         if (Sentry.isEnabled()) {
             runCatching { Sentry.setUser(null) }
@@ -217,7 +221,7 @@ object FirebaseCloud {
         val appCtx = context.applicationContext
         prefs(appCtx).edit().putBoolean(KEY_TELEMETRY_ENABLED, true).apply()
         runCatching {
-            val uid = Firebase.auth.currentUser?.uid
+            val uid = FirebaseAuth.getInstance().currentUser?.uid
             if (Sentry.isEnabled() && !uid.isNullOrBlank()) {
                 Sentry.setUser(User().apply { id = uid })
             }
@@ -321,7 +325,7 @@ object FirebaseCloud {
 
     private fun fetchIdTokenBlocking(context: Context): String? {
         if (!isFirebaseReady(context)) return null
-        val user = Firebase.auth.currentUser ?: return null
+        val user = FirebaseAuth.getInstance().currentUser ?: return null
         val latch = java.util.concurrent.CountDownLatch(1)
         var token: String? = null
         user.getIdToken(false).addOnCompleteListener { task ->
