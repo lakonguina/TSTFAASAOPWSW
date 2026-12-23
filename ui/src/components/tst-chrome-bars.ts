@@ -1215,7 +1215,7 @@ export function renderAppMenu(store: StoreController): TemplateResult {
       <button
         type="button"
         class="cr-menu-item"
-        @click=${() => store.openSettingsTab('commitment')}
+        @click=${() => store.openSettingsTab()}
       >
         ${CHROME_ICONS.settings}
         <span>Settings</span>

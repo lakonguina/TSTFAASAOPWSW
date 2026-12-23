@@ -22,22 +22,19 @@ import type {
 import type {StoreController} from '../state/store_controller.ts';
 import {formatCountdown, formatDelay} from '../utils/format.ts';
 import {
-  ACTIVITY_URL,
   BLOCKING_URL,
   CORE_SITE_PERMISSIONS,
   EXTENSIONS_URL,
   formatPermissionLabel,
   SEARCH_ENGINES,
 } from '../utils/url.ts';
+import {renderActivityDashboard} from './tst-activity-page.ts';
 
 const SECTION_TITLES: Readonly<Record<SettingsSection, string>> = {
   account: 'Account',
-  commitment: 'Unlock wait time',
   search: 'Search & startup',
   appearance: 'Appearance',
   permissions: 'Site permissions',
-  network: 'Device protection',
-  about: 'About',
   dev: 'Developer tools',
 };
 
@@ -67,13 +64,23 @@ export function renderSettingsPage(store: StoreController): TemplateResult {
             ${CHROME_ICONS.back}
           </button>
           <h1 class="cr-page-title" style="text-wrap:balance">${title}</h1>
+          ${subpage === 'account' && store.activityLoading
+            ? html`<span
+                style="margin-left:auto;font-size:12.5px;color:var(--cr-on-surface-variant)"
+              >
+                Updating…
+              </span>`
+            : nothing}
         </div>
       </header>
 
-      <main class="cr-page-content">
+      <main
+        class="cr-page-content"
+        style=${subpage === 'account' ? 'max-width:960px' : ''}
+      >
         ${subpage === null
           ? renderSettingsHub(store, snap)
-          : renderSettingsSubpage(store, snap, subpage)}
+          : renderSettingsSubpage(store, subpage)}
       </main>
     </div>
   `;
@@ -95,30 +102,16 @@ function renderSettingsHub(
   const seedLabel =
     store.themeSeed.charAt(0).toUpperCase() + store.themeSeed.slice(1);
   const overrideCount = Object.keys(store.sitePermissions.overrides).length;
+  const pendingDelay = snap.pending_delay;
+  const listCount = snap.rule_lists.length;
 
-  const items: Array<{
+  const subpageItems: Array<{
     readonly id: SettingsSection;
     readonly icon: TemplateResult;
     readonly tone: string;
     readonly title: string;
     readonly subtitle: string;
   }> = [
-    {
-      id: 'account',
-      icon: CHROME_ICONS.devices,
-      tone: cloud?.signedIn ? 'emerald' : 'blue',
-      title: 'Account',
-      subtitle: cloud?.signedIn
-        ? cloud.email || 'Signed in with Google'
-        : 'Sign in with Google to sync activity across devices',
-    },
-    {
-      id: 'commitment',
-      icon: CHROME_ICONS.schedule,
-      tone: 'blue',
-      title: 'Unlock wait time',
-      subtitle: formatDelay(snap.delay_minutes, store.isDevSandbox),
-    },
     {
       id: 'search',
       icon: CHROME_ICONS.search,
@@ -147,28 +140,10 @@ function renderSettingsHub(
           ? `Popups, camera, location · ${overrideCount} saved exceptions`
           : 'Popups, camera, microphone and location',
     },
-    {
-      id: 'network',
-      icon: CHROME_ICONS.shieldCheck,
-      tone: host.enforcementActive ? 'emerald' : 'surface',
-      title: 'Device protection',
-      subtitle: host.enforcementActive
-        ? 'Active across this device'
-        : 'Device-wide protection inactive',
-    },
-    {
-      id: 'about',
-      icon: CHROME_ICONS.info,
-      tone: 'surface',
-      title: 'About',
-      subtitle: `Version ${host.appVersion} · ${
-        host.platform === 'android' ? 'Android' : 'Linux PC'
-      }`,
-    },
   ];
 
   if (host.isDev) {
-    items.push({
+    subpageItems.push({
       id: 'dev',
       icon: CHROME_ICONS.bug,
       tone: 'surface',
@@ -181,7 +156,82 @@ function renderSettingsHub(
 
   return html`
     <div class="cr-card" role="navigation" aria-label="Settings categories">
-      ${items.map(
+      <button
+        type="button"
+        class="cr-row clickable"
+        style="width:100%;border:0;background:transparent;text-align:left;min-block-size:60px"
+        @click=${() => store.openSettingsSubpage('account')}
+      >
+        <span
+          class="cr-icon-tile ${cloud?.signedIn ? 'emerald' : 'blue'}"
+          aria-hidden="true"
+        >
+          ${CHROME_ICONS.devices}
+        </span>
+        <div class="cr-row-body">
+          <div class="cr-row-title">Account</div>
+          <div class="cr-row-subtitle" style="text-wrap:pretty">
+            ${cloud?.signedIn
+              ? cloud.email || 'Signed in with Google'
+              : 'Sign in with Google to view activity across devices'}
+          </div>
+        </div>
+        <span aria-hidden="true">${CHROME_ICONS.chevronRight}</span>
+      </button>
+
+      <button
+        type="button"
+        class="cr-row clickable"
+        style="width:100%;border:0;background:transparent;text-align:left;min-block-size:60px"
+        @click=${() => store.openInternalPage(BLOCKING_URL)}
+      >
+        <span class="cr-icon-tile blue" aria-hidden="true">
+          ${CHROME_ICONS.shield}
+        </span>
+        <div class="cr-row-body">
+          <div class="cr-row-title">Blocking lists</div>
+          <div class="cr-row-subtitle" style="text-wrap:pretty">
+            ${listCount} ${listCount === 1 ? 'list' : 'lists'} · Websites, feed filters, apps and schedules
+          </div>
+        </div>
+        <span aria-hidden="true">${CHROME_ICONS.chevronRight}</span>
+      </button>
+
+      <button
+        type="button"
+        class="cr-row clickable"
+        style="width:100%;border:0;background:transparent;text-align:left;min-block-size:60px"
+        @click=${() =>
+          store.openDialog({
+            kind: 'delay',
+            listId: null,
+            title: 'Default unlock wait time',
+          })}
+      >
+        <span class="cr-icon-tile surface" aria-hidden="true">
+          ${CHROME_ICONS.schedule}
+        </span>
+        <div class="cr-row-body">
+          <div class="cr-row-title">Unlock wait time</div>
+          <div class="cr-row-subtitle" style="text-wrap:pretty">
+            Blocking is instant. Unblocking waits out this timer.
+          </div>
+          ${pendingDelay !== null
+            ? html`<div style="margin-top:6px">
+                <span class="cr-pending-chip">
+                  Changes to ${formatDelay(pendingDelay[0], store.isDevSandbox)}
+                  in ${formatCountdown(pendingDelay[1], store.nowMs)}
+                </span>
+              </div>`
+            : nothing}
+        </div>
+        <span style="font-weight:600;color:var(--cr-primary);flex-shrink:0">
+          ${formatDelay(snap.delay_minutes, store.isDevSandbox)}
+        </span>
+        <span aria-hidden="true">${CHROME_ICONS.chevronRight}</span>
+      </button>
+
+      ${subpageItems.map(
         (item) => html`
           <button
             type="button"
@@ -203,29 +253,65 @@ function renderSettingsHub(
         `,
       )}
     </div>
+
+    <div class="cr-card" style="margin-top:14px">
+      <div class="cr-row" style="flex-wrap:wrap">
+        <span class="cr-icon-tile surface" aria-hidden="true">
+          ${CHROME_ICONS.info}
+        </span>
+        <div class="cr-row-body">
+          <div class="cr-row-title">TSTFAASAOPWSW Browser</div>
+          <div class="cr-row-subtitle">
+            Version ${host.appVersion} ·
+            ${host.platform === 'android' ? 'Android' : 'Linux PC'}
+          </div>
+          ${store.updateStatus
+            ? html`<div
+                class="cr-row-subtitle"
+                style="color:var(--cr-primary);margin-top:4px;font-weight:500;white-space:normal"
+              >
+                ${store.updateStatus}
+              </div>`
+            : nothing}
+        </div>
+        <div style="display:flex;gap:8px;flex-shrink:0;flex-wrap:wrap">
+          ${store.updateReadyToRestart
+            ? html`
+                <button
+                  type="button"
+                  class="cr-btn cr-btn-primary"
+                  @click=${() => void store.restartApp()}
+                >
+                  Restart app
+                </button>
+              `
+            : nothing}
+          <button
+            type="button"
+            class="cr-btn cr-btn-tonal"
+            @click=${() => void store.checkForUpdates()}
+          >
+            Check for updates
+          </button>
+        </div>
+      </div>
+    </div>
   `;
 }
 
 function renderSettingsSubpage(
   store: StoreController,
-  snap: Snapshot,
   subpage: SettingsSection,
 ): TemplateResult {
   switch (subpage) {
     case 'account':
       return renderAccountSettings(store);
-    case 'commitment':
-      return renderWaitTimeSettings(store, snap);
     case 'search':
       return renderSearchAndStartupSettings(store);
     case 'appearance':
       return renderAppearanceSettings(store);
     case 'permissions':
       return renderSitePermissionsSettings(store);
-    case 'network':
-      return renderProtectionSettings(store, snap);
-    case 'about':
-      return renderAboutSettings(store);
     case 'dev':
       return store.hostInfo.isDev ? renderDevSettings(store) : html`${nothing}`;
   }
@@ -249,7 +335,7 @@ function renderAccountSettings(store: StoreController): TemplateResult {
   };
 
   return html`
-    <div class="cr-card">
+    <div class="cr-card" style="margin-bottom:16px">
       ${cloud.signedIn
         ? html`
             <div class="cr-row" style="justify-content:space-between;gap:12px;flex-wrap:wrap">
@@ -263,23 +349,15 @@ function renderAccountSettings(store: StoreController): TemplateResult {
                     : 'Cross-device activity syncs automatically in the background.'}
                 </div>
               </div>
-              <div style="display:flex;gap:8px;flex-shrink:0;flex-wrap:wrap">
-                <button
-                  type="button"
-                  class="cr-btn cr-btn-primary"
-                  @click=${() => store.openInternalPage(ACTIVITY_URL)}
-                >
-                  View activity
-                </button>
-                <button
-                  type="button"
-                  class="cr-btn cr-btn-outline"
-                  ?disabled=${store.cloudBusy}
-                  @click=${() => void store.cloudSignOut()}
-                >
-                  Sign out
-                </button>
-              </div>
+              <button
+                type="button"
+                class="cr-btn cr-btn-outline"
+                style="flex-shrink:0"
+                ?disabled=${store.cloudBusy}
+                @click=${() => void store.cloudSignOut()}
+              >
+                Sign out
+              </button>
             </div>
           `
         : html`
@@ -360,68 +438,8 @@ function renderAccountSettings(store: StoreController): TemplateResult {
           `
         : nothing}
     </div>
-  `;
-}
 
-function renderWaitTimeSettings(
-  store: StoreController,
-  snap: Snapshot,
-): TemplateResult {
-  const pendingDelay = snap.pending_delay;
-  return html`
-    <div class="cr-card">
-      <button
-        type="button"
-        class="cr-row clickable"
-        style="width:100%;border:0;background:transparent;text-align:left"
-        @click=${() =>
-          store.openDialog({
-            kind: 'delay',
-            listId: null,
-            title: 'Default unlock wait time',
-          })}
-      >
-        <span class="cr-icon-tile blue" aria-hidden="true">
-          ${CHROME_ICONS.schedule}
-        </span>
-        <div class="cr-row-body">
-          <div class="cr-row-title">Default unlock wait time</div>
-          <div class="cr-row-subtitle" style="white-space:normal;text-wrap:pretty">
-            Blocking is instant. Unblocking waits out this timer.
-          </div>
-          ${pendingDelay !== null
-            ? html`<div style="margin-top:6px">
-                <span class="cr-pending-chip">
-                  Changes to ${formatDelay(pendingDelay[0], store.isDevSandbox)}
-                  in ${formatCountdown(pendingDelay[1], store.nowMs)}
-                </span>
-              </div>`
-            : nothing}
-        </div>
-        <span style="font-weight:600;color:var(--cr-primary);flex-shrink:0">
-          ${formatDelay(snap.delay_minutes, store.isDevSandbox)}
-        </span>
-        <span aria-hidden="true">${CHROME_ICONS.chevronRight}</span>
-      </button>
-
-      <button
-        type="button"
-        class="cr-row clickable"
-        style="width:100%;border:0;background:transparent;text-align:left"
-        @click=${() => store.openInternalPage(BLOCKING_URL)}
-      >
-        <span class="cr-icon-tile surface" aria-hidden="true">
-          ${CHROME_ICONS.shield}
-        </span>
-        <div class="cr-row-body">
-          <div class="cr-row-title">Manage blocking lists</div>
-          <div class="cr-row-subtitle" style="white-space:normal;text-wrap:pretty">
-            Configure websites, feed filters, apps, and schedules.
-          </div>
-        </div>
-        <span aria-hidden="true">${CHROME_ICONS.chevronRight}</span>
-      </button>
-    </div>
+    ${cloud.signedIn ? renderActivityDashboard(store) : nothing}
   `;
 }
 
@@ -717,128 +735,6 @@ function renderAppearanceSettings(store: StoreController): TemplateResult {
               </button>
             `,
           )}
-        </div>
-      </div>
-    </div>
-  `;
-}
-
-function renderProtectionSettings(
-  store: StoreController,
-  snap: Snapshot,
-): TemplateResult {
-  const host = store.hostInfo;
-  const isPhone = host.platform === 'android';
-  const friendlyStatus = host.isDev
-    ? host.devSystemDaemon
-      ? 'Connected to your computer protection service with zero test wait time.'
-      : 'Developer test mode with isolated rules capped at 30 seconds.'
-    : host.enforcementActive
-      ? isPhone
-        ? 'Active across your entire phone for websites and apps.'
-        : 'Active across your entire computer for websites and apps.'
-      : host.enforcementSummary.replace(/\s+/g, ' ').trim();
-
-  return html`
-    <div class="cr-card">
-      <div class="cr-row">
-        <span
-          class="cr-icon-tile ${host.enforcementActive ? 'emerald' : 'surface'}"
-          aria-hidden="true"
-        >
-          ${CHROME_ICONS.shieldCheck}
-        </span>
-        <div class="cr-row-body">
-          <div class="cr-row-title">
-            ${host.enforcementActive
-              ? 'Protection active on this device'
-              : 'Device-wide protection inactive'}
-          </div>
-          <div class="cr-row-subtitle" style="white-space:normal;text-wrap:pretty">
-            ${friendlyStatus}
-          </div>
-        </div>
-      </div>
-
-      <div class="cr-row">
-        <div class="cr-row-body">
-          <div class="cr-row-title">
-            Block bypasses in other apps &amp; browsers
-          </div>
-          <div class="cr-row-subtitle" style="white-space:normal;text-wrap:pretty">
-            Prevents opening blocked websites outside this browser.
-          </div>
-        </div>
-        <button
-          type="button"
-          class="md-switch"
-          role="switch"
-          aria-label="Block bypasses in other apps and browsers"
-          aria-checked=${String(snap.firewall_lockdown)}
-          @click=${() =>
-            void store.setFirewallLockdown(!snap.firewall_lockdown)}
-        ></button>
-      </div>
-
-      <div class="cr-row">
-        <div class="cr-row-body">
-          <div class="cr-row-title">Keep feed filters up to date</div>
-          <div class="cr-row-subtitle" style="white-space:normal;text-wrap:pretty">
-            Automatically adapts when sites like YouTube, X, or Instagram update their design.
-          </div>
-        </div>
-        <button
-          type="button"
-          class="md-switch"
-          role="switch"
-          aria-label="Keep feed filters up to date"
-          aria-checked=${String(snap.remote_cosmetics_enabled)}
-          @click=${() =>
-            void store.setRemoteCosmetics(!snap.remote_cosmetics_enabled)}
-        ></button>
-      </div>
-    </div>
-  `;
-}
-
-function renderAboutSettings(store: StoreController): TemplateResult {
-  return html`
-    <div class="cr-card">
-      <div class="cr-row" style="flex-wrap:wrap">
-        <div class="cr-row-body">
-          <div class="cr-row-title">TSTFAASAOPWSW Browser</div>
-          <div class="cr-row-subtitle">
-            Version ${store.hostInfo.appVersion} ·
-            ${store.hostInfo.platform === 'android' ? 'Android' : 'Linux PC'}
-          </div>
-          ${store.updateStatus
-            ? html`<div
-                class="cr-row-subtitle"
-                style="color:var(--cr-primary);margin-top:4px;font-weight:500;white-space:normal"
-              >
-                ${store.updateStatus}
-              </div>`
-            : nothing}
-        </div>
-        <div style="display:flex;gap:8px;flex-shrink:0;flex-wrap:wrap">
-          ${store.updateReadyToRestart
-            ? html`
-                <button
-                  type="button"
-                  class="cr-btn cr-btn-primary"
-                  @click=${() => void store.restartApp()}
-                >
-                  Restart app
-                </button>
-              `
-            : nothing}
-          <button
-            type="button"
-            class="cr-btn cr-btn-tonal"
-            @click=${() => void store.checkForUpdates()}
-          >
-            Check for updates
-          </button>
         </div>
       </div>
     </div>

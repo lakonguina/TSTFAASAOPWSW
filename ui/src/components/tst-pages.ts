@@ -167,7 +167,7 @@ export function renderBlockingPage(store: StoreController): TemplateResult {
             class="cr-icon-btn"
             aria-label="Settings"
             title="Settings"
-            @click=${() => store.openSettingsTab('commitment')}
+            @click=${() => store.openSettingsTab()}
           >
             ${CHROME_ICONS.settings}
           </button>

@@ -40,12 +40,9 @@ export type InternalPageKind =
 /** Dedicated subpage sections inside `tst://settings`. */
 export type SettingsSection =
   | 'account'
-  | 'commitment'
   | 'search'
   | 'appearance'
   | 'permissions'
-  | 'network'
-  | 'about'
   | 'dev';
 
 /** Runtime metadata and capability flags provided by the native host. */

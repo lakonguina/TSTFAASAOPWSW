@@ -87,7 +87,10 @@ function renderBarChart(
   `;
 }
 
-export function renderActivityPage(store: StoreController): TemplateResult {
+export function renderActivityDashboard(
+  store: StoreController,
+  options?: {readonly showEmail?: boolean},
+): TemplateResult {
   const cloud = store.cloudStatus;
   const data = store.activityOverview;
   const query = store.activityFilter.trim().toLowerCase();
@@ -126,6 +129,200 @@ export function renderActivityPage(store: StoreController): TemplateResult {
     a: d.linuxSec,
     b: d.androidSec,
   }));
+
+  return html`
+    <div
+      style="display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-bottom:14px"
+    >
+      <select
+        class="cr-perm-select"
+        aria-label="Time range"
+        .value=${String(store.activityDays)}
+        @change=${(e: Event) => {
+          store.activityDays = Number((e.target as HTMLSelectElement).value);
+          void store.loadActivityOverview();
+        }}
+      >
+        <option value="1" ?selected=${store.activityDays === 1}>Last 24 hours</option>
+        <option value="7" ?selected=${store.activityDays === 7}>Last 7 days</option>
+        <option value="30" ?selected=${store.activityDays === 30}>Last 30 days</option>
+        <option value="90" ?selected=${store.activityDays === 90}>Last 90 days</option>
+      </select>
+      <select
+        class="cr-perm-select"
+        aria-label="Platform"
+        .value=${store.activityPlatform}
+        @change=${(e: Event) => {
+          store.activityPlatform = (e.target as HTMLSelectElement).value as
+            | 'all'
+            | 'linux'
+            | 'android';
+          void store.loadActivityOverview();
+        }}
+      >
+        <option value="all" ?selected=${store.activityPlatform === 'all'}>All devices</option>
+        <option value="linux" ?selected=${store.activityPlatform === 'linux'}>PC</option>
+        <option value="android" ?selected=${store.activityPlatform === 'android'}>Android</option>
+      </select>
+      <select
+        class="cr-perm-select"
+        aria-label="Activity state"
+        .value=${store.activityState}
+        @change=${(e: Event) => {
+          store.activityState = (e.target as HTMLSelectElement).value as
+            | 'active'
+            | 'all';
+          void store.loadActivityOverview();
+        }}
+      >
+        <option value="active" ?selected=${store.activityState === 'active'}>Active focus</option>
+        <option value="all" ?selected=${store.activityState === 'all'}>Active + open</option>
+      </select>
+      ${options?.showEmail && cloud?.email
+        ? html`<span style="margin-left:auto;font-size:12px;color:var(--cr-on-surface-variant)">
+            ${cloud.email}
+          </span>`
+        : nothing}
+    </div>
+
+    ${store.activityError
+      ? html`
+          <div class="cr-card" style="margin-bottom:14px">
+            <div class="cr-row">
+              <div class="cr-row-subtitle" style="color:var(--cr-danger)">
+                ${store.activityError}
+              </div>
+            </div>
+          </div>
+        `
+      : nothing}
+
+    <div
+      style="display:grid;grid-template-columns:repeat(auto-fit,minmax(175px,1fr));gap:10px;margin-bottom:14px"
+    >
+      <div class="cr-card" style="padding:14px 16px">
+        <div class="cr-row-subtitle">Total screen time</div>
+        <div style="font-size:22px;font-weight:600;margin-top:4px;font-variant-numeric:tabular-nums">
+          ${data ? formatSeconds(data.totals.totalSec) : '—'}
+        </div>
+        <div class="cr-row-subtitle" style="margin-top:2px">
+          ${data ? `${data.totals.segmentCount} segments` : ''}
+        </div>
+      </div>
+      <div class="cr-card" style="padding:14px 16px">
+        <div class="cr-row-subtitle">PC</div>
+        <div style="font-size:22px;font-weight:600;margin-top:4px;font-variant-numeric:tabular-nums">
+          ${data ? formatSeconds(data.totals.linuxSec) : '—'}
+        </div>
+        <div class="cr-row-subtitle" style="margin-top:2px">
+          ${data ? formatPct(data.totals.linuxSec, data.totals.totalSec) : ''}
+        </div>
+      </div>
+      <div class="cr-card" style="padding:14px 16px">
+        <div class="cr-row-subtitle">Android</div>
+        <div style="font-size:22px;font-weight:600;margin-top:4px;font-variant-numeric:tabular-nums">
+          ${data ? formatSeconds(data.totals.androidSec) : '—'}
+        </div>
+        <div class="cr-row-subtitle" style="margin-top:2px">
+          ${data ? formatPct(data.totals.androidSec, data.totals.totalSec) : ''}
+        </div>
+      </div>
+      <div class="cr-card" style="padding:14px 16px">
+        <div class="cr-row-subtitle">Web / Apps</div>
+        <div style="font-size:20px;font-weight:600;margin-top:4px;font-variant-numeric:tabular-nums">
+          ${data
+            ? `${formatSeconds(data.totals.webSec)} / ${formatSeconds(data.totals.appSec)}`
+            : '—'}
+        </div>
+        <div class="cr-row-subtitle" style="margin-top:2px">
+          Websites vs native apps
+        </div>
+      </div>
+    </div>
+
+    ${data && data.devices.length > 0
+      ? html`
+          <div
+            style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:14px;align-items:center"
+          >
+            <span class="cr-row-subtitle">Devices:</span>
+            ${data.devices.map(
+              (d) => html`
+                <span class="cr-pending-chip">
+                  ${d.name} · ${d.platform === 'linux' ? 'PC' : 'Android'}
+                </span>
+              `,
+            )}
+          </div>
+        `
+      : nothing}
+
+    <div
+      style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,340px),1fr));gap:12px;margin-bottom:16px"
+    >
+      <div class="cr-card" style="padding:14px 16px">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
+          <div class="cr-row-title">Daily screen time</div>
+          <div class="cr-row-subtitle">PC / Android</div>
+        </div>
+        ${renderBarChart(dailyItems)}
+      </div>
+
+      <div class="cr-card" style="padding:14px 16px">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
+          <div class="cr-row-title">By hour of day</div>
+          <div class="cr-row-subtitle">Web / Apps</div>
+        </div>
+        ${renderBarChart(hourlyItems)}
+      </div>
+    </div>
+
+    <div class="cr-card">
+      <div class="cr-row" style="justify-content:space-between;gap:12px;flex-wrap:wrap">
+        <div class="cr-row-title">Top apps &amp; websites</div>
+        <input
+          type="search"
+          class="cr-input"
+          style="max-width:260px"
+          placeholder="Filter app, domain or path…"
+          .value=${store.activityFilter}
+          @input=${(e: Event) => {
+            store.setActivityFilter((e.target as HTMLInputElement).value);
+          }}
+        />
+      </div>
+      ${filteredTargets.length === 0
+        ? html`
+            <div class="cr-row">
+              <div class="cr-row-subtitle">
+                ${store.activityLoading
+                  ? 'Loading activity…'
+                  : 'No activity recorded yet. Your usage syncs automatically.'}
+              </div>
+            </div>
+          `
+        : filteredTargets.map(
+            (row) => html`
+              <div class="cr-row" style="justify-content:space-between;gap:12px">
+                <div class="cr-row-body" style="min-width:0">
+                  <div class="cr-row-title">${row.label || row.target}</div>
+                  <div class="cr-row-subtitle">
+                    ${row.path ? `${row.target}${row.path}` : row.target}
+                    · ${row.kind} · ${row.platform === 'linux' ? 'PC' : row.platform}
+                  </div>
+                </div>
+                <span style="font-weight:600;font-variant-numeric:tabular-nums;flex-shrink:0">
+                  ${formatSeconds(row.totalSec)}
+                </span>
+              </div>
+            `,
+          )}
+    </div>
+  `;
+}
+
+export function renderActivityPage(store: StoreController): TemplateResult {
+  const cloud = store.cloudStatus;
 
   return html`
     <div class="cr-internal-page">
@@ -194,194 +391,7 @@ export function renderActivityPage(store: StoreController): TemplateResult {
                   : nothing}
               </div>
             `
-          : html`
-              <div
-                style="display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-bottom:14px"
-              >
-                <select
-                  class="cr-perm-select"
-                  aria-label="Time range"
-                  .value=${String(store.activityDays)}
-                  @change=${(e: Event) => {
-                    store.activityDays = Number(
-                      (e.target as HTMLSelectElement).value,
-                    );
-                    void store.loadActivityOverview();
-                  }}
-                >
-                  <option value="1" ?selected=${store.activityDays === 1}>Last 24 hours</option>
-                  <option value="7" ?selected=${store.activityDays === 7}>Last 7 days</option>
-                  <option value="30" ?selected=${store.activityDays === 30}>Last 30 days</option>
-                  <option value="90" ?selected=${store.activityDays === 90}>Last 90 days</option>
-                </select>
-                <select
-                  class="cr-perm-select"
-                  aria-label="Platform"
-                  .value=${store.activityPlatform}
-                  @change=${(e: Event) => {
-                    store.activityPlatform = (e.target as HTMLSelectElement)
-                      .value as 'all' | 'linux' | 'android';
-                    void store.loadActivityOverview();
-                  }}
-                >
-                  <option value="all" ?selected=${store.activityPlatform === 'all'}>All devices</option>
-                  <option value="linux" ?selected=${store.activityPlatform === 'linux'}>PC</option>
-                  <option value="android" ?selected=${store.activityPlatform === 'android'}>Android</option>
-                </select>
-                <select
-                  class="cr-perm-select"
-                  aria-label="Activity state"
-                  .value=${store.activityState}
-                  @change=${(e: Event) => {
-                    store.activityState = (e.target as HTMLSelectElement)
-                      .value as 'active' | 'all';
-                    void store.loadActivityOverview();
-                  }}
-                >
-                  <option value="active" ?selected=${store.activityState === 'active'}>Active focus</option>
-                  <option value="all" ?selected=${store.activityState === 'all'}>Active + open</option>
-                </select>
-                <span style="margin-left:auto;font-size:12px;color:var(--cr-on-surface-variant)">
-                  ${cloud.email || ''}
-                </span>
-              </div>
-
-              ${store.activityError
-                ? html`
-                    <div class="cr-card" style="margin-bottom:14px">
-                      <div class="cr-row">
-                        <div class="cr-row-subtitle" style="color:var(--cr-danger)">
-                          ${store.activityError}
-                        </div>
-                      </div>
-                    </div>
-                  `
-                : nothing}
-
-              <div
-                style="display:grid;grid-template-columns:repeat(auto-fit,minmax(175px,1fr));gap:10px;margin-bottom:14px"
-              >
-                <div class="cr-card" style="padding:14px 16px">
-                  <div class="cr-row-subtitle">Total screen time</div>
-                  <div style="font-size:22px;font-weight:600;margin-top:4px;font-variant-numeric:tabular-nums">
-                    ${data ? formatSeconds(data.totals.totalSec) : '—'}
-                  </div>
-                  <div class="cr-row-subtitle" style="margin-top:2px">
-                    ${data ? `${data.totals.segmentCount} segments` : ''}
-                  </div>
-                </div>
-                <div class="cr-card" style="padding:14px 16px">
-                  <div class="cr-row-subtitle">PC</div>
-                  <div style="font-size:22px;font-weight:600;margin-top:4px;font-variant-numeric:tabular-nums">
-                    ${data ? formatSeconds(data.totals.linuxSec) : '—'}
-                  </div>
-                  <div class="cr-row-subtitle" style="margin-top:2px">
-                    ${data ? formatPct(data.totals.linuxSec, data.totals.totalSec) : ''}
-                  </div>
-                </div>
-                <div class="cr-card" style="padding:14px 16px">
-                  <div class="cr-row-subtitle">Android</div>
-                  <div style="font-size:22px;font-weight:600;margin-top:4px;font-variant-numeric:tabular-nums">
-                    ${data ? formatSeconds(data.totals.androidSec) : '—'}
-                  </div>
-                  <div class="cr-row-subtitle" style="margin-top:2px">
-                    ${data ? formatPct(data.totals.androidSec, data.totals.totalSec) : ''}
-                  </div>
-                </div>
-                <div class="cr-card" style="padding:14px 16px">
-                  <div class="cr-row-subtitle">Web / Apps</div>
-                  <div style="font-size:20px;font-weight:600;margin-top:4px;font-variant-numeric:tabular-nums">
-                    ${data
-                      ? `${formatSeconds(data.totals.webSec)} / ${formatSeconds(data.totals.appSec)}`
-                      : '—'}
-                  </div>
-                  <div class="cr-row-subtitle" style="margin-top:2px">
-                    Websites vs native apps
-                  </div>
-                </div>
-              </div>
-
-              ${data && data.devices.length > 0
-                ? html`
-                    <div
-                      style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:14px;align-items:center"
-                    >
-                      <span class="cr-row-subtitle">Devices:</span>
-                      ${data.devices.map(
-                        (d) => html`
-                          <span class="cr-pending-chip">
-                            ${d.name} · ${d.platform === 'linux' ? 'PC' : 'Android'}
-                          </span>
-                        `,
-                      )}
-                    </div>
-                  `
-                : nothing}
-
-              <div
-                style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,340px),1fr));gap:12px;margin-bottom:16px"
-              >
-                <div class="cr-card" style="padding:14px 16px">
-                  <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
-                    <div class="cr-row-title">Daily screen time</div>
-                    <div class="cr-row-subtitle">PC / Android</div>
-                  </div>
-                  ${renderBarChart(dailyItems)}
-                </div>
-
-                <div class="cr-card" style="padding:14px 16px">
-                  <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
-                    <div class="cr-row-title">By hour of day</div>
-                    <div class="cr-row-subtitle">Web / Apps</div>
-                  </div>
-                  ${renderBarChart(hourlyItems)}
-                </div>
-              </div>
-
-              <div class="cr-card">
-                <div class="cr-row" style="justify-content:space-between;gap:12px;flex-wrap:wrap">
-                  <div class="cr-row-title">Top apps &amp; websites</div>
-                  <input
-                    type="search"
-                    class="cr-input"
-                    style="max-width:260px"
-                    placeholder="Filter app, domain or path…"
-                    .value=${store.activityFilter}
-                    @input=${(e: Event) => {
-                      store.setActivityFilter(
-                        (e.target as HTMLInputElement).value,
-                      );
-                    }}
-                  />
-                </div>
-                ${filteredTargets.length === 0
-                  ? html`
-                      <div class="cr-row">
-                        <div class="cr-row-subtitle">
-                          ${store.activityLoading
-                            ? 'Loading activity…'
-                            : 'No activity recorded yet. Your usage syncs automatically.'}
-                        </div>
-                      </div>
-                    `
-                  : filteredTargets.map(
-                      (row) => html`
-                        <div class="cr-row" style="justify-content:space-between;gap:12px">
-                          <div class="cr-row-body" style="min-width:0">
-                            <div class="cr-row-title">${row.label || row.target}</div>
-                            <div class="cr-row-subtitle">
-                              ${row.path ? `${row.target}${row.path}` : row.target}
-                              · ${row.kind} · ${row.platform === 'linux' ? 'PC' : row.platform}
-                            </div>
-                          </div>
-                          <span style="font-weight:600;font-variant-numeric:tabular-nums;flex-shrink:0">
-                            ${formatSeconds(row.totalSec)}
-                          </span>
-                        </div>
-                      `,
-                    )}
-              </div>
-            `}
+          : renderActivityDashboard(store, {showEmail: true})}
       </main>
     </div>
   `;

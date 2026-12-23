@@ -221,7 +221,7 @@ export class StoreController {
     null;
 
   // Chrome `tst://settings` state
-  settingsSection: SettingsSection = 'commitment';
+  settingsSection: SettingsSection = 'account';
   settingsSubpage: SettingsSection | null = null;
   updateStatus = '';
 
@@ -893,6 +893,13 @@ export class StoreController {
       this.applyCloudStatus(status);
       this.showToast('Signed in with Google');
       this.reportOpenTabsForTelemetry();
+      if (
+        status?.signedIn &&
+        parseInternalPage(this.activeTab.url) === 'settings' &&
+        this.settingsSubpage === 'account'
+      ) {
+        void this.loadActivityOverview({flush: true});
+      }
     } catch (err) {
       this.cloudError = err instanceof Error ? err.message : String(err);
     } finally {
@@ -1505,11 +1512,17 @@ export class StoreController {
 
     if (targetKind === 'settings') {
       this.settingsSubpage = options?.section ?? null;
+      if (this.settingsSubpage === 'account' && this.cloudStatus?.signedIn) {
+        void this.loadActivityOverview({flush: true});
+      }
     }
   }
 
   openSettingsSubpage(section: SettingsSection | null): void {
     this.settingsSubpage = section;
+    if (section === 'account' && this.cloudStatus?.signedIn) {
+      void this.loadActivityOverview({flush: true});
+    }
     this.notify();
   }
 
