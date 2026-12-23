@@ -51,6 +51,10 @@ export function renderSettingsPage(store: StoreController): TemplateResult {
       </header>
 
       <main class="cr-page-content">
+        <section id="settings-account" class="cr-settings-section">
+          ${renderAccountAndTelemetrySettings(store)}
+        </section>
+
         <section id="settings-commitment" class="cr-settings-section">
           ${renderWaitTimeSettings(store, snap)}
         </section>
@@ -83,6 +87,216 @@ export function renderSettingsPage(store: StoreController): TemplateResult {
           ${renderAboutSettings(store)}
         </section>
       </main>
+    </div>
+  `;
+}
+
+function renderAccountAndTelemetrySettings(
+  store: StoreController,
+): TemplateResult {
+  const cloud = store.cloudStatus;
+  if (!cloud) {
+    return html`${nothing}`;
+  }
+  const lastSyncLabel = cloud.lastSyncMs
+    ? new Date(cloud.lastSyncMs).toLocaleTimeString([], {
+        hour: '2-digit',
+        minute: '2-digit',
+      })
+    : 'Not synced yet';
+
+  return html`
+    <h2 class="cr-section-header">Account &amp; activity telemetry</h2>
+    <div class="cr-card">
+      ${cloud.signedIn
+        ? html`
+            <div class="cr-row" style="justify-content:space-between;gap:12px">
+              <div class="cr-row-body">
+                <div class="cr-row-title">${cloud.email || 'Signed in'}</div>
+                <div class="cr-row-subtitle" style="white-space:normal">
+                  Device: ${cloud.deviceId} · Queued: ${cloud.queuedEvents} ·
+                  Last sync: ${lastSyncLabel}
+                  ${cloud.lastSyncError ? ` · Error: ${cloud.lastSyncError}` : ''}
+                </div>
+              </div>
+              <div style="display:flex;gap:8px;flex-shrink:0">
+                <button
+                  type="button"
+                  class="cr-btn cr-btn-outline"
+                  ?disabled=${store.cloudBusy || !cloud.apiUrl}
+                  @click=${() => void store.cloudSyncNow()}
+                >
+                  Sync now
+                </button>
+                <button
+                  type="button"
+                  class="cr-btn cr-btn-outline"
+                  ?disabled=${store.cloudBusy}
+                  @click=${() => void store.cloudSignOut()}
+                >
+                  Sign out
+                </button>
+              </div>
+            </div>
+
+            <div class="cr-row" style="justify-content:space-between">
+              <div class="cr-row-body">
+                <div class="cr-row-title">Sync screen time &amp; open context</div>
+                <div class="cr-row-subtitle">
+                  Records active/open apps and tabs (domain + clean path, no query params, never incognito)
+                </div>
+              </div>
+              <input
+                type="checkbox"
+                class="cr-switch"
+                ?checked=${cloud.telemetryEnabled}
+                ?disabled=${store.cloudBusy}
+                @change=${(e: Event) =>
+                  void store.cloudUpdatePrefs({
+                    telemetryEnabled: (e.target as HTMLInputElement).checked,
+                  })}
+              />
+            </div>
+
+            <div class="cr-row" style="justify-content:space-between">
+              <div class="cr-row-body">
+                <div class="cr-row-title">Include page titles</div>
+                <div class="cr-row-subtitle">
+                  Stores truncated tab titles (max 120 chars) for richer long-term context
+                </div>
+              </div>
+              <input
+                type="checkbox"
+                class="cr-switch"
+                ?checked=${cloud.capturePageTitles}
+                ?disabled=${store.cloudBusy}
+                @change=${(e: Event) =>
+                  void store.cloudUpdatePrefs({
+                    capturePageTitles: (e.target as HTMLInputElement).checked,
+                  })}
+              />
+            </div>
+
+            <div class="cr-row" style="flex-direction:column;align-items:stretch;gap:8px">
+              <div class="cr-row-title">Excluded domains</div>
+              <div style="display:flex;gap:8px">
+                <input
+                  type="text"
+                  class="cr-input"
+                  style="flex:1"
+                  placeholder="mybank.fr, intranet.company.com"
+                  .value=${store.cloudExcludedDraft}
+                  @input=${(e: Event) => {
+                    store.cloudExcludedDraft = (e.target as HTMLInputElement).value;
+                  }}
+                />
+                <button
+                  type="button"
+                  class="cr-btn cr-btn-outline"
+                  ?disabled=${store.cloudBusy}
+                  @click=${() => {
+                    const domains = store.cloudExcludedDraft
+                      .split(',')
+                      .map((d) => d.trim().toLowerCase())
+                      .filter(Boolean);
+                    void store.cloudUpdatePrefs({excludedDomains: domains});
+                  }}
+                >
+                  Save
+                </button>
+              </div>
+            </div>
+          `
+        : html`
+            <div class="cr-row" style="flex-direction:column;align-items:stretch;gap:10px">
+              <div class="cr-row-body">
+                <div class="cr-row-title">Sign in to TSTFAASAOPWSW Cloud</div>
+                <div class="cr-row-subtitle" style="white-space:normal">
+                  Optional account to sync screen time, active/open apps, and sanitized tabs across PC and Android.
+                </div>
+              </div>
+              <div style="display:flex;gap:8px;flex-wrap:wrap">
+                <input
+                  type="email"
+                  class="cr-input"
+                  style="flex:1;min-width:180px"
+                  placeholder="Email"
+                  .value=${store.cloudEmailDraft}
+                  @input=${(e: Event) => {
+                    store.cloudEmailDraft = (e.target as HTMLInputElement).value;
+                  }}
+                />
+                <input
+                  type="password"
+                  class="cr-input"
+                  style="flex:1;min-width:160px"
+                  placeholder="Password (min 6 chars)"
+                  .value=${store.cloudPasswordDraft}
+                  @input=${(e: Event) => {
+                    store.cloudPasswordDraft = (e.target as HTMLInputElement).value;
+                  }}
+                />
+              </div>
+              <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+                <button
+                  type="button"
+                  class="cr-btn cr-btn-primary"
+                  ?disabled=${store.cloudBusy}
+                  @click=${() => void store.cloudAuthenticate('signin')}
+                >
+                  Sign in
+                </button>
+                <button
+                  type="button"
+                  class="cr-btn cr-btn-outline"
+                  ?disabled=${store.cloudBusy}
+                  @click=${() => void store.cloudAuthenticate('signup')}
+                >
+                  Create account
+                </button>
+              </div>
+            </div>
+          `}
+
+      <div class="cr-row" style="flex-direction:column;align-items:stretch;gap:8px">
+        <div class="cr-row-body">
+          <div class="cr-row-title">Cloud Run API endpoint</div>
+          <div class="cr-row-subtitle">
+            URL of your deployed tst-cloud service (e.g. https://tst-cloud-xxx.europe-west1.run.app)
+          </div>
+        </div>
+        <div style="display:flex;gap:8px">
+          <input
+            type="url"
+            class="cr-input"
+            style="flex:1"
+            placeholder="https://tst-cloud-....europe-west1.run.app"
+            .value=${store.cloudApiUrlDraft}
+            @input=${(e: Event) => {
+              store.cloudApiUrlDraft = (e.target as HTMLInputElement).value;
+            }}
+          />
+          <button
+            type="button"
+            class="cr-btn cr-btn-outline"
+            ?disabled=${store.cloudBusy}
+            @click=${() =>
+              void store.cloudUpdatePrefs({apiUrl: store.cloudApiUrlDraft})}
+          >
+            Save
+          </button>
+        </div>
+      </div>
+
+      ${store.cloudError
+        ? html`
+            <div class="cr-row">
+              <div class="cr-row-subtitle" style="color:var(--cr-danger)">
+                ${store.cloudError}
+              </div>
+            </div>
+          `
+        : nothing}
     </div>
   `;
 }

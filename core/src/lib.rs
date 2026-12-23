@@ -12,6 +12,7 @@ pub mod model;
 pub mod pending;
 pub mod rpc;
 pub mod store;
+pub mod telemetry;
 pub mod time;
 pub mod url_rules;
 

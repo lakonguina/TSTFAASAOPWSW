@@ -238,6 +238,35 @@ export interface SitePermissionsSnapshot {
   readonly overrides: Readonly<Record<string, 'allow' | 'block'>>;
 }
 
+/** Cross-device Firebase account & activity telemetry status (PC + Android). */
+export interface CloudAccountStatus {
+  readonly signedIn: boolean;
+  readonly uid: string | null;
+  readonly email: string | null;
+  readonly deviceId: string;
+  readonly apiUrl: string;
+  readonly telemetryEnabled: boolean;
+  readonly capturePageTitles: boolean;
+  readonly excludedDomains: readonly string[];
+  readonly queuedEvents: number;
+  readonly lastSyncMs: number | null;
+  readonly lastSyncError: string | null;
+}
+
+/** Live open/active browser tabs reported to the Rust activity tracker. */
+export interface OpenTabsTelemetryPayload {
+  readonly activeTab: {
+    readonly url: string;
+    readonly title: string;
+    readonly incognito: boolean;
+  } | null;
+  readonly openTabs: readonly {
+    readonly url: string;
+    readonly title: string;
+    readonly incognito: boolean;
+  }[];
+}
+
 /** Non-blocking Chrome Omnibox permission chip request for a guest tab. */
 export interface PermissionPromptRequest {
   readonly id: string;

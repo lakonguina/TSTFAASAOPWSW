@@ -95,6 +95,7 @@ class BrowserActivity : ComponentActivity() {
             navigationBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
         )
         clearSystemBarScrims()
+        FirebaseCloud.initObservability(this)
         runCatching { WebView.setWebContentsDebuggingEnabled(true) }
 
         fileChooserLauncher = registerForActivityResult(
@@ -173,6 +174,7 @@ class BrowserActivity : ComponentActivity() {
 
                 override fun onPageFinished(view: WebView, url: String?) {
                     uiPageLoaded = true
+                    FirebaseCloud.markUiReady()
                     pushWindowInsetsToCss()
                     pendingLaunchUrl?.let { target ->
                         pendingLaunchUrl = null
@@ -243,6 +245,44 @@ class BrowserActivity : ComponentActivity() {
         super.onResume()
         Updater.checkInBackground(this)
         PolicyManager.reconcileAsync(applicationContext)
+    }
+
+    override fun onStop() {
+        super.onStop()
+        FirebaseCloud.syncNowAsync(applicationContext)
+    }
+
+    internal fun emitUiEvent(eventName: String, payload: JSONObject) {
+        runOnUiThread {
+            emitHostEvent(eventName, payload)
+        }
+    }
+
+    internal fun handleReportOpenTabs(payloadJson: String) {
+        val obj = runCatching { JSONObject(payloadJson) }.getOrNull() ?: return
+        val activeObj = obj.optJSONObject("activeTab")
+        val openArr = obj.optJSONArray("openTabs")
+        val openTabs = ArrayList<Triple<String, String, Boolean>>()
+        if (openArr != null) {
+            for (i in 0 until openArr.length()) {
+                val item = openArr.optJSONObject(i) ?: continue
+                openTabs.add(
+                    Triple(
+                        item.optString("url"),
+                        item.optString("title"),
+                        item.optBoolean("incognito", false),
+                    ),
+                )
+            }
+        }
+        FirebaseCloud.recordSample(
+            context = applicationContext,
+            browserInForeground = true,
+            activeTabUrl = activeObj?.optString("url"),
+            activeTabTitle = activeObj?.optString("title"),
+            activeTabIncognito = activeObj?.optBoolean("incognito", false) ?: false,
+            openTabs = openTabs,
+        )
     }
 
     override fun onDestroy() {

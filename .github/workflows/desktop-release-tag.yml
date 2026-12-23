@@ -14,5 +14,6 @@ permissions:
 jobs:
   desktop-linux:
     uses: ./.github/workflows/desktop-release.yml
+    secrets: inherit
     permissions:
       contents: write

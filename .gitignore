@@ -22,7 +22,10 @@
 /desktop/app/dist/
 /desktop/app/release/
 
-# Secrets de signature — NE JAMAIS committer (les perdre = reset obligatoire)
+# Secrets de signature & config Firebase projet — NE JAMAIS committer
 /keystore.properties
 /release.keystore
 *.jks
+/app/google-services.json
+/firebase-debug.log
+/.firebase/

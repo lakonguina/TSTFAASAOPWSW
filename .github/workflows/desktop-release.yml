@@ -61,7 +61,17 @@ jobs:
 
       - name: Build Electron (Chromium) .deb and .AppImage (bundles tst_daemon + systemd unit)
         working-directory: desktop/app
-        run: pnpm run dist
+        env:
+          SENTRY_DSN_DESKTOP: ${{ secrets.SENTRY_DSN_DESKTOP }}
+          SENTRY_DSN_DAEMON: ${{ secrets.SENTRY_DSN_DAEMON }}
+          VITE_SENTRY_DSN: ${{ secrets.SENTRY_DSN_DESKTOP }}
+        run: |
+          pnpm run build:daemon
+          pnpm run build
+          if [ -n "${SENTRY_DSN_DESKTOP}" ]; then
+            printf '{"dsn":"%s"}\n' "${SENTRY_DSN_DESKTOP}" > dist/sentry-config.json
+          fi
+          npx electron-builder --linux deb AppImage
 
       - name: Upload Linux packages as workflow artifacts
         uses: actions/upload-artifact@v4

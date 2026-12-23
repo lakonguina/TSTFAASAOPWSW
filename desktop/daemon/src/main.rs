@@ -51,12 +51,29 @@ fn default_socket_path() -> PathBuf {
 }
 
 fn main() -> std::io::Result<()> {
-    let state_path = default_state_path();
-    let socket_path = default_socket_path();
-    let dry_run = env::var("TST_DRY_RUN").map(|v| v == "1").unwrap_or(true);
     let dev_sandbox = env::var("TST_DEV_SANDBOX")
         .map(|v| v == "1")
         .unwrap_or(false);
+    let sentry_dsn = env::var("TST_SENTRY_DSN")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| {
+            option_env!("SENTRY_DSN_DAEMON")
+                .or(option_env!("SENTRY_DSN"))
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(String::from)
+        });
+    let _sentry_guard = sentry_dsn.map(|dsn| {
+        let mut opts = sentry::ClientOptions::default();
+        opts.release = Some(format!("tst-daemon@{}", env!("CARGO_PKG_VERSION")).into());
+        opts.environment = Some(if dev_sandbox { "dev" } else { "production" }.into());
+        opts.attach_stacktrace = true;
+        sentry::init((dsn, opts))
+    });
+    let state_path = default_state_path();
+    let socket_path = default_socket_path();
+    let dry_run = env::var("TST_DRY_RUN").map(|v| v == "1").unwrap_or(true);
     let parent_pid = env::var("TST_PARENT_PID")
         .ok()
         .and_then(|s| s.parse::<u32>().ok());

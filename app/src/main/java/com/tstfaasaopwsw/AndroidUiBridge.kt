@@ -278,6 +278,61 @@ internal class AndroidUiBridge(
         activity.resetSitePermissions(origin)
 
     @JavascriptInterface
+    fun cloudGetStatusJson(): String = FirebaseCloud.getStatusJson(activity)
+
+    @JavascriptInterface
+    fun cloudSignUp(email: String, password: String) {
+        FirebaseCloud.signUp(activity, email, password) { statusJson, error ->
+            activity.emitUiEvent(
+                "cloud-auth-result",
+                JSONObject()
+                    .put("status", JSONObject(statusJson))
+                    .put("error", error ?: JSONObject.NULL),
+            )
+        }
+    }
+
+    @JavascriptInterface
+    fun cloudSignIn(email: String, password: String) {
+        FirebaseCloud.signIn(activity, email, password) { statusJson, error ->
+            activity.emitUiEvent(
+                "cloud-auth-result",
+                JSONObject()
+                    .put("status", JSONObject(statusJson))
+                    .put("error", error ?: JSONObject.NULL),
+            )
+        }
+    }
+
+    @JavascriptInterface
+    fun cloudSignOut(): String = FirebaseCloud.signOut(activity)
+
+    @JavascriptInterface
+    fun cloudUpdatePrefsJson(patchJson: String): String {
+        val obj = runCatching { JSONObject(patchJson) }.getOrNull() ?: JSONObject()
+        val apiUrl = if (obj.has("apiUrl")) obj.optString("apiUrl") else null
+        val enabled = if (obj.has("telemetryEnabled")) obj.optBoolean("telemetryEnabled") else null
+        val titles = if (obj.has("capturePageTitles")) obj.optBoolean("capturePageTitles") else null
+        val excluded = if (obj.has("excludedDomains")) obj.optJSONArray("excludedDomains")?.toString() else null
+        return FirebaseCloud.updatePrefs(activity, apiUrl, enabled, titles, excluded)
+    }
+
+    @JavascriptInterface
+    fun cloudSyncNow() {
+        FirebaseCloud.syncNowAsync(activity) { statusJson ->
+            activity.emitUiEvent(
+                "cloud-sync-result",
+                JSONObject().put("status", JSONObject(statusJson)),
+            )
+        }
+    }
+
+    @JavascriptInterface
+    fun reportOpenTabsJson(payloadJson: String) {
+        activity.handleReportOpenTabs(payloadJson)
+    }
+
+    @JavascriptInterface
     fun closeApp() {
         mainHandler.post {
             activity.finish()

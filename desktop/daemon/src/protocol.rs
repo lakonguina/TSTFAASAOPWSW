@@ -5,6 +5,7 @@
 //! variant duplication.
 
 use serde::{Deserialize, Serialize};
+use tst_core::telemetry::{ActivityEvent, ActivitySample, TelemetryConfig};
 use tst_core::{BlocklistPreset, CoreRpcRequest, CoreRpcResponse, ElementRule, ReconcilePlan};
 
 use crate::apps::InstalledApp;
@@ -22,6 +23,20 @@ pub enum DaemonControlRequest {
     Reconcile,
     DevFastForwardPending,
     DevResetState,
+    SetTelemetryConfig {
+        device_id: String,
+        config: TelemetryConfig,
+    },
+    RecordTelemetrySample {
+        sample: ActivitySample,
+    },
+    PeekTelemetryBatch {
+        max: usize,
+    },
+    AckTelemetryEvents {
+        event_ids: Vec<String>,
+    },
+    FlushTelemetry,
 }
 
 /// Wire request accepted on `/run/tstfaasaopwsw/daemon.sock`.
@@ -52,6 +67,13 @@ pub enum DaemonControlResponse {
     },
     Plan {
         plan: ReconcilePlan,
+    },
+    TelemetryStatus {
+        queued_count: usize,
+    },
+    TelemetryBatch {
+        events: Vec<ActivityEvent>,
+        queued_count: usize,
     },
 }
 

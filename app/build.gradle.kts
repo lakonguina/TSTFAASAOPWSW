@@ -6,6 +6,14 @@ plugins {
     id("com.android.application") // Kotlin intégré depuis AGP 9
 }
 
+val hasGoogleServices = file("google-services.json").exists()
+if (hasGoogleServices) {
+    apply(plugin = "com.google.gms.google-services")
+}
+val sentryDsn = (project.findProperty("sentryDsn") as String?)
+    ?: System.getenv("SENTRY_DSN")
+    ?: ""
+
 // Secrets de signature chargés depuis keystore.properties (hors git).
 // Absent (ex. clone sans secrets) -> build release non signé, sans planter.
 val keystorePropsFile = rootProject.file("keystore.properties")
@@ -22,9 +30,10 @@ android {
         applicationId = "com.tstfaasaopwsw"
         minSdk = 24
         targetSdk = 34
-        // En CI : ./gradlew assembleRelease -PversionCode=21 (dérivé du tag vN).
-        versionCode = (project.findProperty("versionCode") as String?)?.toIntOrNull() ?: 21
-        versionName = ((project.findProperty("versionCode") as String?)?.toIntOrNull() ?: 21).toString()
+        // En CI : ./gradlew assembleRelease -PversionCode=22 (dérivé du tag vN).
+        versionCode = (project.findProperty("versionCode") as String?)?.toIntOrNull() ?: 22
+        versionName = ((project.findProperty("versionCode") as String?)?.toIntOrNull() ?: 22).toString()
+        buildConfigField("String", "SENTRY_DSN", "\"${sentryDsn.replace("\"", "\\\"")}\"")
 
         // Bibliothèques natives Rust (tst_core_ffi) : arm64 pour le téléphone réel,
         // x86_64 ajouté en debug uniquement pour l'émulateur.
@@ -93,6 +102,11 @@ dependencies {
 
     // Shared Rust CORE bindings via UniFFI + JNA.
     implementation("net.java.dev.jna:jna:5.15.0@aar")
+
+    // Firebase Auth (cross-device account) + Sentry (unified Kotlin/NDK crash & perf observability).
+    implementation(platform("com.google.firebase:firebase-bom:35.3.0"))
+    implementation("com.google.firebase:firebase-auth")
+    implementation("io.sentry:sentry-android:8.69.1")
 
     testImplementation("junit:junit:4.13.2")
     testImplementation("net.java.dev.jna:jna:5.15.0")

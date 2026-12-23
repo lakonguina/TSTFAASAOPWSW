@@ -1,0 +1,424 @@
+package com.tstfaasaopwsw
+
+import android.app.usage.UsageEvents
+import android.app.usage.UsageStatsManager
+import android.content.Context
+import android.os.Build
+import android.os.PowerManager
+import com.google.firebase.Firebase
+import com.google.firebase.FirebaseApp
+import com.google.firebase.auth.auth
+import com.tstfaasaopwsw.core.FfiTelemetryTracker
+import io.sentry.ITransaction
+import io.sentry.Sentry
+import io.sentry.android.core.SentryAndroid
+import io.sentry.protocol.User
+import java.io.File
+import java.net.HttpURLConnection
+import java.net.URL
+import java.util.TimeZone
+import java.util.UUID
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import org.json.JSONArray
+import org.json.JSONObject
+
+/**
+ * Android Sentry observability (Kotlin + ANR + NDK Rust crashes + cold-start perf),
+ * Firebase Auth, and shared-Rust (`FfiTelemetryTracker`) cross-device activity sync.
+ *
+ * Gracefully degrades to a no-op if `google-services.json` or `SENTRY_DSN` is absent.
+ */
+object FirebaseCloud {
+
+    private const val PREFS_NAME = "tst_cloud_prefs"
+    private const val DEFAULT_API_URL = "https://europe-west1-tstfaasaopwsw.cloudfunctions.net/api"
+    private const val KEY_DEVICE_ID = "device_id"
+    private const val KEY_API_URL = "api_url"
+    private const val KEY_TELEMETRY_ENABLED = "telemetry_enabled"
+    private const val KEY_CAPTURE_TITLES = "capture_titles"
+    private const val KEY_EXCLUDED_DOMAINS = "excluded_domains"
+    private const val KEY_LAST_SYNC_MS = "last_sync_ms"
+
+    private val ioExecutor = Executors.newSingleThreadExecutor()
+    @Volatile private var tracker: FfiTelemetryTracker? = null
+    @Volatile private var coldStartTx: ITransaction? = null
+    @Volatile private var lastSyncError: String? = null
+
+    fun isFirebaseReady(context: Context): Boolean =
+        runCatching { FirebaseApp.getApps(context.applicationContext).isNotEmpty() }
+            .getOrDefault(false)
+
+    fun initObservability(context: Context) {
+        val appCtx = context.applicationContext
+        val dsn = BuildConfig.SENTRY_DSN.trim()
+        if (dsn.isNotEmpty() && !Sentry.isEnabled()) {
+            runCatching {
+                SentryAndroid.init(appCtx) { options ->
+                    options.dsn = dsn
+                    options.release = "tstfaasaopwsw-android@${BuildConfig.VERSION_NAME}"
+                    options.environment = if (BuildConfig.DEBUG) "dev" else "production"
+                    options.tracesSampleRate = if (BuildConfig.DEBUG) 1.0 else 0.1
+                    options.isAnrEnabled = true
+                    options.isEnableNdk = true
+                    options.isAttachStacktrace = true
+                    options.setTag("platform", "android")
+                }
+                val uid = if (isFirebaseReady(appCtx)) {
+                    runCatching { Firebase.auth.currentUser?.uid }.getOrNull()
+                } else {
+                    null
+                }
+                if (!uid.isNullOrBlank()) {
+                    Sentry.setUser(User().apply { id = uid })
+                }
+                coldStartTx = Sentry.startTransaction("browser_cold_start", "app.start")
+            }
+        }
+        ensureTracker(appCtx)
+    }
+
+    fun markUiReady() {
+        runCatching {
+            coldStartTx?.finish()
+            coldStartTx = null
+        }
+    }
+
+    fun recordNonFatal(context: Context, throwable: Throwable, tag: String = "") {
+        if (!Sentry.isEnabled()) return
+        runCatching {
+            Sentry.withScope { scope ->
+                if (tag.isNotBlank()) scope.setTag("area", tag)
+                scope.setTag("device_id", deviceId(context))
+                Sentry.captureException(throwable)
+            }
+        }
+    }
+
+    private fun prefs(context: Context) =
+        context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+
+    private fun resolvedApiUrl(context: Context): String {
+        val saved = prefs(context).getString(KEY_API_URL, null)?.trim().orEmpty()
+        return (if (saved.isNotEmpty()) saved else DEFAULT_API_URL).trimEnd('/')
+    }
+
+    private fun deviceId(context: Context): String {
+        val p = prefs(context)
+        val existing = p.getString(KEY_DEVICE_ID, null)
+        if (!existing.isNullOrBlank()) return existing
+        val model = Build.MODEL.lowercase().replace(Regex("[^a-z0-9]"), "").take(16)
+        val created = "android-${model.ifEmpty { "device" }}-${UUID.randomUUID().toString().take(8)}"
+        p.edit().putString(KEY_DEVICE_ID, created).apply()
+        return created
+    }
+
+    private fun ensureTracker(context: Context): FfiTelemetryTracker? {
+        tracker?.let { return it }
+        return synchronized(this) {
+            tracker ?: runCatching {
+                val queuePath = File(context.applicationContext.filesDir, "telemetry_queue.json").absolutePath
+                val created = FfiTelemetryTracker.open(deviceId(context), queuePath)
+                pushConfigToTracker(context, created)
+                tracker = created
+                created
+            }.getOrNull()
+        }
+    }
+
+    private fun pushConfigToTracker(context: Context, target: FfiTelemetryTracker) {
+        val p = prefs(context)
+        val signedIn = isFirebaseReady(context) && runCatching { Firebase.auth.currentUser != null }.getOrDefault(false)
+        val enabled = signedIn && p.getBoolean(KEY_TELEMETRY_ENABLED, false)
+        val captureTitles = p.getBoolean(KEY_CAPTURE_TITLES, true)
+        val excluded = parseExcluded(p.getString(KEY_EXCLUDED_DOMAINS, "[]"))
+        val cfg = JSONObject()
+            .put("enabled", enabled)
+            .put("capturePageTitles", captureTitles)
+            .put("excludedDomains", JSONArray(excluded))
+            .toString()
+        runCatching { target.setConfigJson(cfg) }
+    }
+
+    private fun parseExcluded(raw: String?): List<String> = runCatching {
+        val arr = JSONArray(raw ?: "[]")
+        List(arr.length()) { arr.optString(it).trim().lowercase() }.filter { it.isNotEmpty() }
+    }.getOrDefault(emptyList())
+
+    fun getStatusJson(context: Context): String {
+        val appCtx = context.applicationContext
+        val p = prefs(appCtx)
+        val user = if (isFirebaseReady(appCtx)) runCatching { Firebase.auth.currentUser }.getOrNull() else null
+        val queued = ensureTracker(appCtx)?.let { runCatching { it.queuedCount().toInt() }.getOrDefault(0) } ?: 0
+        val lastSync = p.getLong(KEY_LAST_SYNC_MS, 0L)
+        return JSONObject()
+            .put("signedIn", user != null)
+            .put("uid", user?.uid ?: JSONObject.NULL)
+            .put("email", user?.email ?: JSONObject.NULL)
+            .put("deviceId", deviceId(appCtx))
+            .put("apiUrl", resolvedApiUrl(appCtx))
+            .put("telemetryEnabled", p.getBoolean(KEY_TELEMETRY_ENABLED, false))
+            .put("capturePageTitles", p.getBoolean(KEY_CAPTURE_TITLES, true))
+            .put("excludedDomains", JSONArray(parseExcluded(p.getString(KEY_EXCLUDED_DOMAINS, "[]"))))
+            .put("queuedEvents", queued)
+            .put("lastSyncMs", if (lastSync > 0L) lastSync else JSONObject.NULL)
+            .put("lastSyncError", lastSyncError ?: JSONObject.NULL)
+            .toString()
+    }
+
+    fun signUp(context: Context, email: String, password: String, onDone: (String, String?) -> Unit) {
+        if (!isFirebaseReady(context)) {
+            onDone(getStatusJson(context), "Firebase not configured in this build")
+            return
+        }
+        Firebase.auth.createUserWithEmailAndPassword(email.trim(), password)
+            .addOnCompleteListener { task ->
+                if (task.isSuccessful) {
+                    onSignedIn(context)
+                    onDone(getStatusJson(context), null)
+                } else {
+                    onDone(getStatusJson(context), task.exception?.localizedMessage ?: "Sign up failed")
+                }
+            }
+    }
+
+    fun signIn(context: Context, email: String, password: String, onDone: (String, String?) -> Unit) {
+        if (!isFirebaseReady(context)) {
+            onDone(getStatusJson(context), "Firebase not configured in this build")
+            return
+        }
+        Firebase.auth.signInWithEmailAndPassword(email.trim(), password)
+            .addOnCompleteListener { task ->
+                if (task.isSuccessful) {
+                    onSignedIn(context)
+                    onDone(getStatusJson(context), null)
+                } else {
+                    onDone(getStatusJson(context), task.exception?.localizedMessage ?: "Sign in failed")
+                }
+            }
+    }
+
+    fun signOut(context: Context): String {
+        val appCtx = context.applicationContext
+        ensureTracker(appCtx)?.let { runCatching { it.flushAll() } }
+        if (isFirebaseReady(appCtx)) {
+            runCatching { Firebase.auth.signOut() }
+        }
+        if (Sentry.isEnabled()) {
+            runCatching { Sentry.setUser(null) }
+        }
+        lastSyncError = null
+        ensureTracker(appCtx)?.let { pushConfigToTracker(appCtx, it) }
+        return getStatusJson(appCtx)
+    }
+
+    private fun onSignedIn(context: Context) {
+        val appCtx = context.applicationContext
+        prefs(appCtx).edit().putBoolean(KEY_TELEMETRY_ENABLED, true).apply()
+        runCatching {
+            val uid = Firebase.auth.currentUser?.uid
+            if (Sentry.isEnabled() && !uid.isNullOrBlank()) {
+                Sentry.setUser(User().apply { id = uid })
+            }
+        }
+        ensureTracker(appCtx)?.let { pushConfigToTracker(appCtx, it) }
+        ioExecutor.execute { registerDeviceSync(appCtx) }
+    }
+
+    fun updatePrefs(
+        context: Context,
+        apiUrl: String?,
+        telemetryEnabled: Boolean?,
+        capturePageTitles: Boolean?,
+        excludedDomainsJson: String?,
+    ): String {
+        val appCtx = context.applicationContext
+        val ed = prefs(appCtx).edit()
+        if (apiUrl != null) ed.putString(KEY_API_URL, apiUrl.trim().trimEnd('/'))
+        if (telemetryEnabled != null) ed.putBoolean(KEY_TELEMETRY_ENABLED, telemetryEnabled)
+        if (capturePageTitles != null) ed.putBoolean(KEY_CAPTURE_TITLES, capturePageTitles)
+        if (excludedDomainsJson != null) ed.putString(KEY_EXCLUDED_DOMAINS, excludedDomainsJson)
+        ed.apply()
+        ensureTracker(appCtx)?.let { pushConfigToTracker(appCtx, it) }
+        ioExecutor.execute { pushProfilePrefs(appCtx) }
+        return getStatusJson(appCtx)
+    }
+
+    fun recordSample(
+        context: Context,
+        browserInForeground: Boolean,
+        activeTabUrl: String?,
+        activeTabTitle: String?,
+        activeTabIncognito: Boolean,
+        openTabs: List<Triple<String, String, Boolean>>,
+    ) {
+        val appCtx = context.applicationContext
+        val t = ensureTracker(appCtx) ?: return
+        val pm = appCtx.getSystemService(Context.POWER_SERVICE) as? PowerManager
+        val isIdle = pm != null && !pm.isInteractive
+        val fgApp = if (browserInForeground) {
+            Pair(appCtx.packageName, "TSTFAASAOPWSW")
+        } else {
+            detectForegroundAppPackage(appCtx)?.let { Pair(it, it) }
+        }
+
+        val sample = JSONObject()
+            .put("isUserIdle", isIdle)
+            .put("timezone", TimeZone.getDefault().id)
+        if (fgApp != null) {
+            sample.put(
+                "activeApp",
+                JSONObject().put("appId", fgApp.first).put("appLabel", fgApp.second),
+            )
+            sample.put(
+                "openApps",
+                JSONArray().put(JSONObject().put("appId", fgApp.first).put("appLabel", fgApp.second)),
+            )
+        }
+        if (browserInForeground && !activeTabUrl.isNullOrBlank()) {
+            sample.put(
+                "activeTab",
+                JSONObject()
+                    .put("url", activeTabUrl)
+                    .put("title", activeTabTitle.orEmpty())
+                    .put("incognito", activeTabIncognito),
+            )
+        }
+        val tabsArr = JSONArray()
+        for ((url, title, incog) in openTabs) {
+            tabsArr.put(JSONObject().put("url", url).put("title", title).put("incognito", incog))
+        }
+        sample.put("openTabs", tabsArr)
+        ioExecutor.execute { runCatching { t.recordSampleJson(sample.toString()) } }
+    }
+
+    fun syncNowAsync(context: Context, onDone: ((String) -> Unit)? = null) {
+        val appCtx = context.applicationContext
+        ioExecutor.execute {
+            syncBlocking(appCtx)
+            onDone?.invoke(getStatusJson(appCtx))
+        }
+    }
+
+    private fun detectForegroundAppPackage(context: Context): String? {
+        if (!AppUsage.hasPermission(context)) return null
+        return runCatching {
+            val usm = context.getSystemService(Context.USAGE_STATS_SERVICE) as UsageStatsManager
+            val now = System.currentTimeMillis()
+            val events = usm.queryEvents(now - 60_000L, now)
+            val ev = UsageEvents.Event()
+            var latestPkg: String? = null
+            while (events.hasNextEvent()) {
+                events.getNextEvent(ev)
+                if (ev.eventType == UsageEvents.Event.ACTIVITY_RESUMED) {
+                    latestPkg = ev.packageName
+                }
+            }
+            latestPkg
+        }.getOrNull()
+    }
+
+    private fun fetchIdTokenBlocking(context: Context): String? {
+        if (!isFirebaseReady(context)) return null
+        val user = Firebase.auth.currentUser ?: return null
+        val latch = java.util.concurrent.CountDownLatch(1)
+        var token: String? = null
+        user.getIdToken(false).addOnCompleteListener { task ->
+            if (task.isSuccessful) token = task.result?.token
+            latch.countDown()
+        }
+        latch.await(10, TimeUnit.SECONDS)
+        return token
+    }
+
+    private fun registerDeviceSync(context: Context) {
+        val api = resolvedApiUrl(context)
+        if (api.isEmpty()) return
+        val token = fetchIdTokenBlocking(context) ?: return
+        val body = JSONObject()
+            .put("deviceId", deviceId(context))
+            .put("name", "${Build.MANUFACTURER} ${Build.MODEL}".trim())
+            .put("platform", "android")
+            .put("osVersion", "Android ${Build.VERSION.RELEASE} (SDK ${Build.VERSION.SDK_INT})")
+            .put("appVersion", BuildConfig.VERSION_NAME)
+            .put("timezone", TimeZone.getDefault().id)
+            .toString()
+        postJson("$api/v1/devices/register", "POST", token, body)
+    }
+
+    private fun pushProfilePrefs(context: Context) {
+        val p = prefs(context)
+        val api = resolvedApiUrl(context)
+        if (api.isEmpty()) return
+        val token = fetchIdTokenBlocking(context) ?: return
+        val body = JSONObject()
+            .put("timezone", TimeZone.getDefault().id)
+            .put("telemetryEnabled", p.getBoolean(KEY_TELEMETRY_ENABLED, false))
+            .put("capturePageTitles", p.getBoolean(KEY_CAPTURE_TITLES, true))
+            .put("excludedDomains", JSONArray(parseExcluded(p.getString(KEY_EXCLUDED_DOMAINS, "[]"))))
+            .toString()
+        postJson("$api/v1/profile", "PATCH", token, body)
+    }
+
+    private fun syncBlocking(context: Context) {
+        val p = prefs(context)
+        val api = resolvedApiUrl(context)
+        val t = ensureTracker(context) ?: return
+        if (api.isEmpty()) return
+        val token = fetchIdTokenBlocking(context) ?: return
+        runCatching {
+            t.flushAll()
+            val batchRaw = t.peekBatchJson(500u)
+            val events = JSONArray(batchRaw)
+            if (events.length() == 0) {
+                p.edit().putLong(KEY_LAST_SYNC_MS, System.currentTimeMillis()).apply()
+                lastSyncError = null
+                return
+            }
+            val payload = JSONObject()
+                .put("deviceId", deviceId(context))
+                .put("platform", "android")
+                .put("appVersion", BuildConfig.VERSION_NAME)
+                .put("osVersion", "Android ${Build.VERSION.RELEASE}")
+                .put("events", events)
+                .toString()
+            val resp = postJson("$api/v1/activity/sync", "POST", token, payload)
+                ?: throw IllegalStateException("Sync request failed")
+            val accepted = resp.optJSONArray("acceptedIds")
+            val ids = if (accepted != null) {
+                List(accepted.length()) { accepted.optString(it) }
+            } else {
+                List(events.length()) { events.getJSONObject(it).optString("eventId") }
+            }
+            t.ackEvents(ids)
+            p.edit().putLong(KEY_LAST_SYNC_MS, System.currentTimeMillis()).apply()
+            lastSyncError = null
+        }.onFailure { err ->
+            lastSyncError = err.message ?: "Sync failed"
+            recordNonFatal(context, err, "cloud_sync")
+        }
+    }
+
+    private fun postJson(urlStr: String, method: String, bearer: String, body: String): JSONObject? {
+        return runCatching {
+            val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+                requestMethod = method
+                connectTimeout = 10_000
+                readTimeout = 15_000
+                doOutput = true
+                setRequestProperty("Content-Type", "application/json; charset=utf-8")
+                setRequestProperty("Authorization", "Bearer $bearer")
+            }
+            conn.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
+            val code = conn.responseCode
+            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+            val text = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
+            conn.disconnect()
+            if (code !in 200..299) {
+                throw IllegalStateException("HTTP $code: $text")
+            }
+            if (text.isBlank()) JSONObject() else JSONObject(text)
+        }.getOrNull()
+    }
+}

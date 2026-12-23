@@ -85,7 +85,17 @@ jobs:
               "${KS_STORE_PASS}" "${KS_KEY_ALIAS}" "${KS_KEY_PASS}" > keystore.properties
           fi
 
+      - name: Decode Firebase google-services.json (when secret is configured)
+        env:
+          GS_B64: ${{ secrets.GOOGLE_SERVICES_JSON_BASE64 }}
+        run: |
+          if [ -n "${GS_B64}" ]; then
+            printf '%s' "${GS_B64}" | tr -d '[:space:]"'\''' | base64 --ignore-garbage -d > app/google-services.json
+          fi
+
       - name: Build signed APK (versionCode from tag)
+        env:
+          SENTRY_DSN: ${{ secrets.SENTRY_DSN_ANDROID }}
         run: |
           chmod +x gradlew
           ./gradlew assembleRelease -PversionCode=${GITHUB_REF_NAME#v}

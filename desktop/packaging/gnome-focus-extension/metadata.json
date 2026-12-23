@@ -1,0 +1,7 @@
+{
+  "uuid": "tst-focus-bridge@tstfaasaopwsw.dev",
+  "name": "TSTFAASAOPWSW Focus Bridge",
+  "description": "Writes the focused application WM class to ~/.cache/tstfaasaopwsw/active-window.json for local screen-time accuracy under GNOME Wayland.",
+  "shell-version": ["45", "46", "47", "48"],
+  "version": 1
+}

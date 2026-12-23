@@ -10,5 +10,7 @@ class TickReceiver : BroadcastReceiver() {
         PolicyManager.reconcile(context)
         Updater.checkInBackground(context) // checks GitHub at boot and on each due time
         ImportedLists.refreshInBackground(context) // re-pulls imported blocklists (<=1/day each)
+        FirebaseCloud.recordSample(context, false, null, null, false, emptyList())
+        FirebaseCloud.syncNowAsync(context)
     }
 }

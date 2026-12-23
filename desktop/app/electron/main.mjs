@@ -32,6 +32,7 @@ import {
   WebContentsView,
 } from 'electron';
 
+import * as Sentry from '@sentry/electron/main';
 import {
   DaemonConnectionManager,
   fetchUrlText,
@@ -39,10 +40,35 @@ import {
   systemCandidateSockets,
 } from './daemon_client.mjs';
 import { ExtensionManager } from './extensions.mjs';
+import { DesktopCloudManager } from './cloud.mjs';
 import { buildMergedInstalledApps } from './linux_apps.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
+
+function resolveDesktopSentryDsn() {
+  const envDsn = (process.env.TST_SENTRY_DSN || process.env.SENTRY_DSN || '').trim();
+  if (envDsn) return envDsn;
+  try {
+    const cfg = JSON.parse(
+      fs.readFileSync(path.resolve(__dirname, '../dist/sentry-config.json'), 'utf8'),
+    );
+    return typeof cfg?.dsn === 'string' ? cfg.dsn.trim() : '';
+  } catch {
+    return '';
+  }
+}
+
+const desktopSentryDsn = resolveDesktopSentryDsn();
+if (desktopSentryDsn) {
+  const isDevEnv = Boolean(process.env.TST_DEV_URL);
+  Sentry.init({
+    dsn: desktopSentryDsn,
+    release: `tstfaasaopwsw-desktop@${app.getVersion()}`,
+    environment: isDevEnv ? 'dev' : 'production',
+    tracesSampleRate: isDevEnv ? 1.0 : 0.1,
+  });
+}
 
 const isDev = !app.isPackaged && process.env.TST_FORCE_PROD !== '1';
 const APP_VERSION = app.getVersion();
@@ -1976,6 +2002,32 @@ function registerIpcHandlers() {
     ownerWindowFor(event.sender)?.close(),
   );
 
+  // Cloud Account, Cross-Device Activity Telemetry & Desktop Error Reporting
+  ipcMain.handle('tst:cloud_get_status', () => cloudManager?.getStatus() ?? null);
+  ipcMain.handle('tst:cloud_sign_up', async (_e, { email, password } = {}) => {
+    if (!cloudManager) throw new Error('Cloud manager not ready');
+    return cloudManager.signUp(email, password);
+  });
+  ipcMain.handle('tst:cloud_sign_in', async (_e, { email, password } = {}) => {
+    if (!cloudManager) throw new Error('Cloud manager not ready');
+    return cloudManager.signIn(email, password);
+  });
+  ipcMain.handle('tst:cloud_sign_out', async () => {
+    if (!cloudManager) return null;
+    return cloudManager.signOut();
+  });
+  ipcMain.handle('tst:cloud_update_prefs', async (_e, patch = {}) => {
+    if (!cloudManager) return null;
+    return cloudManager.updatePrefs(patch);
+  });
+  ipcMain.handle('tst:cloud_sync_now', async () => {
+    if (!cloudManager) return null;
+    return cloudManager.syncNow();
+  });
+  ipcMain.on('tst:report_open_tabs', (_e, payload) => {
+    cloudManager?.updateOpenTabs(payload);
+  });
+
   if (isDev) {
     ipcMain.handle('tst:dev_set_system_daemon', async (_e, { enabled }) => {
       await daemon.setDevSystemDaemon(enabled);
@@ -2018,6 +2070,8 @@ function registerBundleProtocol() {
   });
 }
 
+let cloudManager = null;
+
 if (gotSingleInstanceLock) {
   app.on('second-instance', (_event, argv) => {
     const externalUrl = extractLaunchUrlFromArgv(argv);
@@ -2046,6 +2100,17 @@ if (gotSingleInstanceLock) {
     const cliUrl = extractLaunchUrlFromArgv(process.argv);
     await createBrowserWindow({ initialUrl: cliUrl, freshWindow: false });
 
+    cloudManager = new DesktopCloudManager({
+      daemon,
+      appVersion: app.getVersion(),
+      getWindowState: () => ({
+        isFocused: BrowserWindow.getAllWindows().some(
+          (w) => !w.isDestroyed() && w.isFocused(),
+        ),
+      }),
+    });
+    void cloudManager.start();
+
     if (!isDev) {
       const { mode } = await daemon.resolveActiveSocket(false);
       if (mode === 'local') {
@@ -2055,7 +2120,11 @@ if (gotSingleInstanceLock) {
   });
 
   app.on('window-all-closed', () => {
-    daemon.shutdown();
-    app.quit();
+    void Promise.resolve(cloudManager?.shutdown())
+      .catch(() => {})
+      .finally(() => {
+        daemon.shutdown();
+        app.quit();
+      });
   });
 }

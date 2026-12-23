@@ -8,6 +8,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Mutex};
 
+use tst_core::telemetry::{ActivityPlatform, ActivitySample, ActivityTracker, TelemetryConfig};
 use tst_core::{
     blocklist_presets as core_presets, default_services as core_services,
     element_catalog as core_elements, format_delay as core_format_delay,
@@ -784,6 +785,92 @@ impl CoreStore {
                 detail: e.to_string(),
             })?;
         self.mutate(|s| *s = Store::from_state(state))
+    }
+}
+
+/// Shared Rust activity telemetry tracker exposed to Android via UniFFI.
+#[derive(uniffi::Object)]
+pub struct FfiTelemetryTracker {
+    inner: Mutex<ActivityTracker>,
+    queue_path: Option<PathBuf>,
+}
+
+#[uniffi::export]
+impl FfiTelemetryTracker {
+    #[uniffi::constructor]
+    pub fn open(device_id: String, queue_path: String) -> Result<Arc<Self>, CoreError> {
+        let path = PathBuf::from(&queue_path);
+        let mut tracker = ActivityTracker::new(
+            device_id,
+            ActivityPlatform::Android,
+            TelemetryConfig::default(),
+        );
+        let _ = tracker.load_queue(&path);
+        Ok(Arc::new(Self {
+            inner: Mutex::new(tracker),
+            queue_path: Some(path),
+        }))
+    }
+
+    pub fn set_config_json(&self, config_json: String) -> Result<(), CoreError> {
+        let cfg: TelemetryConfig =
+            serde_json::from_str(&config_json).map_err(|e| CoreError::Serialization {
+                detail: e.to_string(),
+            })?;
+        let mut guard = self.inner.lock().map_err(|_| CoreError::LockPoisoned)?;
+        guard.set_config(cfg, time::now_ms());
+        if let Some(ref p) = self.queue_path {
+            let _ = guard.save_queue(p);
+        }
+        Ok(())
+    }
+
+    pub fn record_sample_json(&self, sample_json: String) -> Result<u32, CoreError> {
+        let sample: ActivitySample =
+            serde_json::from_str(&sample_json).map_err(|e| CoreError::Serialization {
+                detail: e.to_string(),
+            })?;
+        let mut guard = self.inner.lock().map_err(|_| CoreError::LockPoisoned)?;
+        let emitted = guard.record_sample(time::now_ms(), &sample);
+        if emitted > 0 {
+            if let Some(ref p) = self.queue_path {
+                let _ = guard.save_queue(p);
+            }
+        }
+        Ok(emitted as u32)
+    }
+
+    pub fn flush_all(&self) -> Result<u32, CoreError> {
+        let mut guard = self.inner.lock().map_err(|_| CoreError::LockPoisoned)?;
+        let emitted = guard.flush_all(time::now_ms());
+        if let Some(ref p) = self.queue_path {
+            let _ = guard.save_queue(p);
+        }
+        Ok(emitted as u32)
+    }
+
+    pub fn peek_batch_json(&self, max_events: u32) -> Result<String, CoreError> {
+        let guard = self.inner.lock().map_err(|_| CoreError::LockPoisoned)?;
+        let batch = guard.peek_batch(max_events as usize);
+        serde_json::to_string(&batch).map_err(|e| CoreError::Serialization {
+            detail: e.to_string(),
+        })
+    }
+
+    pub fn ack_events(&self, event_ids: Vec<String>) -> Result<u32, CoreError> {
+        let mut guard = self.inner.lock().map_err(|_| CoreError::LockPoisoned)?;
+        let removed = guard.ack_events(&event_ids);
+        if removed > 0 {
+            if let Some(ref p) = self.queue_path {
+                let _ = guard.save_queue(p);
+            }
+        }
+        Ok(removed as u32)
+    }
+
+    pub fn queued_count(&self) -> Result<u32, CoreError> {
+        let guard = self.inner.lock().map_err(|_| CoreError::LockPoisoned)?;
+        Ok(guard.queued_count() as u32)
     }
 }
 

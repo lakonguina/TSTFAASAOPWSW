@@ -3,7 +3,7 @@
   "productName": "TSTFAASAOPWSW",
   "desktopName": "tst-desktop.desktop",
   "private": true,
-  "version": "0.6.1",
+  "version": "0.7.0",
   "description": "Self-commitment browser and app/domain blocker powered by Chromium and Rust",
   "homepage": "https://github.com/lakonguina/TSTFAASAOPWSW",
   "author": "lakonguina <laury.akonguina@icloud.com>",
@@ -15,6 +15,9 @@
     "build:daemon": "cargo build --release --manifest-path ../../Cargo.toml -p tst_daemon && chmod 0755 ../../target/release/tst_daemon",
     "dist": "pnpm run build:daemon && pnpm run build && electron-builder --linux deb AppImage",
     "dist:deb": "pnpm run build:daemon && pnpm run build && electron-builder --linux deb"
+  },
+  "dependencies": {
+    "@sentry/electron": "^8.6.0"
   },
   "devDependencies": {
     "electron": "^35.1.5",

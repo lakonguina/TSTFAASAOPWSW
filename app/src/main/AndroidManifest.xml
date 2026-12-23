@@ -31,6 +31,12 @@
         android:supportsRtl="true"
         android:theme="@style/Theme.Forcelist">
 
+        <!-- Sentry is initialized programmatically in FirebaseCloud.initObservability()
+             only when BuildConfig.SENTRY_DSN is configured (safe for open-source forks). -->
+        <meta-data
+            android:name="io.sentry.auto-init"
+            android:value="false" />
+
         <!-- Navigateur Chromium unifié (Lit Chrome Material 3 WebUI + onglets WebView natifs).
              PolicyManager l'impose comme navigateur par défaut non contournable. -->
         <activity

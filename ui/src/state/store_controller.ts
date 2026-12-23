@@ -9,6 +9,7 @@
 import type {HostBridge, NativeTabEvent} from '../bridge/host_bridge.ts';
 import type {
   BrowserTab,
+  CloudAccountStatus,
   ColorMode,
   CoreMeta,
   DevicePreset,
@@ -220,6 +221,15 @@ export class StoreController {
   // Chrome `tst://settings` state
   settingsSection: SettingsSection = 'commitment';
   updateStatus = '';
+
+  // Cloud Account & Cross-Device Activity Telemetry state
+  cloudStatus: CloudAccountStatus | null = null;
+  cloudBusy = false;
+  cloudError = '';
+  cloudEmailDraft = '';
+  cloudPasswordDraft = '';
+  cloudApiUrlDraft = '';
+  cloudExcludedDraft = '';
 
   // Modal dialog & ephemeral feedback
   dialog: ModalDialogState = {kind: 'none'};
@@ -567,7 +577,7 @@ export class StoreController {
     this.isSecondaryWindow = params.get('freshWindow') === '1';
     const launchUrlParam = params.get('initialUrl');
 
-    const [hostInfo, meta, snapshot, installedApps, extensions, sitePerms] =
+    const [hostInfo, meta, snapshot, installedApps, extensions, sitePerms, cloudStatus] =
       await Promise.all([
         this.bridge.getHostInfo(),
         this.bridge.getMeta(),
@@ -577,6 +587,7 @@ export class StoreController {
         this.bridge
           .getSitePermissions()
           .catch((): SitePermissionsSnapshot => ({defaults: {}, overrides: {}})),
+        this.bridge.cloudGetStatus().catch((): CloudAccountStatus | null => null),
       ]);
 
     this.hostInfo = hostInfo;
@@ -585,6 +596,7 @@ export class StoreController {
     this.installedApps = installedApps;
     this.extensions = extensions;
     this.sitePermissions = sitePerms;
+    this.applyCloudStatus(cloudStatus);
 
     void this.bridge.setBrowserPrefs({
       askDownloadPath: this.askDownloadPath,
@@ -743,8 +755,131 @@ export class StoreController {
       this.onSecondTick();
     }, 1000);
 
+    window.setInterval(() => {
+      this.reportOpenTabsForTelemetry();
+    }, 15_000);
+
     this.initialized = true;
     this.notify();
+  }
+
+  private applyCloudStatus(status: CloudAccountStatus | null): void {
+    this.cloudStatus = status;
+    if (status) {
+      this.cloudApiUrlDraft = status.apiUrl;
+      this.cloudExcludedDraft = status.excludedDomains.join(', ');
+    }
+  }
+
+  private reportOpenTabsForTelemetry(): void {
+    if (!this.cloudStatus?.signedIn || !this.cloudStatus.telemetryEnabled) {
+      return;
+    }
+    const active = this.activeTab;
+    const activeTab =
+      active && isNavigableWebUrl(active.url)
+        ? {
+            url: active.url,
+            title: active.title,
+            incognito: active.incognito,
+          }
+        : null;
+    const openTabs = this.tabs
+      .filter((t) => isNavigableWebUrl(t.url))
+      .map((t) => ({
+        url: t.url,
+        title: t.title,
+        incognito: t.incognito,
+      }));
+    this.bridge.reportOpenTabs({activeTab, openTabs});
+  }
+
+  async cloudAuthenticate(mode: 'signin' | 'signup'): Promise<void> {
+    const email = this.cloudEmailDraft.trim();
+    const password = this.cloudPasswordDraft;
+    if (!email || password.length < 6) {
+      this.cloudError = 'Enter a valid email and a password (min 6 characters).';
+      this.notify();
+      return;
+    }
+    this.cloudBusy = true;
+    this.cloudError = '';
+    this.notify();
+    try {
+      const status =
+        mode === 'signup'
+          ? await this.bridge.cloudSignUp(email, password)
+          : await this.bridge.cloudSignIn(email, password);
+      this.cloudPasswordDraft = '';
+      this.applyCloudStatus(status);
+      this.showToast(
+        mode === 'signup' ? 'Account created & signed in' : 'Signed in',
+      );
+      this.reportOpenTabsForTelemetry();
+    } catch (err) {
+      this.cloudError = err instanceof Error ? err.message : String(err);
+    } finally {
+      this.cloudBusy = false;
+      this.notify();
+    }
+  }
+
+  async cloudSignOut(): Promise<void> {
+    this.cloudBusy = true;
+    this.cloudError = '';
+    this.notify();
+    try {
+      const status = await this.bridge.cloudSignOut();
+      this.applyCloudStatus(status);
+      this.showToast('Signed out');
+    } catch (err) {
+      this.cloudError = err instanceof Error ? err.message : String(err);
+    } finally {
+      this.cloudBusy = false;
+      this.notify();
+    }
+  }
+
+  async cloudUpdatePrefs(patch: {
+    readonly apiUrl?: string;
+    readonly telemetryEnabled?: boolean;
+    readonly capturePageTitles?: boolean;
+    readonly excludedDomains?: readonly string[];
+  }): Promise<void> {
+    this.cloudBusy = true;
+    this.cloudError = '';
+    this.notify();
+    try {
+      const status = await this.bridge.cloudUpdatePrefs(patch);
+      this.applyCloudStatus(status);
+      this.reportOpenTabsForTelemetry();
+    } catch (err) {
+      this.cloudError = err instanceof Error ? err.message : String(err);
+    } finally {
+      this.cloudBusy = false;
+      this.notify();
+    }
+  }
+
+  async cloudSyncNow(): Promise<void> {
+    this.reportOpenTabsForTelemetry();
+    this.cloudBusy = true;
+    this.cloudError = '';
+    this.notify();
+    try {
+      const status = await this.bridge.cloudSyncNow();
+      this.applyCloudStatus(status);
+      this.showToast(
+        status?.lastSyncError
+          ? `Sync error: ${status.lastSyncError}`
+          : 'Activity synced',
+      );
+    } catch (err) {
+      this.cloudError = err instanceof Error ? err.message : String(err);
+    } finally {
+      this.cloudBusy = false;
+      this.notify();
+    }
   }
 
   dispose(): void {

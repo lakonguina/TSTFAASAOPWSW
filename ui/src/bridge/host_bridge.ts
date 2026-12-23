@@ -9,11 +9,13 @@
 
 import type {
   Bookmark,
+  CloudAccountStatus,
   CoreMeta,
   HostInfo,
   InstalledApp,
   InstalledExtension,
   LiveDownloadProgress,
+  OpenTabsTelemetryPayload,
   PermissionPromptRequest,
   SearchEngineId,
   ServiceDef,
@@ -206,6 +208,20 @@ export interface HostBridge {
   nativeTabPrint(tabId: string): void;
   nativeTabSavePage(tabId: string): void;
 
+  // Cloud Account & Cross-Device Activity Telemetry (PC + Android).
+  cloudGetStatus(): Promise<CloudAccountStatus | null>;
+  cloudSignUp(email: string, password: string): Promise<CloudAccountStatus>;
+  cloudSignIn(email: string, password: string): Promise<CloudAccountStatus>;
+  cloudSignOut(): Promise<CloudAccountStatus | null>;
+  cloudUpdatePrefs(patch: {
+    readonly apiUrl?: string;
+    readonly telemetryEnabled?: boolean;
+    readonly capturePageTitles?: boolean;
+    readonly excludedDomains?: readonly string[];
+  }): Promise<CloudAccountStatus | null>;
+  cloudSyncNow(): Promise<CloudAccountStatus | null>;
+  reportOpenTabs(payload: OpenTabsTelemetryPayload): void;
+
   // DEV sandbox actions (only active when `HostInfo.isDev === true`).
   devSetSystemDaemon(enabled: boolean): Promise<HostInfo>;
   devFastForwardPending(): Promise<Snapshot>;
@@ -255,6 +271,13 @@ interface AndroidJsInterface {
   ): string;
   setDefaultPermissionJson?(permission: string, setting: string): string;
   resetSitePermissionsJson?(origin: string): string;
+  cloudGetStatusJson?(): string;
+  cloudSignUp?(email: string, password: string): void;
+  cloudSignIn?(email: string, password: string): void;
+  cloudSignOut?(): string;
+  cloudUpdatePrefsJson?(patchJson: string): string;
+  cloudSyncNow?(): void;
+  reportOpenTabsJson?(payloadJson: string): void;
   closeApp?(): void;
 }
 
@@ -594,6 +617,31 @@ abstract class BaseHostBridge implements HostBridge {
   nativeTabPrint(_tabId: string): void {}
   nativeTabSavePage(_tabId: string): void {}
 
+  cloudGetStatus(): Promise<CloudAccountStatus | null> {
+    return Promise.resolve(null);
+  }
+  cloudSignUp(_email: string, _password: string): Promise<CloudAccountStatus> {
+    return Promise.reject(new Error('Cloud account unsupported on this host'));
+  }
+  cloudSignIn(_email: string, _password: string): Promise<CloudAccountStatus> {
+    return Promise.reject(new Error('Cloud account unsupported on this host'));
+  }
+  cloudSignOut(): Promise<CloudAccountStatus | null> {
+    return Promise.resolve(null);
+  }
+  cloudUpdatePrefs(_patch: {
+    readonly apiUrl?: string;
+    readonly telemetryEnabled?: boolean;
+    readonly capturePageTitles?: boolean;
+    readonly excludedDomains?: readonly string[];
+  }): Promise<CloudAccountStatus | null> {
+    return Promise.resolve(null);
+  }
+  cloudSyncNow(): Promise<CloudAccountStatus | null> {
+    return Promise.resolve(null);
+  }
+  reportOpenTabs(_payload: OpenTabsTelemetryPayload): void {}
+
   devSetSystemDaemon(_enabled: boolean): Promise<HostInfo> {
     return this.getHostInfo();
   }
@@ -872,6 +920,54 @@ class ElectronHostBridge extends BaseHostBridge {
     return this.bridge.invoke<Snapshot>('dev_reset_state');
   }
 
+  override cloudGetStatus(): Promise<CloudAccountStatus | null> {
+    return this.bridge.invoke<CloudAccountStatus | null>('cloud_get_status');
+  }
+
+  override cloudSignUp(
+    email: string,
+    password: string,
+  ): Promise<CloudAccountStatus> {
+    return this.bridge.invoke<CloudAccountStatus>('cloud_sign_up', {
+      email,
+      password,
+    });
+  }
+
+  override cloudSignIn(
+    email: string,
+    password: string,
+  ): Promise<CloudAccountStatus> {
+    return this.bridge.invoke<CloudAccountStatus>('cloud_sign_in', {
+      email,
+      password,
+    });
+  }
+
+  override cloudSignOut(): Promise<CloudAccountStatus | null> {
+    return this.bridge.invoke<CloudAccountStatus | null>('cloud_sign_out');
+  }
+
+  override cloudUpdatePrefs(patch: {
+    readonly apiUrl?: string;
+    readonly telemetryEnabled?: boolean;
+    readonly capturePageTitles?: boolean;
+    readonly excludedDomains?: readonly string[];
+  }): Promise<CloudAccountStatus | null> {
+    return this.bridge.invoke<CloudAccountStatus | null>(
+      'cloud_update_prefs',
+      patch,
+    );
+  }
+
+  override cloudSyncNow(): Promise<CloudAccountStatus | null> {
+    return this.bridge.invoke<CloudAccountStatus | null>('cloud_sync_now');
+  }
+
+  override reportOpenTabs(payload: OpenTabsTelemetryPayload): void {
+    this.bridge.send?.('report_open_tabs', payload as unknown as Record<string, unknown>);
+  }
+
   override subscribe(handlers: HostEventHandlers): () => void {
     const offs = [
       this.bridge.on<NativeTabEvent>('browser:tab-event', (ev) =>
@@ -943,6 +1039,15 @@ class ElectronHostBridge extends BaseHostBridge {
 class AndroidHostBridge extends BaseHostBridge {
   private readonly android: AndroidJsInterface;
   private pendingUpdateResolver: ((msg: string) => void) | null = null;
+  private pendingCloudAuth:
+    | {
+        readonly resolve: (s: CloudAccountStatus) => void;
+        readonly reject: (e: Error) => void;
+      }
+    | null = null;
+  private pendingCloudSync:
+    | ((s: CloudAccountStatus | null) => void)
+    | null = null;
 
   constructor(android: AndroidJsInterface) {
     super();
@@ -1136,6 +1241,72 @@ class AndroidHostBridge extends BaseHostBridge {
     return Promise.resolve();
   }
 
+  override cloudGetStatus(): Promise<CloudAccountStatus | null> {
+    const raw = this.android.cloudGetStatusJson?.();
+    if (!raw) return Promise.resolve(null);
+    return Promise.resolve(JSON.parse(raw) as CloudAccountStatus);
+  }
+
+  override cloudSignUp(
+    email: string,
+    password: string,
+  ): Promise<CloudAccountStatus> {
+    return new Promise((resolve, reject) => {
+      if (!this.android.cloudSignUp) {
+        reject(new Error('Cloud auth unavailable'));
+        return;
+      }
+      this.pendingCloudAuth = {resolve, reject};
+      this.android.cloudSignUp(email, password);
+    });
+  }
+
+  override cloudSignIn(
+    email: string,
+    password: string,
+  ): Promise<CloudAccountStatus> {
+    return new Promise((resolve, reject) => {
+      if (!this.android.cloudSignIn) {
+        reject(new Error('Cloud auth unavailable'));
+        return;
+      }
+      this.pendingCloudAuth = {resolve, reject};
+      this.android.cloudSignIn(email, password);
+    });
+  }
+
+  override cloudSignOut(): Promise<CloudAccountStatus | null> {
+    const raw = this.android.cloudSignOut?.();
+    if (!raw) return Promise.resolve(null);
+    return Promise.resolve(JSON.parse(raw) as CloudAccountStatus);
+  }
+
+  override cloudUpdatePrefs(patch: {
+    readonly apiUrl?: string;
+    readonly telemetryEnabled?: boolean;
+    readonly capturePageTitles?: boolean;
+    readonly excludedDomains?: readonly string[];
+  }): Promise<CloudAccountStatus | null> {
+    const raw = this.android.cloudUpdatePrefsJson?.(JSON.stringify(patch));
+    if (!raw) return Promise.resolve(null);
+    return Promise.resolve(JSON.parse(raw) as CloudAccountStatus);
+  }
+
+  override cloudSyncNow(): Promise<CloudAccountStatus | null> {
+    return new Promise((resolve) => {
+      if (!this.android.cloudSyncNow) {
+        resolve(null);
+        return;
+      }
+      this.pendingCloudSync = resolve;
+      this.android.cloudSyncNow();
+    });
+  }
+
+  override reportOpenTabs(payload: OpenTabsTelemetryPayload): void {
+    this.android.reportOpenTabsJson?.(JSON.stringify(payload));
+  }
+
   override subscribe(handlers: HostEventHandlers): () => void {
     window.__tstOnHostEvent = (eventName: string, payload: unknown) => {
       const p = payload as Record<string, unknown>;
@@ -1156,6 +1327,25 @@ class AndroidHostBridge extends BaseHostBridge {
         if (this.pendingUpdateResolver) {
           this.pendingUpdateResolver(status);
           this.pendingUpdateResolver = null;
+        }
+      } else if (eventName === 'cloud-auth-result') {
+        const err = p['error'];
+        const status = p['status'] as CloudAccountStatus;
+        if (this.pendingCloudAuth) {
+          const pending = this.pendingCloudAuth;
+          this.pendingCloudAuth = null;
+          if (typeof err === 'string' && err) {
+            pending.reject(new Error(err));
+          } else {
+            pending.resolve(status);
+          }
+        }
+      } else if (eventName === 'cloud-sync-result') {
+        const status = (p['status'] as CloudAccountStatus | undefined) ?? null;
+        if (this.pendingCloudSync) {
+          const resolve = this.pendingCloudSync;
+          this.pendingCloudSync = null;
+          resolve(status);
         }
       }
     };

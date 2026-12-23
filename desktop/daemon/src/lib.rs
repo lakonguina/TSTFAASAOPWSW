@@ -16,15 +16,17 @@ use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
+use tst_core::telemetry::{ActivityPlatform, ActivityTracker, AppSample, TelemetryConfig};
 use tst_core::{
-    blocklist_presets, element_catalog, CoreRpcRequest, CoreRpcResponse, Store,
+    blocklist_presets, element_catalog, time, CoreRpcRequest, CoreRpcResponse, Store,
     DELAY_CHOICES_MINUTES,
 };
 
-use crate::apps::discover_installed_apps;
+use crate::apps::{discover_installed_apps, InstalledApp};
 use crate::enforcer::PlatformEnforcer;
 use crate::protocol::{DaemonControlRequest, DaemonControlResponse, Request, Response};
 use crate::updater::{check_and_apply_deb_update, check_and_apply_standalone_update};
+use crate::usage::running_process_names;
 
 pub const DEV_MAX_DELAY_SECS: i64 = 30;
 
@@ -35,10 +37,25 @@ pub struct DaemonState {
     pub proxy_url: Option<String>,
     pub dry_run: bool,
     pub dev_sandbox: bool,
+    pub telemetry: ActivityTracker,
+    pub telemetry_queue_path: PathBuf,
+    cached_apps: Vec<InstalledApp>,
+    cached_apps_at_ms: i64,
 }
 
 impl DaemonState {
     pub fn new(store: Store, state_path: PathBuf, enforcer: Box<dyn PlatformEnforcer>) -> Self {
+        let base_dir = state_path
+            .parent()
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("/tmp"));
+        let telemetry_queue_path = base_dir.join("telemetry-queue.json");
+        let mut telemetry = ActivityTracker::new(
+            "linux-pending".to_string(),
+            ActivityPlatform::Linux,
+            TelemetryConfig::default(),
+        );
+        let _ = telemetry.load_queue(&telemetry_queue_path);
         Self {
             store,
             state_path,
@@ -46,7 +63,27 @@ impl DaemonState {
             proxy_url: None,
             dry_run: true,
             dev_sandbox: false,
+            telemetry,
+            telemetry_queue_path,
+            cached_apps: Vec::new(),
+            cached_apps_at_ms: 0,
         }
+    }
+
+    fn running_desktop_apps(&mut self, now_ms: i64) -> Vec<AppSample> {
+        if self.cached_apps.is_empty() || now_ms - self.cached_apps_at_ms > 300_000 {
+            self.cached_apps = discover_installed_apps();
+            self.cached_apps_at_ms = now_ms;
+        }
+        let procs = running_process_names();
+        self.cached_apps
+            .iter()
+            .filter(|app| procs.contains(&app.app_id))
+            .map(|app| AppSample {
+                app_id: app.app_id.clone(),
+                app_label: Some(app.label.clone()),
+            })
+            .collect()
     }
 
     pub fn with_dry_run(mut self, dry_run: bool) -> Self {
@@ -156,6 +193,60 @@ impl DaemonState {
                 return Response::Core(CoreRpcResponse::Snapshot {
                     snapshot: Box::new(self.store.snapshot()),
                 });
+            }
+            DaemonControlRequest::SetTelemetryConfig { device_id, config } => {
+                let now_ms = time::now_ms();
+                if !device_id.trim().is_empty() {
+                    let mut next = ActivityTracker::new(
+                        device_id.trim().to_string(),
+                        ActivityPlatform::Linux,
+                        config.clone(),
+                    );
+                    let _ = self.telemetry.save_queue(&self.telemetry_queue_path);
+                    let _ = next.load_queue(&self.telemetry_queue_path);
+                    self.telemetry = next;
+                } else {
+                    self.telemetry.set_config(config, now_ms);
+                }
+                let _ = self.telemetry.save_queue(&self.telemetry_queue_path);
+                DaemonControlResponse::TelemetryStatus {
+                    queued_count: self.telemetry.queued_count(),
+                }
+            }
+            DaemonControlRequest::RecordTelemetrySample { mut sample } => {
+                let now_ms = time::now_ms();
+                // Enrich Electron's browser sample with every open desktop app discovered via /proc.
+                let open_desktop = self.running_desktop_apps(now_ms);
+                sample.open_apps.extend(open_desktop);
+                let emitted = self.telemetry.record_sample(now_ms, &sample);
+                if emitted > 0 {
+                    let _ = self.telemetry.save_queue(&self.telemetry_queue_path);
+                }
+                DaemonControlResponse::TelemetryStatus {
+                    queued_count: self.telemetry.queued_count(),
+                }
+            }
+            DaemonControlRequest::PeekTelemetryBatch { max } => {
+                let events = self.telemetry.peek_batch(max.clamp(1, 500));
+                DaemonControlResponse::TelemetryBatch {
+                    events,
+                    queued_count: self.telemetry.queued_count(),
+                }
+            }
+            DaemonControlRequest::AckTelemetryEvents { event_ids } => {
+                if self.telemetry.ack_events(&event_ids) > 0 {
+                    let _ = self.telemetry.save_queue(&self.telemetry_queue_path);
+                }
+                DaemonControlResponse::TelemetryStatus {
+                    queued_count: self.telemetry.queued_count(),
+                }
+            }
+            DaemonControlRequest::FlushTelemetry => {
+                self.telemetry.flush_all(time::now_ms());
+                let _ = self.telemetry.save_queue(&self.telemetry_queue_path);
+                DaemonControlResponse::TelemetryStatus {
+                    queued_count: self.telemetry.queued_count(),
+                }
             }
         };
         Response::Daemon(resp)
