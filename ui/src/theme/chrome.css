@@ -785,16 +785,21 @@ html[data-android-transparent='true'] .cr-viewport {
 
 .cr-webview {
   position: absolute;
-  inset: 0;
+  top: 0;
+  left: 0;
   width: 100%;
   height: 100%;
   border: none;
   background: #ffffff;
+  z-index: 2;
 }
 
+/* Keep visibility:visible and pointer-events:auto on inactive <webview> hosts;
+   toggling visibility:hidden/pointer-events:none while Chromium decodes 60fps
+   media frames leaves Viz's OOPIF HitTestRegionList stale on tab return. */
 .cr-webview.hidden-tab {
-  visibility: hidden;
-  pointer-events: none;
+  left: -20000px;
+  opacity: 0;
   z-index: -1;
 }
 
@@ -1175,12 +1180,16 @@ html[data-android-transparent='true'] .cr-viewport {
 }
 
 .chrome-shell.is-mobile .cr-ntp {
-  padding: 40px 18px calc(36px + var(--tst-bottom-inset));
+  padding: 20px 18px calc(8vh + 24px + var(--tst-bottom-inset));
   gap: 24px;
 }
 
 .chrome-shell.is-mobile .cr-ntp-brand {
   font-size: 34px;
+}
+
+.chrome-shell.is-mobile .cr-ntp-brand.is-google {
+  font-size: 46px;
 }
 
 .chrome-shell.is-mobile .cr-ntp-search {
@@ -1729,21 +1738,37 @@ html[data-resolved-scheme='dark'] .cr-icon-tile.is-symbolic img {
   gap: 10px;
 }
 
-.cr-ntp {
-  max-width: 680px;
-  margin: 0 auto;
-  padding: 56px 20px calc(40px + var(--tst-bottom-inset));
+.cr-ntp-page {
   display: flex;
   flex-direction: column;
+}
+
+.cr-ntp {
+  width: 100%;
+  max-width: 680px;
+  min-height: 100%;
+  margin: 0 auto;
+  padding: 24px 20px calc(10vh + 24px + var(--tst-bottom-inset));
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
   align-items: center;
   gap: 28px;
 }
 
 .cr-ntp-brand {
-  font-size: 28px;
+  font-size: 36px;
   font-weight: 700;
   letter-spacing: -0.03em;
   color: var(--cr-text-primary);
+  line-height: 1;
+  user-select: none;
+}
+
+.cr-ntp-brand.is-google {
+  font-size: 64px;
+  font-weight: 600;
+  letter-spacing: -0.035em;
 }
 
 .cr-ntp-search {
@@ -2166,8 +2191,24 @@ progress.cr-progress::-moz-progress-bar {
   cursor: col-resize;
 }
 
-.chrome-shell.is-resizing-devtools .cr-webview {
-  pointer-events: none;
+.cr-drag-shield {
+  position: fixed;
+  inset: 0;
+  z-index: 980;
+  background: transparent;
+  cursor: col-resize;
+}
+
+.cr-perm-select {
+  height: 30px;
+  padding: 0 10px;
+  border-radius: 8px;
+  border: 1px solid var(--cr-border);
+  background: var(--cr-card-bg);
+  color: var(--cr-text-primary);
+  font-size: 12.5px;
+  font-family: inherit;
+  flex-shrink: 0;
 }
 
 .cr-devtools-splitter {
@@ -2230,12 +2271,198 @@ progress.cr-progress::-moz-progress-bar {
   color: var(--cr-text-primary);
 }
 
+.cr-main-col {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  position: relative;
+}
+
+.cr-device-stage {
+  position: absolute;
+  inset: 0;
+}
+
+.cr-webview-layer {
+  position: absolute;
+  inset: 0;
+}
+
+.cr-viewport.is-device-emulated {
+  background: #202124;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: flex-start;
+  overflow: auto;
+  padding: 22px 24px 28px;
+}
+
+html[data-resolved-scheme='light'] .cr-viewport.is-device-emulated {
+  background: #dadce0;
+}
+
+.cr-viewport.is-device-emulated .cr-device-stage {
+  position: relative;
+  inset: auto;
+  width: calc(var(--dev-w, 390px) * var(--dev-scale, 1));
+  height: calc(var(--dev-h, 844px) * var(--dev-scale, 1));
+  flex-shrink: 0;
+}
+
+.cr-viewport.is-device-emulated .cr-webview-layer {
+  inset: auto;
+  top: 0;
+  left: 0;
+  width: var(--dev-w, 390px);
+  height: var(--dev-h, 844px);
+  transform: scale(var(--dev-scale, 1));
+  transform-origin: top left;
+  border-radius: 4px;
+  overflow: hidden;
+  box-shadow: 0 10px 32px rgba(0, 0, 0, 0.36), 0 0 0 1px rgba(128, 134, 139, 0.35);
+}
+
+.cr-dev-resize-handle {
+  position: absolute;
+  z-index: 26;
+  touch-action: none;
+}
+
+.cr-dev-resize-handle.right {
+  top: 0;
+  right: -12px;
+  width: 12px;
+  height: 100%;
+  cursor: ew-resize;
+}
+
+.cr-dev-resize-handle.right::after {
+  content: '';
+  position: absolute;
+  top: 50%;
+  left: 4px;
+  width: 4px;
+  height: 36px;
+  transform: translateY(-50%);
+  border-radius: 999px;
+  background: rgba(154, 160, 166, 0.7);
+}
+
+.cr-dev-resize-handle.bottom {
+  left: 0;
+  bottom: -12px;
+  width: 100%;
+  height: 12px;
+  cursor: ns-resize;
+}
+
+.cr-dev-resize-handle.bottom::after {
+  content: '';
+  position: absolute;
+  left: 50%;
+  top: 4px;
+  width: 36px;
+  height: 4px;
+  transform: translateX(-50%);
+  border-radius: 999px;
+  background: rgba(154, 160, 166, 0.7);
+}
+
+.cr-dev-resize-handle.corner {
+  right: -12px;
+  bottom: -12px;
+  width: 14px;
+  height: 14px;
+  cursor: nwse-resize;
+}
+
+.cr-device-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-height: 34px;
+  padding: 4px 12px;
+  background: var(--cr-toolbar-bg);
+  border-bottom: 1px solid var(--cr-divider);
+  flex-shrink: 0;
+  z-index: 24;
+}
+
+.cr-device-select {
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 6px;
+  border: 1px solid var(--cr-border);
+  background: var(--cr-card-bg);
+  color: var(--cr-text-primary);
+  font-size: 12px;
+  font-family: inherit;
+}
+
+.cr-device-select.compact {
+  max-width: 112px;
+}
+
+.cr-device-dims {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.cr-device-dim-input {
+  width: 56px;
+  height: 24px;
+  padding: 0 6px;
+  border-radius: 6px;
+  border: 1px solid var(--cr-border);
+  background: var(--cr-card-bg);
+  color: var(--cr-text-primary);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+}
+
+.cr-device-mul {
+  font-size: 12px;
+  color: var(--cr-text-muted);
+}
+
+.cr-devtools-icon-btn {
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+  display: grid;
+  place-items: center;
+  color: var(--cr-text-secondary);
+}
+
+.cr-devtools-icon-btn svg {
+  width: 15px;
+  height: 15px;
+}
+
+.cr-devtools-icon-btn:hover {
+  background: var(--cr-icon-hover);
+  color: var(--cr-text-primary);
+}
+
+.cr-devtools-icon-btn.active {
+  background: var(--cr-primary-tonal);
+  color: var(--cr-primary);
+}
+
 .cr-devtools-pane {
   flex: 1;
   min-height: 0;
   width: 100%;
   background-color: var(--cr-surface);
-  background-size: 100% 100%;
+  background-size: auto;
+  background-position: left top;
   background-repeat: no-repeat;
 }
 

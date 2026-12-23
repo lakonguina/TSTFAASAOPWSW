@@ -12,13 +12,20 @@ import {CHROME_ICONS} from '../icons/chrome_icons.ts';
 import type {
   ColorMode,
   SearchEngineId,
+  SitePermissionDecision,
   Snapshot,
   StartupMode,
   ThemeSeed,
 } from '../model/types.ts';
 import type {StoreController} from '../state/store_controller.ts';
 import {formatCountdown, formatDelay} from '../utils/format.ts';
-import {BLOCKING_URL, EXTENSIONS_URL, SEARCH_ENGINES} from '../utils/url.ts';
+import {
+  BLOCKING_URL,
+  CORE_SITE_PERMISSIONS,
+  EXTENSIONS_URL,
+  formatPermissionLabel,
+  SEARCH_ENGINES,
+} from '../utils/url.ts';
 
 export function renderSettingsPage(store: StoreController): TemplateResult {
   const snap = store.snapshot;
@@ -54,6 +61,10 @@ export function renderSettingsPage(store: StoreController): TemplateResult {
 
         <section id="settings-appearance" class="cr-settings-section">
           ${renderAppearanceSettings(store)}
+        </section>
+
+        <section id="settings-permissions" class="cr-settings-section">
+          ${renderSitePermissionsSettings(store)}
         </section>
 
         <section id="settings-network" class="cr-settings-section">
@@ -249,6 +260,77 @@ function renderSearchAndStartupSettings(
                 </div>
               </div>
               ${CHROME_ICONS.chevronRight}
+            </div>
+          `
+        : nothing}
+    </div>
+  `;
+}
+
+function renderSitePermissionsSettings(store: StoreController): TemplateResult {
+  const overrideEntries = Object.entries(store.sitePermissions.overrides);
+
+  return html`
+    <h2 class="cr-section-header">Site permissions &amp; popups</h2>
+    <div class="cr-card">
+      ${CORE_SITE_PERMISSIONS.map((perm) => {
+        const val = store.defaultPermissionDecision(perm.id);
+        const allowAskOption = perm.id !== 'popups' && perm.id !== 'automatic-downloads';
+        return html`
+          <div class="cr-row">
+            <div class="cr-row-body">
+              <div class="cr-row-title">${perm.label}</div>
+              <div class="cr-row-subtitle">
+                ${perm.id === 'popups'
+                  ? 'Allow redirects, login popups, and platform handoffs'
+                  : 'Default behavior across websites (overridable via the 🔒 address bar icon)'}
+              </div>
+            </div>
+            <select
+              class="cr-perm-select"
+              aria-label=${`Default ${perm.label} permission`}
+              @change=${(e: Event) =>
+                void store.setDefaultPermission(
+                  perm.id,
+                  (e.target as HTMLSelectElement).value as SitePermissionDecision,
+                )}
+            >
+              ${allowAskOption
+                ? html`<option value="ask" ?selected=${val === 'ask'}>
+                    Ask
+                  </option>`
+                : nothing}
+              <option value="allow" ?selected=${val === 'allow'}>Allow</option>
+              <option value="block" ?selected=${val === 'block'}>Block</option>
+            </select>
+          </div>
+        `;
+      })}
+
+      ${overrideEntries.length > 0
+        ? html`
+            <div class="cr-row" style="justify-content:space-between">
+              <div class="cr-row-body">
+                <div class="cr-row-title">
+                  Saved site exceptions (${overrideEntries.length})
+                </div>
+                <div class="cr-row-subtitle" style="white-space:normal">
+                  ${overrideEntries
+                    .slice(0, 6)
+                    .map(([k, decision]) => {
+                      const [orig, p] = k.split('|');
+                      return `${orig} · ${formatPermissionLabel(p ?? '')}: ${decision}`;
+                    })
+                    .join('  •  ')}
+                </div>
+              </div>
+              <button
+                type="button"
+                class="cr-btn cr-btn-outline"
+                @click=${() => void store.resetSitePermissions()}
+              >
+                Reset all
+              </button>
             </div>
           `
         : nothing}

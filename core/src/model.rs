@@ -43,6 +43,9 @@ impl ScheduleKeys {
     pub fn elem(id: &str) -> String {
         format!("elem:{id}")
     }
+    pub fn import(list_id: &str) -> String {
+        format!("import:{list_id}")
+    }
     pub fn list(list_id: &str) -> String {
         format!("list:{list_id}")
     }

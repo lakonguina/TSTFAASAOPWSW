@@ -811,6 +811,7 @@ impl Store {
             return;
         }
         self.state.rule_members.retain(|_, v| v != id);
+        self.state.rule_members.remove(&ScheduleKeys::import(id));
         self.clear_import_domains(id);
         self.state.rule_lists.retain(|l| l.id != id);
     }
@@ -819,11 +820,21 @@ impl Store {
         self.remove_imported_list_at(id, time::now_ms());
     }
 
+    pub fn cancel_imported_list_removal(&mut self, id: &str) {
+        self.pending_mut()
+            .cancel(PendingKind::RemoveImportedList, id);
+    }
+
     pub fn remove_imported_list_at(&mut self, id: &str, now_ms: i64) {
         if id == DEFAULT_LIST_ID {
             return;
         }
-        let key = ScheduleKeys::list(id);
+        let parent_id = self.list_id_of(&ScheduleKeys::import(id));
+        let key = if self.state.list_delays.contains_key(id) {
+            ScheduleKeys::list(id)
+        } else {
+            ScheduleKeys::list(&parent_id)
+        };
         if self.effective_delay_for(&key) <= 0 {
             self.delete_list(id);
         } else if self.pending_import_removal_at(id).is_none() {
@@ -865,6 +876,11 @@ impl Store {
         }
         for e in &self.state.enabled_elements {
             f.insert(ScheduleKeys::elem(e));
+        }
+        for l in &self.state.rule_lists {
+            if l.is_imported() {
+                f.insert(ScheduleKeys::import(&l.id));
+            }
         }
         for k in self.state.windows.keys() {
             if !k.starts_with("list:") {
@@ -969,14 +985,54 @@ impl Store {
     }
 
     pub fn is_domain_import_blocked(&mut self, host: &str) -> bool {
+        self.is_domain_import_blocked_at(host, time::now_minute_of_day(), time::today_stamp())
+    }
+
+    pub fn is_domain_import_blocked_at(&mut self, host: &str, now_min: i32, today: i32) -> bool {
         let lower = host.to_ascii_lowercase();
-        let all = self.all_imported_domains();
-        suffix_match(&lower, all)
+        if self.state.windows.is_empty() {
+            let all = self.all_imported_domains();
+            return suffix_match(&lower, all);
+        }
+        let imported_ids: Vec<String> = self
+            .state
+            .rule_lists
+            .iter()
+            .filter(|l| l.is_imported())
+            .map(|l| l.id.clone())
+            .collect();
+        for id in imported_ids {
+            let facet = ScheduleKeys::import(&id);
+            let allowed_by_window = if let Some(w) = self.window_for(&facet) {
+                w.allows(now_min) && !self.quota_exhausted_for_day(&facet, today)
+            } else {
+                let parent_key = ScheduleKeys::list(&self.list_id_of(&facet));
+                if let Some(lw) = self.window_for(&parent_key) {
+                    lw.allows(now_min) && !self.quota_exhausted_for_day(&parent_key, today)
+                } else {
+                    false
+                }
+            };
+            if allowed_by_window {
+                continue;
+            }
+            if let Some(domains) = self.state.imported_domains.get(&id) {
+                let set: HashSet<String> = domains.iter().cloned().collect();
+                if suffix_match(&lower, &set) {
+                    return true;
+                }
+            }
+        }
+        false
     }
 
     pub fn is_url_import_blocked(&mut self, url: &str) -> bool {
+        self.is_url_import_blocked_at(url, time::now_minute_of_day(), time::today_stamp())
+    }
+
+    pub fn is_url_import_blocked_at(&mut self, url: &str, now_min: i32, today: i32) -> bool {
         let h = url_rules::host(url);
-        self.is_domain_import_blocked(&h)
+        self.is_domain_import_blocked_at(&h, now_min, today)
     }
 
     // -------------------------------------------------------------------------
@@ -1325,10 +1381,11 @@ impl Store {
 
     /// Checks whether a browser navigation to `url` is blocked right now.
     pub fn is_url_blocked(&mut self, url: &str, now_min: i32) -> bool {
-        if self.is_url_import_blocked(url) {
+        let today = time::today_stamp();
+        if self.is_url_import_blocked_at(url, now_min, today) {
             return true;
         }
-        self.effective_blocked_web(now_min)
+        self.effective_blocked_web_for_day(now_min, today)
             .iter()
             .any(|pattern| url_rules::matches_url(url, pattern))
     }
@@ -1353,7 +1410,7 @@ impl Store {
         if lower.is_empty() {
             return false;
         }
-        if self.is_domain_import_blocked(&lower) {
+        if self.is_domain_import_blocked_at(&lower, now_min, time::today_stamp()) {
             return true;
         }
         self.effective_blocked_web(now_min).iter().any(|pattern| {

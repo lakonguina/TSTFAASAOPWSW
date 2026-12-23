@@ -9,9 +9,12 @@
 import {html, nothing, type TemplateResult} from 'lit';
 
 import {CHROME_ICONS} from '../icons/chrome_icons.ts';
+import type {SitePermissionDecision} from '../model/types.ts';
 import type {StoreController} from '../state/store_controller.ts';
 import {
+  CORE_SITE_PERMISSIONS,
   defaultTitleForUrl,
+  formatPermissionLabel,
   hostOf,
   isHttpUrl,
   isNavigableWebUrl,
@@ -67,9 +70,29 @@ export function renderSitePopover(store: StoreController): TemplateResult {
 
   const isHttps = /^https:\/\//i.test(innerUrl);
   const domain = hostOf(innerUrl) || innerUrl;
+  let origin = `${isHttps ? 'https' : 'http'}://${domain}`;
+  try {
+    origin = new URL(innerUrl).origin;
+  } catch {}
   const snap = store.snapshot;
   const isBookmarked =
     snap !== null && snap.bookmarks.some((b) => b.url === innerUrl);
+
+  const primaryPermIds = [
+    'popups',
+    'geolocation',
+    'media',
+    'notifications',
+    'clipboard-read',
+  ];
+  const extraOriginPerms = Object.keys(store.sitePermissions.overrides)
+    .filter((k) => k.startsWith(`${origin}|`))
+    .map((k) => k.slice(origin.length + 1))
+    .filter((perm) => !primaryPermIds.includes(perm));
+  const shownPermissions = [...primaryPermIds, ...extraOriginPerms];
+  const hasOriginOverrides = Object.keys(store.sitePermissions.overrides).some(
+    (k) => k.startsWith(`${origin}|`),
+  );
 
   return html`
     <div
@@ -143,6 +166,69 @@ export function renderSitePopover(store: StoreController): TemplateResult {
             </div>
           </div>
         </div>
+      </div>
+
+      <div class="cr-section-bar" style="margin-top:10px;padding:0 2px">
+        <span class="cr-section-label">Permissions</span>
+        ${hasOriginOverrides
+          ? html`
+              <button
+                type="button"
+                class="cr-btn cr-btn-outline"
+                style="height:26px;padding:0 10px;font-size:11.5px"
+                @click=${() => void store.resetSitePermissions(origin)}
+              >
+                Reset permissions
+              </button>
+            `
+          : nothing}
+      </div>
+
+      <div class="cr-card" style="margin-top:4px">
+        ${shownPermissions.map((permId) => {
+          const permKey = `${origin}|${permId}`;
+          const currentVal: SitePermissionDecision = Object.hasOwn(
+            store.sitePermissions.overrides,
+            permKey,
+          )
+            ? store.sitePermissions.overrides[permKey]
+            : 'ask';
+          const globalDef = store.defaultPermissionDecision(permId);
+          const defLabel =
+            globalDef === 'allow'
+              ? 'Allow'
+              : globalDef === 'block'
+                ? 'Block'
+                : 'Ask';
+          const known = CORE_SITE_PERMISSIONS.find((p) => p.id === permId);
+          const label = known ? known.label : formatPermissionLabel(permId);
+          return html`
+            <div class="cr-row" style="padding:8px 12px;min-height:42px">
+              <div class="cr-row-body">
+                <div class="cr-row-title" style="font-size:13px">${label}</div>
+              </div>
+              <select
+                class="cr-perm-select"
+                aria-label=${`${label} permission for ${domain}`}
+                @change=${(e: Event) => {
+                  const val = (e.target as HTMLSelectElement)
+                    .value as SitePermissionDecision;
+                  void store.setSitePermission(origin, permId, val);
+                }}
+              >
+                <option value="ask" ?selected=${currentVal === 'ask'}>
+                  Default (${defLabel})
+                </option>
+                <option value="allow" ?selected=${currentVal === 'allow'}>
+                  Allow
+                </option>
+                <option value="block" ?selected=${currentVal === 'block'}>
+                  Block
+                </option>
+              </select>
+            </div>
+          `;
+        })}
       </div>
 
       <div style="display:flex;gap:8px;margin-top:12px;flex-wrap:wrap">

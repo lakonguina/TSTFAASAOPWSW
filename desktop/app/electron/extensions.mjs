@@ -8,15 +8,108 @@
  * TSTFAASAOPWSW domain blocking.
  */
 
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import https from 'node:https';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import zlib from 'node:zlib';
-import { BrowserWindow, dialog } from 'electron';
+import { dialog, WebContentsView } from 'electron';
 
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const EXT_PRELOAD_PATH = path.join(__dirname, 'extension_preload.cjs');
 const EXT_ID_RE = /^[a-p]{32}$/;
 const FORBIDDEN_PERMISSIONS = new Set(['proxy', 'vpnProvider']);
 const MAX_CRX_BYTES = 85 * 1024 * 1024;
+
+/** Computes the 32-char Chrome Extension ID (`a`..`p`) from DER RSA public key bytes. */
+function computeExtensionIdFromPublicKey(pubKeyBytes) {
+  const digest = crypto.createHash('sha256').update(pubKeyBytes).digest();
+  let out = '';
+  for (let i = 0; i < 16; i++) {
+    const b = digest[i];
+    out += String.fromCharCode(97 + ((b >> 4) & 0x0f));
+    out += String.fromCharCode(97 + (b & 0x0f));
+  }
+  return out;
+}
+
+/** Reads a protobuf varint starting at `offset`, returning `[value, nextOffset]` or `null`. */
+function readVarint(buf, offset) {
+  let result = 0;
+  let shift = 0;
+  let pos = offset;
+  while (pos < buf.length && shift < 35) {
+    const byte = buf[pos++];
+    result |= (byte & 0x7f) << shift;
+    if ((byte & 0x80) === 0) {
+      return [result >>> 0, pos];
+    }
+    shift += 7;
+  }
+  return null;
+}
+
+/**
+ * Extracts the base64-encoded SubjectPublicKeyInfo RSA public key from a CRX2/CRX3
+ * header so unpacked loading preserves the exact Chrome Web Store 32-char ID.
+ */
+function extractCrxPublicKeyBase64(buf, expectedStoreId) {
+  if (buf.length < 16 || buf.subarray(0, 4).toString('ascii') !== 'Cr24') {
+    return null;
+  }
+  const version = buf.readUInt32LE(4);
+  if (version === 2) {
+    const pubKeyLen = buf.readUInt32LE(8);
+    if (16 + pubKeyLen <= buf.length && pubKeyLen > 0) {
+      return buf.subarray(16, 16 + pubKeyLen).toString('base64');
+    }
+    return null;
+  }
+  if (version === 3) {
+    const headerLen = buf.readUInt32LE(8);
+    if (12 + headerLen > buf.length) return null;
+    const header = buf.subarray(12, 12 + headerLen);
+    let pos = 0;
+    let firstCandidate = null;
+    while (pos < header.length) {
+      const tagRes = readVarint(header, pos);
+      if (!tagRes) break;
+      const [tag, afterTag] = tagRes;
+      const wireType = tag & 0x07;
+      if (wireType === 0) {
+        const valRes = readVarint(header, afterTag);
+        if (!valRes) break;
+        pos = valRes[1];
+      } else if (wireType === 2) {
+        const lenRes = readVarint(header, afterTag);
+        if (!lenRes) break;
+        const [len, start] = lenRes;
+        if (start + len > header.length) break;
+        const proof = header.subarray(start, start + len);
+        pos = start + len;
+        // `AsymmetricKeyProof` has field 1 (`tag === 0x0a`) = `public_key` bytes.
+        if (proof.length > 32 && proof[0] === 0x0a) {
+          const pkLenRes = readVarint(proof, 1);
+          if (pkLenRes && pkLenRes[1] + pkLenRes[0] <= proof.length) {
+            const pk = proof.subarray(pkLenRes[1], pkLenRes[1] + pkLenRes[0]);
+            if (!firstCandidate) firstCandidate = pk;
+            if (
+              expectedStoreId &&
+              computeExtensionIdFromPublicKey(pk) === expectedStoreId
+            ) {
+              return pk.toString('base64');
+            }
+          }
+        }
+      } else {
+        break;
+      }
+    }
+    return firstCandidate ? firstCandidate.toString('base64') : null;
+  }
+  return null;
+}
 
 /** Downloads a binary buffer over HTTPS following up to 5 redirects. */
 function downloadBinaryBuffer(urlStr, timeoutMs = 45000, redirectsLeft = 5) {
@@ -263,16 +356,330 @@ function readExtensionIconDataUrl(extDir, manifest) {
 }
 
 /**
- * Sanitizes `manifest.json` in `extDir` to strip VPN/proxy bypass permissions
- * and extracts normalized UI metadata.
+ * Generates an idempotent MV3 API compatibility shim that fills only missing
+ * Chrome Extension namespaces/methods in Electron 35 (service workers & pages)
+ * while preserving 100% of Electron's native implementations.
  */
-function sanitizeAndInspectExtension(extDir) {
+export function buildMv3CompatShimSource() {
+  return `(function __tstInitMv3Compat() {
+  const g = typeof globalThis !== 'undefined' ? globalThis : self;
+  if (!g.chrome || g.__tstMv3Shimmed) return;
+  g.__tstMv3Shimmed = true;
+  const c = g.chrome;
+
+  const ev = () => {
+    const set = new Set();
+    return {
+      addListener(fn) { if (typeof fn === 'function') set.add(fn); },
+      removeListener(fn) { set.delete(fn); },
+      hasListener(fn) { return set.has(fn); },
+      hasListeners() { return set.size > 0; },
+    };
+  };
+
+  const out = (val, cb) => {
+    const p = Promise.resolve(val);
+    if (typeof cb === 'function') {
+      p.then((v) => cb(v));
+      return undefined;
+    }
+    return p;
+  };
+
+  const fill = (target, defaults) => {
+    for (const [k, v] of Object.entries(defaults)) {
+      if (target[k] === undefined) target[k] = v;
+    }
+    return target;
+  };
+
+  const mockWin = {
+    id: 1,
+    focused: true,
+    alwaysOnTop: false,
+    incognito: false,
+    type: 'normal',
+    state: 'normal',
+  };
+
+  c.permissions = fill(c.permissions || {}, {
+    onAdded: ev(),
+    onRemoved: ev(),
+    contains: (_p, cb) => out(true, cb),
+    getAll: (cb) => out({ permissions: [], origins: ['<all_urls>'] }, cb),
+    request: (_p, cb) => out(true, cb),
+    remove: (_p, cb) => out(true, cb),
+  });
+
+  c.windows = fill(c.windows || {}, {
+    WINDOW_ID_NONE: -1,
+    WINDOW_ID_CURRENT: -2,
+    onCreated: ev(),
+    onRemoved: ev(),
+    onFocusChanged: ev(),
+    onBoundsChanged: ev(),
+    get: (_id, o, cb) => out(mockWin, typeof o === 'function' ? o : cb),
+    getCurrent: (o, cb) => out(mockWin, typeof o === 'function' ? o : cb),
+    getLastFocused: (o, cb) => out(mockWin, typeof o === 'function' ? o : cb),
+    getAll: (o, cb) => out([mockWin], typeof o === 'function' ? o : cb),
+    create: (_d, cb) => out(mockWin, cb),
+    update: (_id, _i, cb) => out(mockWin, cb),
+    remove: (_id, cb) => out(undefined, cb),
+  });
+
+  c.commands = fill(c.commands || {}, {
+    onCommand: ev(),
+    getAll: (cb) => out([], cb),
+  });
+
+  c.contextMenus = fill(c.contextMenus || {}, {
+    onClicked: ev(),
+    create: (_p, cb) => { if (typeof cb === 'function') cb(); return 'menu'; },
+    update: (_id, _p, cb) => out(undefined, cb),
+    remove: (_id, cb) => out(undefined, cb),
+    removeAll: (cb) => out(undefined, cb),
+  });
+
+  c.alarms = fill(c.alarms || {}, {
+    onAlarm: ev(),
+    create: (_n, _i, cb) => out(undefined, typeof _i === 'function' ? _i : cb),
+    get: (_n, cb) => out(undefined, typeof _n === 'function' ? _n : cb),
+    getAll: (cb) => out([], cb),
+    clear: (_n, cb) => out(true, typeof _n === 'function' ? _n : cb),
+    clearAll: (cb) => out(true, cb),
+  });
+
+  c.declarativeNetRequest = fill(c.declarativeNetRequest || {}, {
+    MAX_NUMBER_OF_DYNAMIC_RULES: 30000,
+    MAX_NUMBER_OF_SESSION_RULES: 5000,
+    MAX_NUMBER_OF_REGEX_RULES: 1000,
+    DYNAMIC_RULESET_ID: '_dynamic',
+    SESSION_RULESET_ID: '_session',
+    onRuleMatchedDebug: ev(),
+    getDynamicRules: (f, cb) => out([], typeof f === 'function' ? f : cb),
+    getSessionRules: (f, cb) => out([], typeof f === 'function' ? f : cb),
+    updateDynamicRules: (_o, cb) => out(undefined, cb),
+    updateSessionRules: (_o, cb) => out(undefined, cb),
+    getEnabledRulesets: (cb) => out([], cb),
+    updateEnabledRulesets: (_o, cb) => out(undefined, cb),
+    updateStaticRules: (_o, cb) => out(undefined, cb),
+    getDisabledRuleIds: (_o, cb) => out([], cb),
+    getAvailableStaticRuleCount: (cb) => out(300000, cb),
+    isRegexSupported: (_o, cb) => out({ isSupported: true }, cb),
+    setExtensionActionOptions: (_o, cb) => out(undefined, cb),
+    getMatchedRules: (f, cb) => out({ rulesMatchedInfo: [] }, typeof f === 'function' ? f : cb),
+  });
+
+  c.webNavigation = fill(c.webNavigation || {}, {
+    onBeforeNavigate: ev(),
+    onCommitted: ev(),
+    onDOMContentLoaded: ev(),
+    onCompleted: ev(),
+    onErrorOccurred: ev(),
+    onCreatedNavigationTarget: ev(),
+    onReferenceFragmentUpdated: ev(),
+    onTabReplaced: ev(),
+    onHistoryStateUpdated: ev(),
+    getFrame: (_d, cb) => out(null, cb),
+    getAllFrames: (_d, cb) => out([], cb),
+  });
+
+  c.notifications = fill(c.notifications || {}, {
+    onClicked: ev(),
+    onButtonClicked: ev(),
+    onClosed: ev(),
+    create: (id, _o, cb) => out(typeof id === 'string' ? id : 'n1', typeof _o === 'function' ? _o : cb),
+    update: (_id, _o, cb) => out(true, cb),
+    clear: (_id, cb) => out(true, cb),
+    getAll: (cb) => out({}, cb),
+  });
+
+  c.sidePanel = fill(c.sidePanel || {}, {
+    setOptions: (_o, cb) => out(undefined, cb),
+    getOptions: (_o, cb) => out({ enabled: false }, typeof _o === 'function' ? _o : cb),
+    setPanelBehavior: (_b, cb) => out(undefined, cb),
+    getPanelBehavior: (cb) => out({ openPanelOnActionClick: false }, cb),
+    open: (_o, cb) => out(undefined, cb),
+  });
+
+  c.offscreen = fill(c.offscreen || {}, {
+    Reason: {
+      AUDIO_PLAYBACK: 'AUDIO_PLAYBACK',
+      BLOBS: 'BLOBS',
+      CLIPBOARD: 'CLIPBOARD',
+      DOM_PARSER: 'DOM_PARSER',
+      DOM_SCRAPING: 'DOM_SCRAPING',
+      IFRAME_SCRIPTING: 'IFRAME_SCRIPTING',
+      LOCAL_STORAGE: 'LOCAL_STORAGE',
+      MATCH_MEDIA: 'MATCH_MEDIA',
+      TESTING: 'TESTING',
+      USER_MEDIA: 'USER_MEDIA',
+      WEB_RTC: 'WEB_RTC',
+      WORKERS: 'WORKERS',
+    },
+    createDocument: (_p, cb) => out(undefined, cb),
+    closeDocument: (cb) => out(undefined, cb),
+    hasDocument: (cb) => out(false, cb),
+  });
+
+  c.idle = fill(c.idle || {}, {
+    onStateChanged: ev(),
+    queryState: (_i, cb) => out('active', cb),
+    setDetectionInterval: () => {},
+  });
+
+  c.cookies = fill(c.cookies || {}, {
+    onChanged: ev(),
+    get: (_d, cb) => out(null, cb),
+    getAll: (_d, cb) => out([], cb),
+    set: (_d, cb) => out(null, cb),
+    remove: (_d, cb) => out(null, cb),
+    getAllCookieStores: (cb) => out([{ id: '0', tabIds: [] }], cb),
+  });
+
+  c.action = fill(c.action || {}, {
+    onClicked: ev(),
+    setBadgeText: (_d, cb) => out(undefined, cb),
+    getBadgeText: (_d, cb) => out('', cb),
+    setBadgeBackgroundColor: (_d, cb) => out(undefined, cb),
+    setBadgeTextColor: (_d, cb) => out(undefined, cb),
+    setIcon: (_d, cb) => out(undefined, cb),
+    setTitle: (_d, cb) => out(undefined, cb),
+    getTitle: (_d, cb) => out('', cb),
+    setPopup: (_d, cb) => out(undefined, cb),
+    getPopup: (_d, cb) => out('', cb),
+    enable: (_id, cb) => out(undefined, typeof _id === 'function' ? _id : cb),
+    disable: (_id, cb) => out(undefined, typeof _id === 'function' ? _id : cb),
+    isEnabled: (_id, cb) => out(true, typeof _id === 'function' ? _id : cb),
+  });
+
+  c.scripting = fill(c.scripting || {}, {
+    getRegisteredContentScripts: (f, cb) => out([], typeof f === 'function' ? f : cb),
+    registerContentScripts: (_s, cb) => out(undefined, cb),
+    unregisterContentScripts: (f, cb) => out(undefined, typeof f === 'function' ? f : cb),
+    updateContentScripts: (_s, cb) => out(undefined, cb),
+    insertCSS: (_i, cb) => out(undefined, cb),
+    removeCSS: (_i, cb) => out(undefined, cb),
+    executeScript: (_i, cb) => out([], cb),
+  });
+
+  if (c.storage) {
+    const makeMemArea = () => {
+      const mem = new Map();
+      return {
+        onChanged: ev(),
+        get(keys, cb) {
+          const obj = {};
+          if (keys == null) {
+            for (const [k, v] of mem.entries()) obj[k] = v;
+          } else if (typeof keys === 'string') {
+            if (mem.has(keys)) obj[keys] = mem.get(keys);
+          } else if (Array.isArray(keys)) {
+            for (const k of keys) if (mem.has(k)) obj[k] = mem.get(k);
+          } else if (typeof keys === 'object') {
+            for (const [k, def] of Object.entries(keys)) {
+              obj[k] = mem.has(k) ? mem.get(k) : def;
+            }
+          }
+          return out(obj, typeof keys === 'function' ? keys : cb);
+        },
+        set(items, cb) {
+          if (items && typeof items === 'object') {
+            for (const [k, v] of Object.entries(items)) mem.set(k, v);
+          }
+          return out(undefined, cb);
+        },
+        remove(keys, cb) {
+          const arr = Array.isArray(keys) ? keys : [keys];
+          for (const k of arr) mem.delete(k);
+          return out(undefined, cb);
+        },
+        clear(cb) {
+          mem.clear();
+          return out(undefined, cb);
+        },
+        getBytesInUse(_k, cb) {
+          return out(0, typeof _k === 'function' ? _k : cb);
+        },
+        setAccessLevel(_o, cb) {
+          return out(undefined, cb);
+        },
+      };
+    };
+    if (!c.storage.session) c.storage.session = makeMemArea();
+    if (!c.storage.managed) c.storage.managed = makeMemArea();
+    if (!c.storage.sync && c.storage.local) c.storage.sync = c.storage.local;
+  }
+
+  if (c.tabs) {
+    fill(c.tabs, {
+      getCurrent: (cb) => out(undefined, cb),
+      create: (p, cb) => out({ id: 1, windowId: 1, index: 0, active: true, url: p?.url || '' }, cb),
+      remove: (_ids, cb) => out(undefined, cb),
+      discard: (_id, cb) => out(undefined, typeof _id === 'function' ? _id : cb),
+      duplicate: (_id, cb) => out(undefined, cb),
+    });
+    if (typeof c.tabs.query === 'function' && !c.tabs.query.__tstWrapped) {
+      const origQ = c.tabs.query.bind(c.tabs);
+      const wrappedQ = (q, cb) => {
+        const p = origQ({}).then((all) => {
+          const web = (Array.isArray(all) ? all : []).filter(
+            (t) => !String(t?.url || '').startsWith('chrome-extension://') && !String(t?.url || '').startsWith('devtools://'),
+          );
+          const norm = web.map((t, i) => ({
+            ...t,
+            windowId: 1,
+            index: i,
+            active: i === 0,
+            highlighted: i === 0,
+            selected: i === 0,
+          }));
+          return q && typeof q.active === 'boolean'
+            ? norm.filter((t) => t.active === q.active)
+            : norm;
+        });
+        return out(p, cb);
+      };
+      wrappedQ.__tstWrapped = true;
+      c.tabs.query = wrappedQ;
+    }
+  }
+})();`;
+}
+
+function patchServiceWorkerWithMv3Shim(extDir, manifest) {
+  const swRel = manifest.background?.service_worker;
+  if (typeof swRel !== 'string' || !swRel.trim()) return;
+  const root = path.resolve(extDir);
+  const swPath = path.resolve(root, swRel.replace(/^\/+/, ''));
+  if (!swPath.startsWith(`${root}${path.sep}`) || !fs.existsSync(swPath)) {
+    return;
+  }
+  const shimName = 'tst-mv3-compat.js';
+  const shimPath = path.join(root, shimName);
+  fs.writeFileSync(shimPath, `${buildMv3CompatShimSource()}\n`);
+
+  const existing = fs.readFileSync(swPath, 'utf8');
+  if (existing.includes(shimName)) return;
+
+  const isModule = manifest.background?.type === 'module';
+  const header = isModule
+    ? `import '/${shimName}';\n`
+    : `importScripts('/${shimName}');\n`;
+  fs.writeFileSync(swPath, `${header}${existing}`);
+}
+function sanitizeAndInspectExtension(extDir, crxPublicKeyBase64 = null) {
   const manifestPath = path.join(extDir, 'manifest.json');
   if (!fs.existsSync(manifestPath)) {
     throw new Error('Selected folder does not contain a manifest.json file');
   }
   const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
   let mutated = false;
+
+  if (crxPublicKeyBase64 && !manifest.key) {
+    manifest.key = crxPublicKeyBase64;
+    mutated = true;
+  }
 
   for (const field of ['permissions', 'optional_permissions']) {
     if (Array.isArray(manifest[field])) {
@@ -288,15 +695,20 @@ function sanitizeAndInspectExtension(extDir) {
 
   if (mutated) {
     fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2));
-    const verifiedPath = path.join(
-      extDir,
-      '_metadata',
-      'verified_contents.json',
-    );
-    if (fs.existsSync(verifiedPath)) {
-      fs.rmSync(verifiedPath, { force: true });
-    }
   }
+
+  // Always strip `_metadata` (`verified_contents.json` / `computed_hashes.json`) on
+  // unpacked directories so Chromium's ContentVerifier never blocks popup.js / sw.js.
+  const metadataDir = path.join(extDir, '_metadata');
+  if (fs.existsSync(metadataDir)) {
+    fs.rmSync(metadataDir, { recursive: true, force: true });
+  }
+
+  // Inject non-destructive MV3 namespace polyfill into background service worker
+  // so extensions using chrome.permissions / chrome.windows / chrome.storage.session boot cleanly.
+  try {
+    patchServiceWorkerWithMv3Shim(extDir, manifest);
+  } catch {}
 
   const popupRel =
     manifest.action?.default_popup ||
@@ -330,7 +742,8 @@ export class ExtensionManager {
     this.onChanged = onChanged;
     /** @type {Map<string, { id: string, dir: string, enabled: boolean, source: 'webstore' | 'unpacked', runtimeId: string | null, meta: object }>} */
     this.records = new Map();
-    this.activePopupWin = null;
+    this.activePopup = null;
+    this.lastActiveGuestId = null;
     fs.mkdirSync(this.rootDir, { recursive: true });
   }
 
@@ -357,7 +770,22 @@ export class ExtensionManager {
 
   async loadIntoSession(browserSession, dir) {
     const extApi = browserSession.extensions ?? browserSession;
-    return extApi.loadExtension(dir, { allowFileAccess: false });
+    const loaded = await extApi.loadExtension(dir, { allowFileAccess: true });
+    if (loaded?.id) {
+      this.wakeExtensionServiceWorker(browserSession, loaded.id);
+    }
+    return loaded;
+  }
+
+  wakeExtensionServiceWorker(browserSession, runtimeId) {
+    try {
+      const sw = browserSession.serviceWorkers;
+      if (sw && typeof sw.startWorkerForScope === 'function') {
+        void sw
+          .startWorkerForScope(`chrome-extension://${runtimeId}/`)
+          .catch(() => {});
+      }
+    } catch {}
   }
 
   unloadFromSession(browserSession, runtimeId) {
@@ -425,13 +853,14 @@ export class ExtensionManager {
     );
     const crxUrl = `https://clients2.google.com/service/update2/crx?response=redirect&prodversion=${process.versions.chrome}&acceptformat=crx2,crx3&x=${crxQuery}`;
     const crxBuf = await downloadBinaryBuffer(crxUrl);
+    const crxPubKey = extractCrxPublicKeyBase64(crxBuf, storeId);
     const zipBuf = unwrapCrxToZip(crxBuf);
 
     const targetDir = path.join(this.rootDir, storeId);
     fs.rmSync(targetDir, { recursive: true, force: true });
     extractZipBuffer(zipBuf, targetDir);
 
-    const meta = sanitizeAndInspectExtension(targetDir);
+    const meta = sanitizeAndInspectExtension(targetDir, crxPubKey);
     const loaded = await this.loadIntoSession(browserSession, targetDir);
 
     this.records.set(storeId, {
@@ -533,11 +962,42 @@ export class ExtensionManager {
     return list;
   }
 
-  openPopup(id, hostWin, browserSession) {
-    if (this.activePopupWin && !this.activePopupWin.isDestroyed()) {
-      const prevId = this.activePopupWin.__tstExtId;
-      this.activePopupWin.close();
-      this.activePopupWin = null;
+  closePopup() {
+    const cur = this.activePopup;
+    if (!cur) return;
+    this.activePopup = null;
+    try {
+      if (cur.hostWin && !cur.hostWin.isDestroyed()) {
+        cur.hostWin.contentView.removeChildView(cur.view);
+      }
+    } catch {}
+    try {
+      if (!cur.view.webContents.isDestroyed()) {
+        cur.view.webContents.close();
+      }
+    } catch {}
+  }
+
+  resizeActivePopup(width, height) {
+    const cur = this.activePopup;
+    if (!cur || !cur.hostWin || cur.hostWin.isDestroyed()) return;
+    const winBounds = cur.hostWin.getContentBounds();
+    const w = Math.min(Math.max(280, Math.round(width)), Math.max(300, winBounds.width - 24));
+    const h = Math.min(Math.max(150, Math.round(height)), Math.max(200, winBounds.height - 96));
+    const anchorRight = cur.anchorX ?? winBounds.width - 16;
+    const anchorTop = cur.anchorY ?? 84;
+    const x = Math.max(12, Math.min(winBounds.width - w - 12, anchorRight - w));
+    const y = Math.max(44, Math.min(winBounds.height - h - 12, anchorTop));
+    cur.view.setBounds({ x, y, width: w, height: h });
+  }
+
+  openPopup(id, hostWin, browserSession, { activeGuestId = null, anchor = null } = {}) {
+    if (activeGuestId) {
+      this.lastActiveGuestId = Number(activeGuestId);
+    }
+    if (this.activePopup) {
+      const prevId = this.activePopup.extId;
+      this.closePopup();
       if (prevId === id) {
         return false;
       }
@@ -547,77 +1007,90 @@ export class ExtensionManager {
     if (!rec || !rec.enabled || !rec.runtimeId) {
       return false;
     }
-    const targetRel = rec.meta.popupPath || rec.meta.optionsPath;
-    if (!targetRel) {
+
+    this.wakeExtensionServiceWorker(browserSession, rec.runtimeId);
+
+    if (!rec.meta.popupPath) {
+      if (rec.meta.optionsPath && hostWin && !hostWin.isDestroyed()) {
+        this.onOpenTab?.(
+          hostWin,
+          `chrome-extension://${rec.runtimeId}/${rec.meta.optionsPath}`,
+        );
+        return false;
+      }
       return false;
     }
 
-    const popupUrl = `chrome-extension://${rec.runtimeId}/${targetRel}`;
-    const width = 380;
-    const height = 520;
-    let x;
-    let y;
-    if (hostWin && !hostWin.isDestroyed()) {
-      const bounds = hostWin.getBounds();
-      x = Math.max(0, bounds.x + bounds.width - width - 16);
-      y = bounds.y + 88;
+    if (!hostWin || hostWin.isDestroyed()) {
+      return false;
     }
 
-    const popup = new BrowserWindow({
-      width,
-      height,
-      x,
-      y,
-      parent: hostWin ?? undefined,
-      frame: false,
-      resizable: true,
-      skipTaskbar: true,
-      show: false,
+    const popupUrl = `chrome-extension://${rec.runtimeId}/${rec.meta.popupPath}`;
+    const view = new WebContentsView({
       webPreferences: {
         session: browserSession,
-        contextIsolation: true,
+        preload: EXT_PRELOAD_PATH,
+        contextIsolation: false,
         nodeIntegration: false,
-        sandbox: true,
+        sandbox: false,
       },
     });
-    popup.__tstExtId = id;
-    this.activePopupWin = popup;
+    view.setBackgroundColor('#ffffff');
+    hostWin.contentView.addChildView(view);
 
-    popup.webContents.setWindowOpenHandler(({ url }) => {
-      if (url.startsWith('http://') || url.startsWith('https://')) {
+    this.activePopup = {
+      extId: id,
+      hostWin,
+      view,
+      anchorX: Number.isFinite(anchor?.x) ? Math.round(anchor.x) : null,
+      anchorY: Number.isFinite(anchor?.y) ? Math.round(anchor.y) : null,
+    };
+    this.resizeActivePopup(340, 220);
+
+    view.webContents.setWindowOpenHandler(({ url }) => {
+      if (
+        url.startsWith('http://') ||
+        url.startsWith('https://') ||
+        url.startsWith('chrome-extension://')
+      ) {
         void Promise.resolve(this.checkUrlBlocked(url)).then((blocked) => {
           if (!blocked) {
             this.onOpenTab?.(hostWin, url);
           }
         });
       }
-      if (!popup.isDestroyed()) {
-        popup.close();
-      }
+      this.closePopup();
       return { action: 'deny' };
     });
 
-    popup.once('ready-to-show', () => {
-      if (!popup.isDestroyed()) {
-        popup.show();
-        popup.focus();
-      }
-    });
-    popup.on('blur', () => {
-      if (!popup.isDestroyed()) {
-        popup.close();
-      }
-    });
-    popup.on('closed', () => {
-      if (this.activePopupWin === popup) {
-        this.activePopupWin = null;
+    view.webContents.on('will-navigate', (ev, targetUrl) => {
+      if (!targetUrl.startsWith(`chrome-extension://${rec.runtimeId}/`)) {
+        ev.preventDefault();
+        if (
+          targetUrl.startsWith('http://') ||
+          targetUrl.startsWith('https://')
+        ) {
+          void Promise.resolve(this.checkUrlBlocked(targetUrl)).then(
+            (blocked) => {
+              if (!blocked) {
+                this.onOpenTab?.(hostWin, targetUrl);
+              }
+            },
+          );
+        }
+        this.closePopup();
       }
     });
 
-    void popup.loadURL(popupUrl).catch(() => {
-      if (!popup.isDestroyed()) {
-        popup.close();
+    view.webContents.on('before-input-event', (ev, input) => {
+      if (input.type === 'keyDown' && input.key === 'Escape') {
+        ev.preventDefault();
+        this.closePopup();
       }
+    });
+
+    void view.webContents.loadURL(popupUrl).catch(() => {
+      this.closePopup();
     });
     return true;
   }

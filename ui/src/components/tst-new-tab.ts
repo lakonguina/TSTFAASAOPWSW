@@ -30,10 +30,23 @@ export function renderNewTabPage(store: StoreController): TemplateResult {
   const engineLabel = SEARCH_ENGINES[store.searchEngine].label;
 
   return html`
-    <div class="cr-internal-page">
+    <div class="cr-internal-page cr-ntp-page">
       <div class="cr-ntp">
-        <div class="cr-ntp-brand">
-          ${isIncognito ? 'Incognito' : engineLabel}
+        <div
+          class="cr-ntp-brand ${!isIncognito && store.searchEngine === 'google'
+            ? 'is-google'
+            : ''}"
+        >
+          ${isIncognito
+            ? 'Incognito'
+            : store.searchEngine === 'google'
+              ? html`<span style="color:#4285F4">G</span
+                  ><span style="color:#EA4335">o</span
+                  ><span style="color:#FBBC05">o</span
+                  ><span style="color:#4285F4">g</span
+                  ><span style="color:#34A853">l</span
+                  ><span style="color:#EA4335">e</span>`
+              : engineLabel}
         </div>
 
         <form

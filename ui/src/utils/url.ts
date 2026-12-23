@@ -3,7 +3,11 @@
  * helpers aligned with `tst_core::url_rules` and Google Chrome omnibox UX.
  */
 
-import type {InternalPageKind, SearchEngineId} from '../model/types.ts';
+import type {
+  InternalPageKind,
+  SearchEngineId,
+  SitePermissionDef,
+} from '../model/types.ts';
 
 export const NEW_TAB_URL = 'tst://newtab';
 export const BLOCKING_URL = 'tst://blocking';
@@ -31,6 +35,52 @@ export const SEARCH_ENGINES: Readonly<
     prefix: 'https://www.startpage.com/sp/search?query=',
   },
 };
+
+/** Canonical Chrome Site Permissions catalog (extensible to any future Chromium permission). */
+export const CORE_SITE_PERMISSIONS: readonly SitePermissionDef[] = [
+  {id: 'popups', label: 'Popups & redirects', defaultDecision: 'allow'},
+  {id: 'geolocation', label: 'Location', defaultDecision: 'ask'},
+  {id: 'media', label: 'Camera & microphone', defaultDecision: 'ask'},
+  {id: 'notifications', label: 'Notifications', defaultDecision: 'ask'},
+  {id: 'clipboard-read', label: 'Clipboard', defaultDecision: 'ask'},
+  {id: 'automatic-downloads', label: 'Automatic downloads', defaultDecision: 'allow'},
+  {id: 'storage-access', label: 'Embedded sign-in', defaultDecision: 'ask'},
+  {id: 'midi', label: 'MIDI devices', defaultDecision: 'ask'},
+  {id: 'usb', label: 'USB / HID / Serial', defaultDecision: 'ask'},
+];
+
+/** Formats any known or future Chromium permission identifier into a crisp Chrome label. */
+export function formatPermissionLabel(permission: string): string {
+  const known = CORE_SITE_PERMISSIONS.find((p) => p.id === permission);
+  if (known) return known.label;
+  const cleaned = permission
+    .replace(/[-_]+/g, ' ')
+    .replace(/([a-z])([A-Z])/g, '$1 $2')
+    .trim();
+  return cleaned
+    ? cleaned.charAt(0).toUpperCase() + cleaned.slice(1)
+    : 'Permission';
+}
+
+/** Formats the concise Omnibox chip prompt for any known or future permission. */
+export function formatPermissionPromptQuestion(permission: string): string {
+  switch (permission) {
+    case 'popups':
+      return 'Popup blocked';
+    case 'geolocation':
+      return 'Use location?';
+    case 'media':
+      return 'Use camera/mic?';
+    case 'notifications':
+      return 'Allow notifications?';
+    case 'clipboard-read':
+      return 'Read clipboard?';
+    case 'storage-access':
+      return 'Allow embedded sign-in?';
+    default:
+      return `Allow ${formatPermissionLabel(permission).toLowerCase()}?`;
+  }
+}
 
 /** Returns the internal page kind when `url` is a `tst://` URI, else `null`. */
 export function parseInternalPage(url: string): InternalPageKind | null {
@@ -76,7 +126,7 @@ export function isHttpUrl(url: string): boolean {
  */
 export function isNavigableWebUrl(url: string): boolean {
   const trimmed = url.trim();
-  if (/^file:\/\//i.test(trimmed)) {
+  if (/^(file:\/\/|chrome-extension:\/\/)/i.test(trimmed)) {
     return true;
   }
   return /^https?:\/\//i.test(unwrapViewSource(trimmed));
@@ -141,7 +191,7 @@ export function looksLikeUrl(input: string): boolean {
   if (!s || /\s/.test(s)) {
     return false;
   }
-  if (/^(https?:\/\/|view-source:|file:\/\/|tst:\/\/|about:)/i.test(s)) {
+  if (/^(https?:\/\/|view-source:|file:\/\/|chrome-extension:\/\/|tst:\/\/|about:)/i.test(s)) {
     return true;
   }
   if (/^localhost(:\d+)?(\/.*)?$/i.test(s)) {
@@ -214,7 +264,7 @@ export function normalizeOmniboxInput(
         : `https://${inner}`;
     return `view-source:${normalizedInner}`;
   }
-  if (/^(https?:\/\/|file:\/\/)/i.test(s)) {
+  if (/^(https?:\/\/|file:\/\/|chrome-extension:\/\/)/i.test(s)) {
     return s;
   }
   if (/^localhost(:\d+)?(\/.*)?$/i.test(s)) {

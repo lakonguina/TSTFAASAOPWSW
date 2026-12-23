@@ -139,7 +139,6 @@ export function renderBlockingPage(store: StoreController): TemplateResult {
   }
 
   const userLists = snap.rule_lists.filter((l) => l.source_url === null);
-  const importedLists = snap.rule_lists.filter((l) => l.source_url !== null);
 
   return html`
     <div class="cr-internal-page">
@@ -177,8 +176,9 @@ export function renderBlockingPage(store: StoreController): TemplateResult {
 
       <main class="cr-page-content">
         <div class="cr-row-subtitle" style="font-size:13px;padding:0 4px">
-          Open a list to add websites, feed filters, or apps, and set shared
-          allowed hours, daily limits, or unlock wait times.
+          Open a list to add websites, feed filters, apps, or imported
+          blocklists, and set shared allowed hours, daily limits, or unlock wait
+          times.
         </div>
 
         <div class="cr-section-bar">
@@ -187,35 +187,6 @@ export function renderBlockingPage(store: StoreController): TemplateResult {
 
         <div class="cr-card">
           ${userLists.map((list) => renderListSummaryRow(store, snap, list))}
-        </div>
-
-        <div class="cr-section-bar" style="margin-top:6px">
-          <span class="cr-section-label">Website blocklists</span>
-          <button
-            type="button"
-            class="cr-btn cr-btn-tonal"
-            @click=${() => store.openDialog({kind: 'import-blocklist'})}
-          >
-            ${CHROME_ICONS.download}
-            <span>Import blocklist</span>
-          </button>
-        </div>
-
-        <div class="cr-card">
-          ${importedLists.length > 0
-            ? importedLists.map((list) =>
-                renderListSummaryRow(store, snap, list),
-              )
-            : html`
-                <div class="cr-row">
-                  <div class="cr-row-body">
-                    <div class="cr-row-subtitle">
-                      Import a ready-made domain list (such as No porn or No
-                      gambling) to block thousands of sites at once.
-                    </div>
-                  </div>
-                </div>
-              `}
         </div>
       </main>
     </div>
@@ -473,7 +444,7 @@ function renderListDetailPage(
                           @click=${() => store.openListRulePicker(list.id)}
                         >
                           ${CHROME_ICONS.add}
-                          <span>Add site or app</span>
+                          <span>Add rules</span>
                         </button>
                       `
                     : nothing}
@@ -490,8 +461,8 @@ function renderListDetailPage(
                       <div class="cr-row-body">
                         <div class="cr-row-title">No rules in this list yet</div>
                         <div class="cr-row-subtitle">
-                          Tap "Add site or app" to pick websites, feed filters,
-                          or installed apps.
+                          Tap "Add rules" to pick websites, feed filters,
+                          installed apps, or imported blocklists.
                         </div>
                       </div>
                     </div>`
@@ -519,10 +490,16 @@ function renderListMemberRow(
     pendingAt = snap.pending_web_removals[facet.slice(4)];
   } else if (facet.startsWith('elem:')) {
     pendingAt = snap.pending_elements[facet.slice(5)];
+  } else if (facet.startsWith('import:')) {
+    pendingAt = snap.pending_list_removals[facet.slice(7)];
   }
 
   let leadingTile: TemplateResult;
-  if (facet.startsWith('app:')) {
+  if (facet.startsWith('import:')) {
+    leadingTile = html`<span class="cr-icon-tile emerald"
+      >${CHROME_ICONS.shieldCheck}</span
+    >`;
+  } else if (facet.startsWith('app:')) {
     const appId = facet.slice(4);
     const foundApp = store.installedApps.find((a) => a.app_id === appId);
     leadingTile = foundApp
@@ -542,6 +519,10 @@ function renderListMemberRow(
   const ownWin = snap.windows[facet];
   const ownQuota = snap.quotas[facet];
   const subtitleParts: string[] = [info.kind];
+  if (facet.startsWith('import:')) {
+    const count = snap.list_import_counts[facet.slice(7)] ?? 0;
+    subtitleParts.push(`${count.toLocaleString()} sites`);
+  }
   if (ownWin !== undefined || ownQuota !== undefined) {
     subtitleParts.push(
       formatScheduleSummary(
@@ -591,6 +572,8 @@ function renderListMemberRow(
             }
           } else if (facet.startsWith('elem:')) {
             store.requestLockElement(facet.slice(5));
+          } else if (facet.startsWith('import:')) {
+            void store.cancelImportedListRemoval(facet.slice(7));
           }
         },
         onUnlock: () => {
@@ -605,6 +588,8 @@ function renderListMemberRow(
             }
           } else if (facet.startsWith('elem:')) {
             void store.setElementEnabled(facet.slice(5), false);
+          } else if (facet.startsWith('import:')) {
+            void store.removeImportedList(facet.slice(7));
           }
         },
       })}
@@ -664,10 +649,27 @@ function renderDraftListRulePicker(
     );
   });
 
+  const importedLists = snap.rule_lists.filter((l) => l.source_url !== null);
+  const filteredPresets = store.meta.blocklist_presets.filter(
+    (p) =>
+      !qLower ||
+      p.label.toLowerCase().includes(qLower) ||
+      p.url.toLowerCase().includes(qLower),
+  );
+  const otherImported = importedLists.filter(
+    (l) =>
+      !store.meta.blocklist_presets.some((p) => p.url === l.source_url) &&
+      (!qLower ||
+        l.name.toLowerCase().includes(qLower) ||
+        (l.source_url ?? '').toLowerCase().includes(qLower)),
+  );
+
   return html`
     <div class="cr-card cr-picker-card">
       <div class="cr-picker-top">
-        <div class="cr-row-title">Add websites, feed filters, or apps</div>
+        <div class="cr-row-title">
+          Add websites, feed filters, apps, or blocklists
+        </div>
         <div class="cr-row-subtitle">
           Select as many items as you want, then tap
           <strong>Add &amp; lock</strong> to confirm.
@@ -677,12 +679,14 @@ function renderDraftListRulePicker(
       ${renderMaterialSearchField(
         tab === 'websites'
           ? 'Search websites, feeds, or type any URL (e.g. x.com/explore)…'
-          : 'Search installed apps…',
+          : tab === 'apps'
+            ? 'Search installed apps…'
+            : 'Search blocklists (e.g. Porn, Gambling, Social)…',
         q,
         (next) => store.setListRulePickerQuery(next),
       )}
 
-      <div class="cr-segmented two-cols">
+      <div class="cr-segmented">
         <button
           type="button"
           class="cr-seg-btn ${tab === 'websites' ? 'active' : ''}"
@@ -698,6 +702,14 @@ function renderDraftListRulePicker(
         >
           ${CHROME_ICONS.apps}
           <span>Apps</span>
+        </button>
+        <button
+          type="button"
+          class="cr-seg-btn ${tab === 'blocklists' ? 'active' : ''}"
+          @click=${() => store.setListRulePickerTab('blocklists')}
+        >
+          ${CHROME_ICONS.shieldCheck}
+          <span>Blocklists</span>
         </button>
       </div>
 
@@ -717,7 +729,21 @@ function renderDraftListRulePicker(
               </button>
             </div>
           `
-        : nothing}
+        : tab === 'blocklists'
+          ? html`
+              <div style="display:flex;justify-content:flex-end">
+                <button
+                  type="button"
+                  class="cr-btn cr-btn-tonal"
+                  @click=${() =>
+                    store.openDialog({kind: 'import-blocklist', listId})}
+                >
+                  ${CHROME_ICONS.download}
+                  <span>+ Import from URL</span>
+                </button>
+              </div>
+            `
+          : nothing}
 
       <div class="cr-card cr-picker-list">
         ${tab === 'websites'
@@ -823,50 +849,148 @@ function renderDraftListRulePicker(
                     `;
                   })}
             `
-          : filteredApps.length === 0
-            ? html`<div class="cr-row">
-                <span class="cr-row-subtitle">No matching apps.</span>
-              </div>`
-            : filteredApps.map((app) => {
-                const af = `app:${app.app_id}`;
-                const inList = alreadyInList.has(af);
-                const inDraft = draft.has(af);
-                const isSys = isSystemUtilityApp(
-                  app.app_id,
-                  app.label,
-                  store.hostInfo.platform,
-                );
-                return html`
-                  <div
-                    class="cr-row ${inList ? '' : 'clickable'}"
-                    @click=${() => {
-                      if (!inList) {
-                        store.toggleDraftListFacet(af);
-                      }
-                    }}
-                  >
-                    ${renderAppIconTile(app)}
-                    <div class="cr-row-body">
-                      <div class="cr-row-title">${app.label}</div>
-                      ${isSys
-                        ? html`<div class="cr-row-subtitle">System tool</div>`
-                        : nothing}
-                    </div>
-                    <span
-                      class="cr-choice-chip ${inList || inDraft
-                        ? 'selected'
-                        : ''}"
-                      style="display:inline-flex;align-items:center"
+          : tab === 'apps'
+            ? filteredApps.length === 0
+              ? html`<div class="cr-row">
+                  <span class="cr-row-subtitle">No matching apps.</span>
+                </div>`
+              : filteredApps.map((app) => {
+                  const af = `app:${app.app_id}`;
+                  const inList = alreadyInList.has(af);
+                  const inDraft = draft.has(af);
+                  const isSys = isSystemUtilityApp(
+                    app.app_id,
+                    app.label,
+                    store.hostInfo.platform,
+                  );
+                  return html`
+                    <div
+                      class="cr-row ${inList ? '' : 'clickable'}"
+                      @click=${() => {
+                        if (!inList) {
+                          store.toggleDraftListFacet(af);
+                        }
+                      }}
                     >
-                      ${inList
-                        ? '✓ In list'
-                        : inDraft
-                          ? '✓ Selected'
-                          : '+ Select'}
-                    </span>
-                  </div>
-                `;
-              })}
+                      ${renderAppIconTile(app)}
+                      <div class="cr-row-body">
+                        <div class="cr-row-title">${app.label}</div>
+                        ${isSys
+                          ? html`<div class="cr-row-subtitle">System tool</div>`
+                          : nothing}
+                      </div>
+                      <span
+                        class="cr-choice-chip ${inList || inDraft
+                          ? 'selected'
+                          : ''}"
+                        style="display:inline-flex;align-items:center"
+                      >
+                        ${inList
+                          ? '✓ In list'
+                          : inDraft
+                            ? '✓ Selected'
+                            : '+ Select'}
+                      </span>
+                    </div>
+                  `;
+                })
+            : html`
+                ${filteredPresets.map((preset) => {
+                  const existingImp = importedLists.find(
+                    (l) => l.source_url === preset.url,
+                  );
+                  const facet = existingImp
+                    ? `import:${existingImp.id}`
+                    : `preset:${preset.url}`;
+                  const inList = existingImp
+                    ? alreadyInList.has(`import:${existingImp.id}`)
+                    : false;
+                  const inDraft = draft.has(facet);
+                  const count = existingImp
+                    ? (snap.list_import_counts[existingImp.id] ?? 0)
+                    : 0;
+                  return html`
+                    <div
+                      class="cr-row ${inList ? '' : 'clickable'}"
+                      @click=${() => {
+                        if (!inList) {
+                          store.toggleDraftListFacet(facet);
+                        }
+                      }}
+                    >
+                      <span class="cr-icon-tile emerald">
+                        ${CHROME_ICONS.shieldCheck}
+                      </span>
+                      <div class="cr-row-body">
+                        <div class="cr-row-title">${preset.label}</div>
+                        <div class="cr-row-subtitle">
+                          ${existingImp
+                            ? `Blocklist · ${count.toLocaleString()} sites`
+                            : 'Ready-made website blocklist'}
+                        </div>
+                      </div>
+                      <span
+                        class="cr-choice-chip ${inList || inDraft
+                          ? 'selected'
+                          : ''}"
+                        style="display:inline-flex;align-items:center"
+                      >
+                        ${inList
+                          ? '✓ In list'
+                          : inDraft
+                            ? '✓ Selected'
+                            : '+ Select'}
+                      </span>
+                    </div>
+                  `;
+                })}
+                ${otherImported.map((imp) => {
+                  const facet = `import:${imp.id}`;
+                  const inList = alreadyInList.has(facet);
+                  const inDraft = draft.has(facet);
+                  const count = snap.list_import_counts[imp.id] ?? 0;
+                  return html`
+                    <div
+                      class="cr-row ${inList ? '' : 'clickable'}"
+                      @click=${() => {
+                        if (!inList) {
+                          store.toggleDraftListFacet(facet);
+                        }
+                      }}
+                    >
+                      <span class="cr-icon-tile emerald">
+                        ${CHROME_ICONS.shieldCheck}
+                      </span>
+                      <div class="cr-row-body">
+                        <div class="cr-row-title">${imp.name}</div>
+                        <div class="cr-row-subtitle">
+                          ${count.toLocaleString()} sites · ${imp.source_url}
+                        </div>
+                      </div>
+                      <span
+                        class="cr-choice-chip ${inList || inDraft
+                          ? 'selected'
+                          : ''}"
+                        style="display:inline-flex;align-items:center"
+                      >
+                        ${inList
+                          ? '✓ In list'
+                          : inDraft
+                            ? '✓ Selected'
+                            : '+ Move here'}
+                      </span>
+                    </div>
+                  `;
+                })}
+                ${filteredPresets.length === 0 && otherImported.length === 0
+                  ? html`<div class="cr-row">
+                      <span class="cr-row-subtitle">
+                        No matching blocklists. Tap "+ Import from URL" to add a
+                        custom domain list.
+                      </span>
+                    </div>`
+                  : nothing}
+              `}
       </div>
 
       <div class="cr-picker-actions">

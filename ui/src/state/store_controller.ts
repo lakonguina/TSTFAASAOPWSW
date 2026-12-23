@@ -11,6 +11,7 @@ import type {
   BrowserTab,
   ColorMode,
   CoreMeta,
+  DevicePreset,
   HostInfo,
   InstalledApp,
   InstalledExtension,
@@ -23,6 +24,8 @@ import type {
   SearchEngineId,
   ServiceDef,
   SettingsSection,
+  SitePermissionDecision,
+  SitePermissionsSnapshot,
   Snapshot,
   StartupMode,
   TabContextMenuState,
@@ -45,6 +48,7 @@ import {
 import {
   BLOCKING_URL,
   BOOKMARKS_URL,
+  CORE_SITE_PERMISSIONS,
   defaultTitleForUrl,
   displayOmniboxUrl,
   DOWNLOADS_URL,
@@ -75,6 +79,20 @@ export interface InlineWebviewDriver {
   reloadMatchingDomains(domains: readonly string[] | 'all'): void;
   getWebContentsId(tabId: string): number | null;
 }
+
+export const CHROME_DEVICE_PRESETS: readonly DevicePreset[] = [
+  {id: 'responsive', label: 'Responsive', width: 400, height: 800, dpr: 2, mobile: false},
+  {id: 'iphone-se', label: 'iPhone SE', width: 375, height: 667, dpr: 2, mobile: true},
+  {id: 'iphone-11', label: 'iPhone 11 / XR', width: 414, height: 896, dpr: 2, mobile: true},
+  {id: 'iphone-14-pro', label: 'iPhone 12 / 13 / 14 Pro', width: 390, height: 844, dpr: 3, mobile: true},
+  {id: 'iphone-14-pro-max', label: 'iPhone 14 Pro Max', width: 430, height: 932, dpr: 3, mobile: true},
+  {id: 'pixel-9', label: 'Pixel 7 / Pixel 9', width: 412, height: 915, dpr: 2.625, mobile: true},
+  {id: 'galaxy-s20', label: 'Samsung Galaxy S20 Ultra', width: 412, height: 915, dpr: 3.5, mobile: true},
+  {id: 'ipad-mini', label: 'iPad Mini', width: 768, height: 1024, dpr: 2, mobile: true},
+  {id: 'ipad-air', label: 'iPad Air', width: 820, height: 1180, dpr: 2, mobile: true},
+  {id: 'ipad-pro', label: 'iPad Pro', width: 1024, height: 1366, dpr: 2, mobile: true},
+  {id: 'nest-hub', label: 'Nest Hub', width: 1024, height: 600, dpr: 2, mobile: true},
+];
 
 export type StateListener = () => void;
 
@@ -132,11 +150,19 @@ export class StoreController {
   extensions: readonly InstalledExtension[] = [];
   liveDownloads: readonly LiveDownloadProgress[] = [];
   permissionPrompts: readonly PermissionPromptRequest[] = [];
+  sitePermissions: SitePermissionsSnapshot = {defaults: {}, overrides: {}};
   private readonly installingExtIds = new Set<string>();
 
-  // Docked split-pane DevTools state (Desktop PC)
+  // Docked split-pane DevTools & Device Emulation Toolbar state (Desktop PC)
+  initialized = false;
   devtoolsWidth = 480;
   devtoolsPreviewUrl: string | null = null;
+  deviceToolbarOpen = false;
+  devicePresetId = 'iphone-11';
+  deviceWidth = 414;
+  deviceHeight = 896;
+  deviceZoom: 'fit' | number = 'fit';
+  extensionPopupOpen = false;
 
   // Material You Appearance & Browser preferences
   themeSeed: ThemeSeed = 'sage';
@@ -175,7 +201,7 @@ export class StoreController {
   showSystemApps = false;
   openedListId: string | null = null;
   listRulePickerOpen = false;
-  listRulePickerTab: 'websites' | 'apps' = 'websites';
+  listRulePickerTab: 'websites' | 'apps' | 'blocklists' = 'websites';
   listRulePickerQuery = '';
   listDraftMembers = new Set<string>();
   pageSearchQuery = '';
@@ -347,9 +373,73 @@ export class StoreController {
     const tab = this.activeTab;
     this.updateTab(tab.id, {devtoolsOpen: false});
     this.devtoolsPreviewUrl = null;
+    if (this.deviceToolbarOpen) {
+      this.deviceToolbarOpen = false;
+      this.syncActiveDeviceEmulation();
+    }
     this.notify();
     const guestId = this.inlineDriver?.getWebContentsId(tab.id) ?? null;
     void this.bridge.guestAction(guestId, 'close-devtools');
+  }
+
+  toggleDeviceToolbar(): void {
+    if (this.hostInfo.platform !== 'desktop') return;
+    this.deviceToolbarOpen = !this.deviceToolbarOpen;
+    this.syncActiveDeviceEmulation();
+    this.notify();
+  }
+
+  selectDevicePreset(presetId: string): void {
+    const found = CHROME_DEVICE_PRESETS.find((p) => p.id === presetId);
+    if (!found) return;
+    this.devicePresetId = found.id;
+    if (found.id !== 'responsive') {
+      this.deviceWidth = found.width;
+      this.deviceHeight = found.height;
+    }
+    this.syncActiveDeviceEmulation();
+    this.notify();
+  }
+
+  setDeviceDimensions(
+    width: number,
+    height: number,
+    switchToResponsive = true,
+  ): void {
+    const w = Math.round(Math.max(200, Math.min(3840, width || this.deviceWidth)));
+    const h = Math.round(Math.max(200, Math.min(3840, height || this.deviceHeight)));
+    this.deviceWidth = w;
+    this.deviceHeight = h;
+    if (switchToResponsive && this.devicePresetId !== 'responsive') {
+      this.devicePresetId = 'responsive';
+      this.syncActiveDeviceEmulation();
+    }
+    this.notify();
+  }
+
+  rotateDevice(): void {
+    const prevW = this.deviceWidth;
+    this.deviceWidth = this.deviceHeight;
+    this.deviceHeight = prevW;
+    this.notify();
+  }
+
+  setDeviceZoom(zoom: 'fit' | number): void {
+    this.deviceZoom = zoom;
+    this.notify();
+  }
+
+  private syncActiveDeviceEmulation(): void {
+    if (!this.hostInfo.inlineWebview) return;
+    const guestId = this.inlineDriver?.getWebContentsId(this.activeTab.id) ?? null;
+    if (guestId === null) return;
+    const preset = CHROME_DEVICE_PRESETS.find((p) => p.id === this.devicePresetId);
+    const enabled = this.deviceToolbarOpen && this.activeTab.devtoolsOpen;
+    void this.bridge.setDeviceEmulation({
+      guestId,
+      enabled,
+      mobile: Boolean(enabled && preset?.mobile),
+    });
   }
 
   activePermissionPrompt(): PermissionPromptRequest | null {
@@ -369,7 +459,60 @@ export class StoreController {
     decision: 'allow' | 'block' | 'dismiss',
   ): void {
     this.permissionPrompts = this.permissionPrompts.filter((p) => p.id !== id);
-    void this.bridge.resolvePermission(id, decision);
+    void this.bridge
+      .resolvePermission(id, decision)
+      .then(() => this.bridge.getSitePermissions())
+      .then((perms) => {
+        this.sitePermissions = perms;
+        this.notify();
+      })
+      .catch(() => {});
+    this.notify();
+  }
+
+  defaultPermissionDecision(permission: string): SitePermissionDecision {
+    const explicit = this.sitePermissions.defaults[permission];
+    if (explicit) return explicit;
+    const def = CORE_SITE_PERMISSIONS.find((p) => p.id === permission);
+    return def ? def.defaultDecision : 'ask';
+  }
+
+  sitePermissionOverride(
+    origin: string,
+    permission: string,
+  ): SitePermissionDecision {
+    return this.sitePermissions.overrides[`${origin}|${permission}`] ?? 'ask';
+  }
+
+  async setSitePermission(
+    origin: string,
+    permission: string,
+    setting: SitePermissionDecision,
+  ): Promise<void> {
+    this.sitePermissions = await this.bridge.setSitePermission(
+      origin,
+      permission,
+      setting,
+    );
+    this.notify();
+  }
+
+  async setDefaultPermission(
+    permission: string,
+    setting: SitePermissionDecision,
+  ): Promise<void> {
+    this.sitePermissions = await this.bridge.setDefaultPermission(
+      permission,
+      setting,
+    );
+    this.notify();
+  }
+
+  async resetSitePermissions(origin?: string): Promise<void> {
+    this.sitePermissions = await this.bridge.resetSitePermissions(origin);
+    this.showToast(
+      origin ? 'Site permissions reset' : 'All site permissions reset',
+    );
     this.notify();
   }
 
@@ -424,13 +567,16 @@ export class StoreController {
     this.isSecondaryWindow = params.get('freshWindow') === '1';
     const launchUrlParam = params.get('initialUrl');
 
-    const [hostInfo, meta, snapshot, installedApps, extensions] =
+    const [hostInfo, meta, snapshot, installedApps, extensions, sitePerms] =
       await Promise.all([
         this.bridge.getHostInfo(),
         this.bridge.getMeta(),
         this.bridge.getSnapshot(),
         this.bridge.getInstalledApps().catch((): InstalledApp[] => []),
         this.bridge.getExtensions().catch((): InstalledExtension[] => []),
+        this.bridge
+          .getSitePermissions()
+          .catch((): SitePermissionsSnapshot => ({defaults: {}, overrides: {}})),
       ]);
 
     this.hostInfo = hostInfo;
@@ -438,6 +584,7 @@ export class StoreController {
     this.snapshot = snapshot;
     this.installedApps = installedApps;
     this.extensions = extensions;
+    this.sitePermissions = sitePerms;
 
     void this.bridge.setBrowserPrefs({
       askDownloadPath: this.askDownloadPath,
@@ -517,6 +664,10 @@ export class StoreController {
         );
         this.notify();
       },
+      onSitePermissionsChanged: (perms) => {
+        this.sitePermissions = perms;
+        this.notify();
+      },
       onDevToolsStateChanged: (guestId, open) => {
         const matched =
           this.tabs.find(
@@ -526,6 +677,10 @@ export class StoreController {
           this.updateTab(matched.id, {devtoolsOpen: open});
           if (!open) {
             this.devtoolsPreviewUrl = null;
+            if (matched.id === this.activeTabId && this.deviceToolbarOpen) {
+              this.deviceToolbarOpen = false;
+              this.syncActiveDeviceEmulation();
+            }
           }
           this.notify();
         }
@@ -588,6 +743,7 @@ export class StoreController {
       this.onSecondTick();
     }, 1000);
 
+    this.initialized = true;
     this.notify();
   }
 
@@ -1410,11 +1566,19 @@ export class StoreController {
       urlChanged = ev.url !== existing.url;
       nextUrl = ev.url;
     }
+    const sameHost = urlChanged && hostOf(nextUrl) === hostOf(existing.url);
+    const fallbackForUrl = defaultTitleForUrl(nextUrl);
+    const hasRichExistingTitle =
+      existing.title !== '' &&
+      existing.title !== defaultTitleForUrl(existing.url) &&
+      existing.title !== existing.url;
     const nextTitle =
       ev.title && ev.title !== 'about:blank'
         ? ev.title
         : urlChanged
-          ? defaultTitleForUrl(nextUrl)
+          ? sameHost && hasRichExistingTitle
+            ? existing.title
+            : fallbackForUrl
           : existing.title;
 
     let nextHistory = existing.internalHistory;
@@ -1680,6 +1844,14 @@ export class StoreController {
   // ---------------------------------------------------------------------------
 
   closeTransientMenus(): void {
+    const hadAny =
+      this.sitePopoverOpen ||
+      this.appMenuOpen ||
+      this.tabContextMenu !== null ||
+      this.navHistoryPopover !== null ||
+      this.openBookmarkBarFolder !== null ||
+      this.omniboxFocused ||
+      this.extensionPopupOpen;
     this.sitePopoverOpen = false;
     this.appMenuOpen = false;
     this.tabContextMenu = null;
@@ -1687,6 +1859,13 @@ export class StoreController {
     this.openBookmarkBarFolder = null;
     this.omniboxFocused = false;
     this.omniboxSuggestions = [];
+    if (this.extensionPopupOpen) {
+      this.extensionPopupOpen = false;
+      void this.bridge.closeExtensionPopup();
+    }
+    if (hadAny) {
+      this.notify();
+    }
   }
 
   toggleSitePopover(): void {
@@ -1768,9 +1947,16 @@ export class StoreController {
         this.hostInfo.platform,
       );
     });
-    const labels = addFacets
-      .slice(0, 3)
-      .map((f) => formatFacetLabel(f, this.snapshot!, this.installedApps).label);
+    const labels = addFacets.slice(0, 3).map((f) => {
+      if (f.startsWith('preset:')) {
+        const url = f.slice(7);
+        return (
+          this.meta.blocklist_presets.find((p) => p.url === url)?.label ??
+          'Website blocklist'
+        );
+      }
+      return formatFacetLabel(f, this.snapshot!, this.installedApps).label;
+    });
     const extraCount = addFacets.length - labels.length;
     const summary =
       extraCount > 0
@@ -1796,7 +1982,7 @@ export class StoreController {
     });
   }
 
-  setListRulePickerTab(tab: 'websites' | 'apps'): void {
+  setListRulePickerTab(tab: 'websites' | 'apps' | 'blocklists'): void {
     this.listRulePickerTab = tab;
     this.notify();
   }
@@ -1983,22 +2169,25 @@ export class StoreController {
   }
 
   private applySnapshot(snap: Snapshot, forceReloadAllCosmetics = false): void {
+    const hadPreviousSnapshot = this.snapshot !== null;
     const prevEffective = new Set(
       this.snapshot?.effective_enabled_elements ?? [],
     );
     const nextEffective = new Set(snap.effective_enabled_elements);
 
     const changedCosmeticSites = new Set<string>();
-    for (const id of nextEffective) {
-      if (!prevEffective.has(id)) {
-        const site = id.split('|')[0];
-        if (site) changedCosmeticSites.add(site);
+    if (hadPreviousSnapshot) {
+      for (const id of nextEffective) {
+        if (!prevEffective.has(id)) {
+          const site = id.split('|')[0];
+          if (site) changedCosmeticSites.add(site);
+        }
       }
-    }
-    for (const id of prevEffective) {
-      if (!nextEffective.has(id)) {
-        const site = id.split('|')[0];
-        if (site) changedCosmeticSites.add(site);
+      for (const id of prevEffective) {
+        if (!nextEffective.has(id)) {
+          const site = id.split('|')[0];
+          if (site) changedCosmeticSites.add(site);
+        }
       }
     }
 
@@ -2169,6 +2358,26 @@ export class StoreController {
       await this.setElementEnabled(action.id, true);
     } else if (action.op === 'list-batch') {
       for (const f of action.addFacets) {
+        if (f.startsWith('preset:')) {
+          const presetUrl = f.slice(7);
+          const preset = this.meta.blocklist_presets.find(
+            (p) => p.url === presetUrl,
+          );
+          await this.importBlocklist(
+            preset?.label ?? 'Imported blocklist',
+            presetUrl,
+            action.listId,
+          );
+          continue;
+        }
+        if (f.startsWith('import:')) {
+          const impId = f.slice(7);
+          if (this.snapshot?.pending_list_removals[impId] !== undefined) {
+            await this.bridge.cancelImportedListRemoval(impId);
+          }
+          await this.assignFacetToList(f, action.listId);
+          continue;
+        }
         if (f.startsWith('web:')) {
           const pattern = f.slice(4);
           if (!this.snapshot?.blocked_web.includes(pattern)) {
@@ -2375,9 +2584,28 @@ export class StoreController {
     this.notify();
   }
 
-  async openExtensionPopup(id: string): Promise<void> {
-    const opened = await this.bridge.openExtensionPopup(id);
-    if (!opened) {
+  async openExtensionPopup(
+    id: string,
+    anchor?: {readonly x: number; readonly y: number},
+  ): Promise<void> {
+    if (this.extensionPopupOpen) {
+      this.extensionPopupOpen = false;
+      await this.bridge.closeExtensionPopup();
+      this.notify();
+      return;
+    }
+    this.closeTransientMenus();
+    const activeGuestId =
+      this.inlineDriver?.getWebContentsId(this.activeTabId) ?? null;
+    const opened = await this.bridge.openExtensionPopup(
+      id,
+      activeGuestId,
+      anchor,
+    );
+    if (opened) {
+      this.extensionPopupOpen = true;
+      this.notify();
+    } else {
       this.openInternalPage(EXTENSIONS_URL);
     }
   }
@@ -2489,18 +2717,40 @@ export class StoreController {
     this.applySnapshot(snap);
   }
 
-  async importBlocklist(name: string, url: string): Promise<void> {
+  async importBlocklist(
+    name: string,
+    url: string,
+    targetListId?: string,
+  ): Promise<void> {
+    const cleanUrl = url.trim();
     this.showToast('Downloading blocklist…');
     try {
-      const snap = await this.bridge.importBlocklistUrl(name, url);
+      let snap = await this.bridge.importBlocklistUrl(name, cleanUrl);
+      if (targetListId && targetListId !== 'default') {
+        const created = [...snap.rule_lists]
+          .reverse()
+          .find((l) => l.source_url === cleanUrl);
+        if (created) {
+          snap = await this.bridge.assignToList(
+            `import:${created.id}`,
+            targetListId,
+          );
+        }
+      }
       this.applySnapshot(snap);
       this.closeDialog();
-      this.showToast('Blocklist imported');
+      this.showToast('Blocklist added to list');
     } catch (err) {
       this.showToast(
         err instanceof Error ? err.message : 'Blocklist import failed',
       );
     }
+  }
+
+  async cancelImportedListRemoval(listId: string): Promise<void> {
+    const snap = await this.bridge.cancelImportedListRemoval(listId);
+    this.applySnapshot(snap);
+    this.showToast('Unlock cancelled — stays blocked');
   }
 
   async removeImportedList(listId: string): Promise<void> {

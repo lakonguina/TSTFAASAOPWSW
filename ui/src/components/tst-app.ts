@@ -13,11 +13,11 @@ import {
   type TemplateResult,
 } from 'lit';
 import {customElement} from 'lit/decorators.js';
-import {repeat} from 'lit/directives/repeat.js';
 
 import {createHostBridge} from '../bridge/host_bridge.ts';
 import {CHROME_ICONS} from '../icons/chrome_icons.ts';
 import {
+  CHROME_DEVICE_PRESETS,
   StoreController,
   type InlineWebviewDriver,
 } from '../state/store_controller.ts';
@@ -95,13 +95,18 @@ interface ElectronWebviewElement extends HTMLElement {
 export class TstAppElement extends LitElement implements InlineWebviewDriver {
   private readonly store = new StoreController(createHostBridge());
   private unsubscribeStore: (() => void) | null = null;
-  private readonly boundWebviews = new WeakSet<HTMLElement>();
-  private readonly initialWebviewSrc = new Map<string, string>();
+  private readonly webviewsByTabId = new Map<string, ElectronWebviewElement>();
+  private readonly readyWebviews = new WeakSet<ElectronWebviewElement>();
+  private readonly pendingWebviewUrls = new Map<string, string>();
   private readonly defaultWebviewUa = new Map<string, string>();
   private readonly lastFindQueries = new Map<string, string>();
   private devtoolsResizeObserver: ResizeObserver | null = null;
   private observedDevtoolsEl: HTMLElement | null = null;
+  private viewportResizeObserver: ResizeObserver | null = null;
+  private observedViewportEl: HTMLElement | null = null;
+  private viewportBox = {width: 800, height: 640};
   private resizingDevtools = false;
+  private resizingResponsive = false;
   private lastDevtoolsLayoutKey = '';
 
   override createRenderRoot(): HTMLElement {
@@ -130,6 +135,8 @@ export class TstAppElement extends LitElement implements InlineWebviewDriver {
     window.removeEventListener('resize', this.handleWindowResize);
     this.devtoolsResizeObserver?.disconnect();
     this.devtoolsResizeObserver = null;
+    this.viewportResizeObserver?.disconnect();
+    this.viewportResizeObserver = null;
     this.unsubscribeStore?.();
     this.store.attachInlineDriver(null);
     this.store.dispose();
@@ -137,8 +144,35 @@ export class TstAppElement extends LitElement implements InlineWebviewDriver {
 
   override updated(_changed: PropertyValues): void {
     if (this.store.hostInfo.inlineWebview) {
-      this.wireWebviewElements();
+      this.syncViewportObserver();
+      this.syncImperativeWebviews();
       this.syncDockedDevtoolsBounds();
+    }
+  }
+
+  private syncViewportObserver(): void {
+    const vp = this.querySelector<HTMLElement>('.cr-viewport');
+    if (vp === this.observedViewportEl) return;
+    this.viewportResizeObserver?.disconnect();
+    this.observedViewportEl = vp;
+    if (vp) {
+      const updateBox = (): void => {
+        const r = vp.getBoundingClientRect();
+        if (r.width > 40 && r.height > 40) {
+          if (
+            Math.abs(r.width - this.viewportBox.width) >= 2 ||
+            Math.abs(r.height - this.viewportBox.height) >= 2
+          ) {
+            this.viewportBox = {width: r.width, height: r.height};
+            if (this.store.deviceToolbarOpen && this.store.deviceZoom === 'fit') {
+              this.requestUpdate();
+            }
+          }
+        }
+      };
+      updateBox();
+      this.viewportResizeObserver = new ResizeObserver(updateBox);
+      this.viewportResizeObserver.observe(vp);
     }
   }
 
@@ -186,14 +220,13 @@ export class TstAppElement extends LitElement implements InlineWebviewDriver {
           }
         : null;
     const occluded =
-      this.resizingDevtools ||
       this.store.appMenuOpen ||
       this.store.sitePopoverOpen ||
       this.store.tabContextMenu !== null ||
       this.store.navHistoryPopover !== null ||
       this.store.openBookmarkBarFolder !== null ||
-      this.store.dialog.kind !== 'none' ||
-      this.store.omniboxFocused;
+      this.store.extensionPopupOpen ||
+      this.store.dialog.kind !== 'none';
 
     const layoutKey = `${activeGuestId ?? 'none'}|${bounds ? `${bounds.x},${bounds.y},${bounds.width},${bounds.height}` : 'hidden'}|${occluded}`;
     if (!force && layoutKey === this.lastDevtoolsLayoutKey) {
@@ -224,16 +257,40 @@ export class TstAppElement extends LitElement implements InlineWebviewDriver {
 
     const shellEl = this.querySelector<HTMLElement>('.chrome-shell');
     const colEl = this.querySelector<HTMLElement>('.cr-devtools-col');
-    if (!colEl) return;
+    const paneEl = this.querySelector<HTMLElement>('.cr-devtools-pane');
+    if (!colEl || !paneEl) return;
 
-    // Temporarily snapshot & hide the native Aura WebContentsView while dragging so it
-    // never steals pointer events or triggers synchronous cross-process surface stalls.
+    const guestId = this.getWebContentsId(this.store.activeTab.id);
+    const initialPaneRect = paneEl.getBoundingClientRect();
+    const paneTop = Math.round(initialPaneRect.top);
+    const paneHeight = Math.max(40, Math.round(initialPaneRect.height));
+
     this.resizingDevtools = true;
     shellEl?.classList.add('is-resizing-devtools');
-    this.syncDockedDevtoolsBounds(true);
+    this.requestUpdate();
+    if (this.store.devtoolsPreviewUrl !== null) {
+      this.store.devtoolsPreviewUrl = null;
+    }
 
     let latestWidth = this.store.devtoolsWidth;
     let rafId: number | null = null;
+
+    const pushNativeBounds = (widthPx: number, insetLeftBufferPx: number): void => {
+      if (guestId === null) return;
+      const paneLeft = Math.round(window.innerWidth - widthPx);
+      const safeX = paneLeft + insetLeftBufferPx;
+      const safeW = Math.max(40, widthPx - insetLeftBufferPx);
+      this.store.bridge.fastResizeDevTools(guestId, {
+        x: safeX,
+        y: paneTop,
+        width: safeW,
+        height: paneHeight,
+      });
+    };
+
+    // Immediately create a 22px hit-test buffer on the left edge of the native Aura view
+    // so dragging fast to the right never crosses into Aura's OS pointer region.
+    pushNativeBounds(latestWidth, 22);
 
     const applyFrame = (): void => {
       rafId = null;
@@ -245,6 +302,7 @@ export class TstAppElement extends LitElement implements InlineWebviewDriver {
       latestWidth = Math.round(
         Math.max(280, Math.min(maxAllowed, window.innerWidth - ev.clientX)),
       );
+      pushNativeBounds(latestWidth, 22);
       if (rafId === null) {
         rafId = window.requestAnimationFrame(applyFrame);
       }
@@ -261,7 +319,9 @@ export class TstAppElement extends LitElement implements InlineWebviewDriver {
       colEl.style.width = `${latestWidth}px`;
       this.resizingDevtools = false;
       shellEl?.classList.remove('is-resizing-devtools');
+      this.requestUpdate();
       this.store.setDevtoolsWidth(latestWidth, true);
+      pushNativeBounds(latestWidth, 0);
       this.syncDockedDevtoolsBounds(true);
     };
 
@@ -292,152 +352,271 @@ export class TstAppElement extends LitElement implements InlineWebviewDriver {
   // Inline Electron `<webview>` Driver (0ms tab switch + audio/mute tracking)
   // ---------------------------------------------------------------------------
 
-  private getWebview(tabId: string): ElectronWebviewElement | null {
-    return this.querySelector<ElectronWebviewElement>(
-      `webview[data-tab-id="${tabId}"]`,
-    );
+  private startResponsiveDrag(
+    e: PointerEvent,
+    axis: 'x' | 'y' | 'xy',
+    scale: number,
+  ): void {
+    e.preventDefault();
+    e.stopPropagation();
+    const handle = e.currentTarget as HTMLElement;
+    try {
+      handle.setPointerCapture(e.pointerId);
+    } catch {}
+    const startX = e.clientX;
+    const startY = e.clientY;
+    const startW = this.store.deviceWidth;
+    const startH = this.store.deviceHeight;
+    const effScale = Math.max(0.2, scale);
+    this.resizingResponsive = true;
+    this.requestUpdate();
+
+    const onMove = (ev: PointerEvent): void => {
+      // Width is centered horizontally, so dragging the right edge by +dx expands width by +2*dx.
+      const nextW =
+        axis === 'x' || axis === 'xy'
+          ? startW + ((ev.clientX - startX) * 2) / effScale
+          : startW;
+      const nextH =
+        axis === 'y' || axis === 'xy'
+          ? startH + (ev.clientY - startY) / effScale
+          : startH;
+      this.store.setDeviceDimensions(nextW, nextH, true);
+    };
+    const onUp = (): void => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
+      this.resizingResponsive = false;
+      this.requestUpdate();
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
   }
 
-  private wireWebviewElements(): void {
-    const els = this.querySelectorAll<ElectronWebviewElement>(
-      'webview[data-tab-id]',
-    );
-    els.forEach((wv) => {
-      if (this.boundWebviews.has(wv)) {
+  private getWebview(tabId: string): ElectronWebviewElement | null {
+    return this.webviewsByTabId.get(tabId) ?? null;
+  }
+
+  /**
+   * Imperatively maintains persistent `<webview>` elements inside `.cr-webview-layer`
+   * outside Lit's template reconciliation so reordering tabs, pinning tabs, closing
+   * sibling tabs, or toggling UI overlays NEVER calls `insertBefore` on `<webview>`
+   * (which in Chromium/Electron detaches and reloads the guest process).
+   */
+  private syncImperativeWebviews(): void {
+    if (!this.store.initialized) return;
+    const layer = this.querySelector<HTMLElement>('.cr-webview-layer');
+    if (!layer) return;
+
+    const liveTabIds = new Set(this.store.tabs.map((t) => t.id));
+    for (const [tabId, wv] of this.webviewsByTabId.entries()) {
+      if (!liveTabIds.has(tabId)) {
+        this.webviewsByTabId.delete(tabId);
+        this.pendingWebviewUrls.delete(tabId);
+        this.defaultWebviewUa.delete(tabId);
+        this.lastFindQueries.delete(tabId);
+        wv.remove();
+      }
+    }
+
+    const activeTab = this.store.activeTab;
+    const activeInternal = parseInternalPage(activeTab.url);
+
+    for (const tab of this.store.tabs) {
+      let wv = this.webviewsByTabId.get(tab.id);
+      if (!wv && isNavigableWebUrl(tab.url) && tab.blockedUrl === null) {
+        wv = document.createElement('webview') as ElectronWebviewElement;
+        wv.className = 'cr-webview hidden-tab';
+        wv.dataset['tabId'] = tab.id;
+        wv.setAttribute(
+          'partition',
+          tab.incognito
+            ? 'tst-incognito'
+            : this.store.hostInfo.webviewPartition,
+        );
+        wv.setAttribute('allowpopups', '');
+        wv.setAttribute('src', tab.url);
+        this.webviewsByTabId.set(tab.id, wv);
+        this.wireSingleWebview(wv, tab.id);
+        layer.appendChild(wv);
+      }
+      if (wv) {
+        const visible =
+          tab.id === activeTab.id &&
+          activeInternal === null &&
+          tab.blockedUrl === null &&
+          tab.networkError === null &&
+          tab.sslErrorHost === null;
+        const wasHidden = wv.classList.contains('hidden-tab');
+        wv.classList.toggle('hidden-tab', !visible);
+        if (visible && wasHidden) {
+          // Force Chromium CrossProcessFrameConnector to resync Viz HitTestRegionList
+          // and restore input routing after background 60fps video/audio playback.
+          const activeWv = wv;
+          activeWv.style.width = 'calc(100% - 1px)';
+          window.requestAnimationFrame(() => {
+            activeWv.style.width = '';
+            try {
+              activeWv.focus();
+              activeWv.shadowRoot?.querySelector('iframe')?.focus();
+            } catch {}
+          });
+        }
+      }
+    }
+  }
+
+  private wireSingleWebview(wv: ElectronWebviewElement, tabId: string): void {
+    const pushHistoryState = (): void => {
+      try {
+        this.store.applyNativeTabEvent({
+          tabId,
+          canGoBack: wv.canGoBack(),
+          canGoForward: wv.canGoForward(),
+        });
+      } catch {}
+    };
+
+    const syncLiveTitle = (): void => {
+      try {
+        const liveTitle = (wv.getTitle() ?? '').trim();
+        if (liveTitle && liveTitle !== 'about:blank') {
+          this.store.applyNativeTabEvent({tabId, title: liveTitle});
+        }
+      } catch {}
+    };
+
+    wv.addEventListener('dom-ready', () => {
+      this.readyWebviews.add(wv);
+      const queuedUrl = this.pendingWebviewUrls.get(tabId);
+      if (queuedUrl) {
+        this.pendingWebviewUrls.delete(tabId);
+        if (wv.getURL() !== queuedUrl) {
+          void wv.loadURL(queuedUrl).catch(() => {});
+        }
+      }
+      const tab = this.store.tabs.find((t) => t.id === tabId);
+      if (tab?.muted) {
+        try {
+          wv.setAudioMuted(true);
+        } catch {}
+      }
+      syncLiveTitle();
+    });
+
+    wv.addEventListener('media-started-playing', () => {
+      this.store.applyNativeTabEvent({tabId, audible: true});
+    });
+
+    wv.addEventListener('media-paused', () => {
+      this.store.applyNativeTabEvent({tabId, audible: false});
+    });
+
+    wv.addEventListener('did-start-loading', () => {
+      this.store.applyNativeTabEvent({
+        tabId,
+        loading: true,
+        progress: 25,
+        networkError: null,
+      });
+    });
+
+    wv.addEventListener('did-stop-loading', () => {
+      this.store.applyNativeTabEvent({tabId, loading: false, progress: 100});
+      syncLiveTitle();
+      pushHistoryState();
+    });
+
+    wv.addEventListener('did-fail-load', (ev: Event) => {
+      const detail = ev as unknown as {
+        errorCode?: number;
+        errorDescription?: string;
+        validatedURL?: string;
+        isMainFrame?: boolean;
+      };
+      if (
+        detail.isMainFrame === false ||
+        detail.errorCode === -3 ||
+        (detail.errorCode !== undefined &&
+          detail.errorCode <= -200 &&
+          detail.errorCode >= -299)
+      ) {
         return;
       }
-      this.boundWebviews.add(wv);
-      const tabId = wv.dataset['tabId'] ?? '';
+      this.store.applyNativeTabEvent({
+        tabId,
+        url: detail.validatedURL || undefined,
+        loading: false,
+        progress: 100,
+        networkError: detail.errorDescription || 'ERR_CONNECTION_FAILED',
+      });
+    });
 
-      const pushHistoryState = (): void => {
-        try {
-          this.store.applyNativeTabEvent({
-            tabId,
-            canGoBack: wv.canGoBack(),
-            canGoForward: wv.canGoForward(),
-          });
-        } catch {}
-      };
+    wv.addEventListener('will-navigate', (ev: Event) => {
+      const detail = ev as unknown as {url?: string; isMainFrame?: boolean};
+      if (detail.isMainFrame === false) return;
+      const url = detail.url ?? '';
+      if (isNavigableWebUrl(url)) {
+        void this.store.bridge.checkUrlBlocked(url).then((blocked) => {
+          if (blocked) {
+            try {
+              wv.stop();
+            } catch {}
+            this.store.applyNativeTabEvent({
+              tabId,
+              url,
+              blockedUrl: unwrapViewSource(url),
+              loading: false,
+              progress: 100,
+            });
+          }
+        });
+      }
+    });
 
-      wv.addEventListener('dom-ready', () => {
+    wv.addEventListener('did-navigate', (ev: Event) => {
+      const url = (ev as unknown as {url?: string}).url ?? '';
+      this.handleInlineCommittedUrl(tabId, wv, url);
+    });
+
+    wv.addEventListener('did-navigate-in-page', (ev: Event) => {
+      const detail = ev as unknown as {url?: string; isMainFrame?: boolean};
+      if (detail.isMainFrame !== false && detail.url) {
+        this.handleInlineCommittedUrl(tabId, wv, detail.url);
+      }
+    });
+
+    wv.addEventListener('page-title-updated', (ev: Event) => {
+      const title = ((ev as unknown as {title?: string}).title ?? '').trim();
+      if (title) {
+        this.store.applyNativeTabEvent({tabId, title});
         const tab = this.store.tabs.find((t) => t.id === tabId);
-        if (tab?.muted) {
-          try {
-            wv.setAudioMuted(true);
-          } catch {}
+        if (tab && !tab.incognito && isHttpUrl(tab.url)) {
+          void this.store.bridge.addHistory(tab.url, title).catch(() => {});
         }
-      });
+      }
+    });
 
-      wv.addEventListener('media-started-playing', () => {
-        this.store.applyNativeTabEvent({tabId, audible: true});
-      });
+    wv.addEventListener('update-target-url', (ev: Event) => {
+      const hoverUrl = (ev as unknown as {url?: string}).url ?? '';
+      this.store.applyNativeTabEvent({tabId, hoverUrl});
+    });
 
-      wv.addEventListener('media-paused', () => {
-        this.store.applyNativeTabEvent({tabId, audible: false});
-      });
-
-      wv.addEventListener('did-start-loading', () => {
+    wv.addEventListener('found-in-page', (ev: Event) => {
+      const result = (
+        ev as unknown as {
+          result?: {activeMatchOrdinal?: number; matches?: number};
+        }
+      ).result;
+      if (result) {
         this.store.applyNativeTabEvent({
           tabId,
-          loading: true,
-          progress: 25,
-          networkError: null,
+          findActiveMatch: result.activeMatchOrdinal ?? 0,
+          findTotalMatches: result.matches ?? 0,
         });
-      });
-
-      wv.addEventListener('did-stop-loading', () => {
-        this.store.applyNativeTabEvent({tabId, loading: false, progress: 100});
-        pushHistoryState();
-      });
-
-      wv.addEventListener('did-fail-load', (ev: Event) => {
-        const detail = ev as unknown as {
-          errorCode?: number;
-          errorDescription?: string;
-          validatedURL?: string;
-          isMainFrame?: boolean;
-        };
-        // `-3` is `ERR_ABORTED` (normal navigation cancellation); `-501` / cert errors handled via `browser:ssl-error`.
-        if (
-          detail.isMainFrame === false ||
-          detail.errorCode === -3 ||
-          (detail.errorCode !== undefined &&
-            detail.errorCode <= -200 &&
-            detail.errorCode >= -299)
-        ) {
-          return;
-        }
-        this.store.applyNativeTabEvent({
-          tabId,
-          url: detail.validatedURL || undefined,
-          loading: false,
-          progress: 100,
-          networkError: detail.errorDescription || 'ERR_CONNECTION_FAILED',
-        });
-      });
-
-      wv.addEventListener('will-navigate', (ev: Event) => {
-        const url = (ev as unknown as {url?: string}).url ?? '';
-        if (isNavigableWebUrl(url)) {
-          void this.store.bridge.checkUrlBlocked(url).then((blocked) => {
-            if (blocked) {
-              try {
-                wv.stop();
-              } catch {}
-              this.store.applyNativeTabEvent({
-                tabId,
-                url,
-                blockedUrl: unwrapViewSource(url),
-                loading: false,
-                progress: 100,
-              });
-            }
-          });
-        }
-      });
-
-      wv.addEventListener('did-navigate', (ev: Event) => {
-        const url = (ev as unknown as {url?: string}).url ?? '';
-        this.handleInlineCommittedUrl(tabId, wv, url);
-      });
-
-      wv.addEventListener('did-navigate-in-page', (ev: Event) => {
-        const detail = ev as unknown as {url?: string; isMainFrame?: boolean};
-        if (detail.isMainFrame !== false && detail.url) {
-          this.handleInlineCommittedUrl(tabId, wv, detail.url);
-        }
-      });
-
-      wv.addEventListener('page-title-updated', (ev: Event) => {
-        const title = ((ev as unknown as {title?: string}).title ?? '').trim();
-        if (title) {
-          this.store.applyNativeTabEvent({tabId, title});
-          const tab = this.store.tabs.find((t) => t.id === tabId);
-          if (tab && !tab.incognito && isHttpUrl(tab.url)) {
-            void this.store.bridge.addHistory(tab.url, title).catch(() => {});
-          }
-        }
-      });
-
-      wv.addEventListener('update-target-url', (ev: Event) => {
-        const hoverUrl = (ev as unknown as {url?: string}).url ?? '';
-        this.store.applyNativeTabEvent({tabId, hoverUrl});
-      });
-
-      wv.addEventListener('found-in-page', (ev: Event) => {
-        const result = (
-          ev as unknown as {
-            result?: {activeMatchOrdinal?: number; matches?: number};
-          }
-        ).result;
-        if (result) {
-          this.store.applyNativeTabEvent({
-            tabId,
-            findActiveMatch: result.activeMatchOrdinal ?? 0,
-            findTotalMatches: result.matches ?? 0,
-          });
-        }
-      });
+      }
     });
   }
 
@@ -464,12 +643,12 @@ export class TstAppElement extends LitElement implements InlineWebviewDriver {
         return;
       }
       const tab = this.store.tabs.find((t) => t.id === tabId);
+      let liveTitle = '';
+      try {
+        liveTitle = (wv.getTitle() ?? '').trim();
+      } catch {}
       if (!tab?.incognito && isHttpUrl(url)) {
-        let title = '';
-        try {
-          title = wv.getTitle() ?? '';
-        } catch {}
-        void this.store.bridge.addHistory(url, title).catch(() => {});
+        void this.store.bridge.addHistory(url, liveTitle).catch(() => {});
       }
       let canBack = false;
       let canFwd = false;
@@ -480,6 +659,7 @@ export class TstAppElement extends LitElement implements InlineWebviewDriver {
       this.store.applyNativeTabEvent({
         tabId,
         url,
+        title: liveTitle && liveTitle !== 'about:blank' ? liveTitle : undefined,
         blockedUrl: null,
         networkError: null,
         sslErrorHost: null,
@@ -492,14 +672,15 @@ export class TstAppElement extends LitElement implements InlineWebviewDriver {
   navigate(tabId: string, url: string): void {
     const wv = this.getWebview(tabId);
     if (!wv) {
-      this.initialWebviewSrc.set(tabId, url);
+      this.syncImperativeWebviews();
       return;
     }
-    try {
-      void wv.loadURL(url);
-    } catch {
-      wv.src = url;
+    if (!this.readyWebviews.has(wv)) {
+      this.pendingWebviewUrls.set(tabId, url);
+      return;
     }
+    this.pendingWebviewUrls.delete(tabId);
+    void wv.loadURL(url).catch(() => {});
   }
 
   navAction(
@@ -667,6 +848,12 @@ export class TstAppElement extends LitElement implements InlineWebviewDriver {
       queueMicrotask(() => {
         document.getElementById('cr-find-input')?.focus();
       });
+    } else if (ctrl && e.shiftKey && keyLower === 'm') {
+      e.preventDefault();
+      if (!this.store.activeTab.devtoolsOpen) {
+        this.store.inspectActiveTab();
+      }
+      this.store.toggleDeviceToolbar();
     } else if (
       e.key === 'F12' ||
       (ctrl &&
@@ -716,10 +903,10 @@ export class TstAppElement extends LitElement implements InlineWebviewDriver {
         this.store.appMenuOpen ||
         this.store.tabContextMenu !== null ||
         this.store.navHistoryPopover !== null ||
-        this.store.openBookmarkBarFolder !== null
+        this.store.openBookmarkBarFolder !== null ||
+        this.store.extensionPopupOpen
       ) {
         this.store.closeTransientMenus();
-        this.requestUpdate();
       } else if (this.store.findBarOpen) {
         this.store.closeFindBar();
       } else if (
@@ -745,21 +932,30 @@ export class TstAppElement extends LitElement implements InlineWebviewDriver {
       this.store.tabContextMenu !== null ||
       this.store.navHistoryPopover !== null ||
       this.store.openBookmarkBarFolder !== null ||
+      this.store.extensionPopupOpen ||
       this.store.omniboxFocused;
 
-    // Maintain stable `<webview>` elements keyed by `tab.id` so Chromium guest
-    // processes survive tab switches and re-renders untouched.
-    const webTabs = this.store.hostInfo.inlineWebview
-      ? this.store.tabs.filter((t) => {
-          if (isNavigableWebUrl(t.url)) {
-            if (!this.initialWebviewSrc.has(t.id)) {
-              this.initialWebviewSrc.set(t.id, t.url);
-            }
-            return true;
-          }
-          return this.initialWebviewSrc.has(t.id);
-        })
-      : [];
+    const showDockedDevtools =
+      !isMobile &&
+      activeTab.devtoolsOpen &&
+      internalKind === null &&
+      activeTab.blockedUrl === null &&
+      activeTab.networkError === null &&
+      activeTab.sslErrorHost === null;
+
+    const showDeviceEmulation =
+      showDockedDevtools && this.store.deviceToolbarOpen;
+    const availW = Math.max(240, this.viewportBox.width - 48);
+    const availH = Math.max(200, this.viewportBox.height - 56);
+    const fitScale = Math.min(
+      1,
+      availW / Math.max(1, this.store.deviceWidth),
+      availH / Math.max(1, this.store.deviceHeight),
+    );
+    const deviceScale =
+      this.store.deviceZoom === 'fit'
+        ? Number(Math.max(0.25, fitScale).toFixed(3))
+        : this.store.deviceZoom;
 
     return html`
       <div
@@ -799,70 +995,186 @@ export class TstAppElement extends LitElement implements InlineWebviewDriver {
         ${!isMobile ? renderBookmarksBar(this.store) : nothing}
 
         <div class="cr-workspace">
-          <div class="cr-viewport">
-            ${this.store.hostInfo.inlineWebview
-              ? repeat(
-                  webTabs,
-                  (t) => t.id,
-                  (t) => {
-                    const visible =
-                      t.id === activeTab.id &&
-                      internalKind === null &&
-                      t.blockedUrl === null &&
-                      t.networkError === null &&
-                      t.sslErrorHost === null;
-                    const initialSrc =
-                      this.initialWebviewSrc.get(t.id) ?? 'about:blank';
-                    return html`
-                      <webview
-                        class="cr-webview ${visible ? '' : 'hidden-tab'}"
-                        data-tab-id=${t.id}
-                        partition=${t.incognito
-                          ? 'tst-incognito'
-                          : this.store.hostInfo.webviewPartition}
-                        src=${initialSrc}
-                        allowpopups
-                      ></webview>
-                    `;
-                  },
-                )
+          <div class="cr-main-col">
+            ${showDeviceEmulation
+              ? html`
+                  <div
+                    class="cr-device-toolbar"
+                    role="toolbar"
+                    aria-label="Device emulation toolbar"
+                  >
+                    <select
+                      class="cr-device-select"
+                      aria-label="Emulated device"
+                      .value=${this.store.devicePresetId}
+                      @change=${(e: Event) =>
+                        this.store.selectDevicePreset(
+                          (e.target as HTMLSelectElement).value,
+                        )}
+                    >
+                      ${CHROME_DEVICE_PRESETS.map(
+                        (p) =>
+                          html`<option
+                            value=${p.id}
+                            ?selected=${p.id === this.store.devicePresetId}
+                          >
+                            ${p.label}
+                          </option>`,
+                      )}
+                    </select>
+
+                    <div class="cr-device-dims">
+                      <input
+                        type="number"
+                        class="cr-device-dim-input"
+                        min="200"
+                        max="3840"
+                        aria-label="Viewport width"
+                        .value=${String(this.store.deviceWidth)}
+                        @change=${(e: Event) =>
+                          this.store.setDeviceDimensions(
+                            Number((e.target as HTMLInputElement).value),
+                            this.store.deviceHeight,
+                            true,
+                          )}
+                      />
+                      <span class="cr-device-mul">×</span>
+                      <input
+                        type="number"
+                        class="cr-device-dim-input"
+                        min="200"
+                        max="3840"
+                        aria-label="Viewport height"
+                        .value=${String(this.store.deviceHeight)}
+                        @change=${(e: Event) =>
+                          this.store.setDeviceDimensions(
+                            this.store.deviceWidth,
+                            Number((e.target as HTMLInputElement).value),
+                            true,
+                          )}
+                      />
+                    </div>
+
+                    <select
+                      class="cr-device-select compact"
+                      aria-label="Viewport zoom"
+                      @change=${(e: Event) => {
+                        const raw = (e.target as HTMLSelectElement).value;
+                        this.store.setDeviceZoom(
+                          raw === 'fit' ? 'fit' : Number(raw),
+                        );
+                      }}
+                    >
+                      <option
+                        value="fit"
+                        ?selected=${this.store.deviceZoom === 'fit'}
+                      >
+                        Fit (${Math.round(deviceScale * 100)}%)
+                      </option>
+                      <option
+                        value="0.5"
+                        ?selected=${this.store.deviceZoom === 0.5}
+                      >
+                        50%
+                      </option>
+                      <option
+                        value="0.75"
+                        ?selected=${this.store.deviceZoom === 0.75}
+                      >
+                        75%
+                      </option>
+                      <option
+                        value="1"
+                        ?selected=${this.store.deviceZoom === 1}
+                      >
+                        100%
+                      </option>
+                      <option
+                        value="1.25"
+                        ?selected=${this.store.deviceZoom === 1.25}
+                      >
+                        125%
+                      </option>
+                    </select>
+
+                    <button
+                      type="button"
+                      class="cr-devtools-icon-btn"
+                      title="Rotate viewport"
+                      aria-label="Rotate viewport"
+                      @click=${() => this.store.rotateDevice()}
+                    >
+                      ${CHROME_ICONS.rotate}
+                    </button>
+                  </div>
+                `
               : nothing}
 
-            ${activeTab.blockedUrl !== null
-              ? renderBlockedPage(this.store, activeTab.blockedUrl)
-              : activeTab.sslErrorHost !== null
-                ? renderSslWarningPage(this.store, activeTab)
-                : activeTab.networkError !== null
-                  ? renderNetworkErrorPage(this.store, activeTab)
-                  : internalKind === 'newtab'
-                ? renderNewTabPage(this.store)
-                : internalKind === 'blocking'
-                  ? renderBlockingPage(this.store)
-                  : internalKind === 'bookmarks'
-                    ? renderBookmarksPage(this.store)
-                    : internalKind === 'history'
-                      ? renderHistoryPage(this.store)
-                      : internalKind === 'downloads'
-                        ? renderDownloadsPage(this.store)
-                        : internalKind === 'extensions'
-                          ? renderExtensionsPage(this.store)
-                          : internalKind === 'settings'
-                            ? renderSettingsPage(this.store)
-                            : nothing}
+            <div
+              class="cr-viewport ${showDeviceEmulation
+                ? 'is-device-emulated'
+                : ''}"
+              style=${showDeviceEmulation
+                ? `--dev-w:${this.store.deviceWidth}px;--dev-h:${this.store.deviceHeight}px;--dev-scale:${deviceScale}`
+                : ''}
+            >
+              <div class="cr-device-stage">
+                <div class="cr-webview-layer"></div>
+                ${showDeviceEmulation
+                  ? html`
+                      <div
+                        class="cr-dev-resize-handle right"
+                        title="Drag to resize width"
+                        @pointerdown=${(e: PointerEvent) =>
+                          this.startResponsiveDrag(e, 'x', deviceScale)}
+                      ></div>
+                      <div
+                        class="cr-dev-resize-handle bottom"
+                        title="Drag to resize height"
+                        @pointerdown=${(e: PointerEvent) =>
+                          this.startResponsiveDrag(e, 'y', deviceScale)}
+                      ></div>
+                      <div
+                        class="cr-dev-resize-handle corner"
+                        title="Drag to resize width and height"
+                        @pointerdown=${(e: PointerEvent) =>
+                          this.startResponsiveDrag(e, 'xy', deviceScale)}
+                      ></div>
+                    `
+                  : nothing}
+              </div>
 
-            ${renderFindBar(this.store)}
+              ${activeTab.blockedUrl !== null
+                ? renderBlockedPage(this.store, activeTab.blockedUrl)
+                : activeTab.sslErrorHost !== null
+                  ? renderSslWarningPage(this.store, activeTab)
+                  : activeTab.networkError !== null
+                    ? renderNetworkErrorPage(this.store, activeTab)
+                    : internalKind === 'newtab'
+                      ? renderNewTabPage(this.store)
+                      : internalKind === 'blocking'
+                        ? renderBlockingPage(this.store)
+                        : internalKind === 'bookmarks'
+                          ? renderBookmarksPage(this.store)
+                          : internalKind === 'history'
+                            ? renderHistoryPage(this.store)
+                            : internalKind === 'downloads'
+                              ? renderDownloadsPage(this.store)
+                              : internalKind === 'extensions'
+                                ? renderExtensionsPage(this.store)
+                                : internalKind === 'settings'
+                                  ? renderSettingsPage(this.store)
+                                  : nothing}
 
-            ${this.store.hoverUrl && internalKind === null
-              ? html`<div class="cr-hover-url">${this.store.hoverUrl}</div>`
-              : nothing}
+              ${renderFindBar(this.store)}
+
+              ${this.store.hoverUrl && internalKind === null
+                ? html`<div class="cr-hover-url">${this.store.hoverUrl}</div>`
+                : nothing}
+            </div>
           </div>
 
-          ${!isMobile &&
-          activeTab.devtoolsOpen &&
-          internalKind === null &&
-          activeTab.blockedUrl === null &&
-          activeTab.networkError === null &&
-          activeTab.sslErrorHost === null
+          ${showDockedDevtools
             ? html`
                 <div
                   class="cr-devtools-splitter"
@@ -874,7 +1186,21 @@ export class TstAppElement extends LitElement implements InlineWebviewDriver {
                   style=${`width:${this.store.devtoolsWidth}px`}
                 >
                   <div class="cr-devtools-bar">
-                    <span class="cr-devtools-title">Developer Tools</span>
+                    <div style="display:flex;align-items:center;gap:6px">
+                      <button
+                        type="button"
+                        class="cr-devtools-icon-btn ${this.store
+                          .deviceToolbarOpen
+                          ? 'active'
+                          : ''}"
+                        title="Toggle device toolbar (Ctrl+Shift+M)"
+                        aria-label="Toggle device toolbar"
+                        @click=${() => this.store.toggleDeviceToolbar()}
+                      >
+                        ${CHROME_ICONS.devices}
+                      </button>
+                      <span class="cr-devtools-title">Developer Tools</span>
+                    </div>
                     <button
                       type="button"
                       class="cr-devtools-close"
@@ -895,6 +1221,10 @@ export class TstAppElement extends LitElement implements InlineWebviewDriver {
               `
             : nothing}
         </div>
+
+        ${this.resizingDevtools || this.resizingResponsive
+          ? html`<div class="cr-drag-shield"></div>`
+          : nothing}
 
         ${hasClickAway
           ? html`

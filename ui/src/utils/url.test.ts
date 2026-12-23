@@ -27,6 +27,8 @@ import {
   DOWNLOADS_URL,
   EXTENSIONS_URL,
   extractChromeWebStoreId,
+  formatPermissionLabel,
+  formatPermissionPromptQuestion,
   HISTORY_URL,
   hostOf,
   isNavigableWebUrl,
@@ -103,6 +105,10 @@ test('hostOf, pathOf, and matchesDomain align with tst_core semantics', () => {
   assert.equal(parseInternalPage(DOWNLOADS_URL), 'downloads');
   assert.equal(parseInternalPage(EXTENSIONS_URL), 'extensions');
   assert.equal(parseInternalPage(SETTINGS_URL), 'settings');
+  assert.equal(
+    normalizeOmniboxInput('chrome-extension://abcdefghijklmnopabcdefghijklmnop/options.html'),
+    'chrome-extension://abcdefghijklmnopabcdefghijklmnop/options.html',
+  );
   assert.equal(defaultTitleForUrl(BLOCKING_URL), 'Blocking');
   assert.equal(defaultTitleForUrl(BOOKMARKS_URL), 'Bookmarks');
   assert.equal(defaultTitleForUrl(HISTORY_URL), 'History');
@@ -202,4 +208,14 @@ test('groupHistoryByDay buckets Today and Yesterday and filters queries', () => 
   const filtered = groupHistoryByDay(entries, [], 'rust', now);
   assert.equal(filtered.length, 1);
   assert.equal(filtered[0].items[0].url, 'https://rust-lang.org');
+});
+
+test('permission formatters cover popups and unknown future Chromium permissions', () => {
+  assert.equal(formatPermissionLabel('popups'), 'Popups & redirects');
+  assert.equal(formatPermissionPromptQuestion('popups'), 'Popup blocked');
+  assert.equal(formatPermissionLabel('local-fonts'), 'Local fonts');
+  assert.equal(
+    formatPermissionPromptQuestion('window-management'),
+    'Allow window management?',
+  );
 });

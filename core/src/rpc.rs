@@ -98,8 +98,13 @@ pub enum CoreRpcRequest {
         name: String,
         source_url: String,
         raw_text: String,
+        #[serde(default)]
+        target_list_id: Option<String>,
     },
     RemoveImportedList {
+        list_id: String,
+    },
+    CancelImportedListRemoval {
         list_id: String,
     },
     UpsertService {
@@ -392,10 +397,16 @@ impl Store {
                 name,
                 source_url,
                 raw_text,
+                target_list_id,
             } => {
                 let domains = parse_blocklist(&raw_text);
                 let list_id = self.create_list(&name, Some(source_url));
                 self.set_import_domains(&list_id, domains);
+                if let Some(parent_id) = target_list_id {
+                    if !parent_id.is_empty() {
+                        self.assign_to_list(&format!("import:{list_id}"), &parent_id);
+                    }
+                }
                 mutated = true;
                 policy_changed = true;
                 CoreRpcResponse::CreatedList {
@@ -405,6 +416,14 @@ impl Store {
             }
             CoreRpcRequest::RemoveImportedList { list_id } => {
                 self.remove_imported_list(&list_id);
+                mutated = true;
+                policy_changed = true;
+                CoreRpcResponse::Snapshot {
+                    snapshot: Box::new(self.snapshot()),
+                }
+            }
+            CoreRpcRequest::CancelImportedListRemoval { list_id } => {
+                self.cancel_imported_list_removal(&list_id);
                 mutated = true;
                 policy_changed = true;
                 CoreRpcResponse::Snapshot {

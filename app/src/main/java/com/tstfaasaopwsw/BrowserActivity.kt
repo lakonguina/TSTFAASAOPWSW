@@ -509,6 +509,72 @@ class BrowserActivity : ComponentActivity() {
         }
     }
 
+    private fun sitePermsPrefs() =
+        getSharedPreferences("tst_site_permissions", Context.MODE_PRIVATE)
+
+    internal fun effectiveSitePermission(origin: String, permission: String): String {
+        val prefs = sitePermsPrefs()
+        val over = prefs.getString("ovr:$origin|$permission", null)
+        if (over == "allow" || over == "block") return over
+        val def = prefs.getString("def:$permission", null)
+        if (def == "ask" || def == "allow" || def == "block") return def
+        return if (permission == "popups" || permission == "automatic-downloads") "allow" else "ask"
+    }
+
+    internal fun getSitePermissionsJson(): String {
+        val prefs = sitePermsPrefs()
+        val defaults = JSONObject()
+        val overrides = JSONObject()
+        for ((k, v) in prefs.all) {
+            val s = v as? String ?: continue
+            if (k.startsWith("def:")) {
+                defaults.put(k.removePrefix("def:"), s)
+            } else if (k.startsWith("ovr:")) {
+                overrides.put(k.removePrefix("ovr:"), s)
+            }
+        }
+        return JSONObject()
+            .put("defaults", defaults)
+            .put("overrides", overrides)
+            .toString()
+    }
+
+    internal fun setSitePermission(origin: String, permission: String, setting: String): String {
+        val editor = sitePermsPrefs().edit()
+        val key = "ovr:${origin.trim()}|${permission.trim()}"
+        if (setting == "allow" || setting == "block") {
+            editor.putString(key, setting)
+        } else {
+            editor.remove(key)
+        }
+        editor.apply()
+        return getSitePermissionsJson()
+    }
+
+    internal fun setDefaultPermission(permission: String, setting: String): String {
+        if (setting == "ask" || setting == "allow" || setting == "block") {
+            sitePermsPrefs().edit().putString("def:${permission.trim()}", setting).apply()
+        }
+        return getSitePermissionsJson()
+    }
+
+    internal fun resetSitePermissions(origin: String): String {
+        val prefs = sitePermsPrefs()
+        val editor = prefs.edit()
+        val trimmed = origin.trim()
+        if (trimmed.isNotEmpty()) {
+            for (k in prefs.all.keys) {
+                if (k.startsWith("ovr:$trimmed|")) {
+                    editor.remove(k)
+                }
+            }
+        } else {
+            editor.clear()
+        }
+        editor.apply()
+        return getSitePermissionsJson()
+    }
+
     internal fun clearSiteData(rawUrl: String) {
         runCatching {
             val clean = if (rawUrl.startsWith("view-source:", ignoreCase = true)) {

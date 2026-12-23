@@ -165,7 +165,7 @@ export function effectiveDelayForFacet(facet: string, snap: Snapshot): number {
   return override !== undefined ? override : snap.delay_minutes;
 }
 
-/** Returns true when `facet` (`app:..`, `web:..`, `elem:..`) is locked. */
+/** Returns true when `facet` (`app:..`, `web:..`, `elem:..`, `import:..`) is locked. */
 export function isFacetActive(facet: string, snap: Snapshot): boolean {
   if (facet.startsWith('app:')) {
     return snap.blocked_apps.includes(facet.slice(4));
@@ -176,15 +176,30 @@ export function isFacetActive(facet: string, snap: Snapshot): boolean {
   if (facet.startsWith('elem:')) {
     return snap.enabled_elements.includes(facet.slice(5));
   }
+  if (facet.startsWith('import:')) {
+    const id = facet.slice(7);
+    return snap.rule_lists.some((l) => l.id === id && l.source_url !== null);
+  }
   return false;
 }
 
-/** Human-readable label for a facet key (`app:..`, `web:..`, `elem:..`). */
+/** Human-readable label for a facet key (`app:..`, `web:..`, `elem:..`, `import:..`). */
 export function formatFacetLabel(
   facet: string,
   snap: Snapshot,
   installedApps: readonly InstalledApp[],
-): {readonly kind: 'App' | 'Website' | 'Filter'; readonly label: string} {
+): {
+  readonly kind: 'App' | 'Website' | 'Filter' | 'Blocklist';
+  readonly label: string;
+} {
+  if (facet.startsWith('import:')) {
+    const importId = facet.slice(7);
+    const found = snap.rule_lists.find((l) => l.id === importId);
+    return {
+      kind: 'Blocklist',
+      label: found ? found.name : 'Imported blocklist',
+    };
+  }
   if (facet.startsWith('app:')) {
     const appId = facet.slice(4);
     const installed = installedApps.find((a) => a.app_id === appId);

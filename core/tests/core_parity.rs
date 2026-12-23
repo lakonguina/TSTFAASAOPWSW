@@ -830,3 +830,32 @@ fn json_file_persistence_roundtrip() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn imported_blocklists_live_inside_user_lists_and_inherit_schedule_and_delay() {
+    let mut s = Store::new();
+    let work_id = s.create_list("Work", None);
+    s.set_list_delay(&work_id, Some(45));
+    s.set_window(&ScheduleKeys::list(&work_id), Some(Window::new(1080, 1200))); // 18:00-20:00
+
+    let imp_id = s.create_list("Social blocklist", Some("https://example/social".into()));
+    s.set_import_domains(&imp_id, ["distract.io".to_string()]);
+    let imp_facet = ScheduleKeys::import(&imp_id);
+
+    // By default, imported blocklist belongs to "default" list.
+    assert!(s.members_of("default").contains(&imp_facet));
+    s.assign_to_list(&imp_facet, &work_id);
+    assert!(!s.members_of("default").contains(&imp_facet));
+    assert!(s.members_of(&work_id).contains(&imp_facet));
+
+    // Inherits parent list's allowed hours (blocked at 14:00, allowed at 19:00).
+    assert!(s.is_url_blocked("https://www.distract.io/feed", 14 * 60));
+    assert!(!s.is_url_blocked("https://www.distract.io/feed", 19 * 60));
+
+    // Removal defers under parent list's 45-min delay and can be cancelled.
+    s.remove_imported_list_at(&imp_id, 1_000);
+    assert!(s.pending_import_removal_at(&imp_id).is_some());
+    s.cancel_imported_list_removal(&imp_id);
+    assert!(s.pending_import_removal_at(&imp_id).is_none());
+    assert!(s.is_url_blocked("https://distract.io/", 14 * 60));
+}

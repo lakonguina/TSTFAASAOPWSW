@@ -378,12 +378,14 @@ export function renderModalDialog(store: StoreController): TemplateResult {
   }
 
   if (dialog.kind === 'import-blocklist') {
+    const targetListId = dialog.listId;
     return html`
       <div class="cr-dialog-scrim" @click=${onBackdropClick}>
         <div class="cr-dialog">
           <h2 class="cr-dialog-title">Import website blocklist</h2>
           <div class="cr-row-subtitle">
-            Pick a ready-made list or paste a public blocklist link:
+            Pick a ready-made list or paste a public blocklist link (hosts,
+            AdGuard, or domain list):
           </div>
 
           <div class="cr-chip-grid">
@@ -393,7 +395,11 @@ export function renderModalDialog(store: StoreController): TemplateResult {
                   type="button"
                   class="cr-choice-chip"
                   @click=${() =>
-                    void store.importBlocklist(preset.label, preset.url)}
+                    void store.importBlocklist(
+                      preset.label,
+                      preset.url,
+                      targetListId,
+                    )}
                 >
                   + ${preset.label}
                 </button>
@@ -412,7 +418,11 @@ export function renderModalDialog(store: StoreController): TemplateResult {
               const url = (form.elements.namedItem('blUrl') as HTMLInputElement)
                 .value;
               if (url.trim()) {
-                void store.importBlocklist(name || 'Imported list', url.trim());
+                void store.importBlocklist(
+                  name || 'Imported list',
+                  url.trim(),
+                  targetListId,
+                );
               }
             }}
           >

@@ -9,9 +9,14 @@
 const { contextBridge, ipcRenderer, webFrame } = require('electron');
 
 try {
-  const script = ipcRenderer.sendSync('tst:sync-cosmetic-script');
-  if (typeof script === 'string' && script.length > 0) {
-    void webFrame.executeJavaScript(script, true).catch(() => {});
+  if (
+    typeof window !== 'undefined' &&
+    window.location.protocol !== 'chrome-extension:'
+  ) {
+    const script = ipcRenderer.sendSync('tst:sync-cosmetic-script');
+    if (typeof script === 'string' && script.length > 0) {
+      void webFrame.executeJavaScript(script, true).catch(() => {});
+    }
   }
 } catch (_) {
   // Never block page load if IPC is shutting down.

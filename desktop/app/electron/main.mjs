@@ -54,6 +54,7 @@ const INCOGNITO_PARTITION = 'tst-incognito';
 const CHROME_FULL_VERSION = process.versions.chrome || '134.0.0.0';
 const CHROME_MAJOR = CHROME_FULL_VERSION.split('.')[0] || '134';
 const CLEAN_CHROME_UA = `Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${CHROME_FULL_VERSION} Safari/537.36`;
+const MOBILE_EMULATION_UA = `Mozilla/5.0 (Linux; Android 15; Pixel 9) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${CHROME_FULL_VERSION} Mobile Safari/537.36`;
 const CLEAN_SEC_CH_UA = `"Chromium";v="${CHROME_MAJOR}", "Google Chrome";v="${CHROME_MAJOR}", "Not-A.Brand";v="99"`;
 const CLEAN_SEC_CH_UA_FULL = `"Chromium";v="${CHROME_FULL_VERSION}", "Google Chrome";v="${CHROME_FULL_VERSION}", "Not-A.Brand";v="99.0.0.0"`;
 
@@ -140,43 +141,177 @@ const pendingPermissionRequests = new Map();
 const stagedWebStoreInstalls = new Set();
 /** Docked split-pane DevTools `WebContentsView` instances keyed by guest WebContents ID. */
 const dockedDevToolsByGuestId = new Map();
+let devtoolsLayoutSeq = 0;
 let askWhereToSave = false;
 let activeSearchEngine = 'google';
 let extensionManager = null;
+
+const DEFAULT_PERMISSION_DECISIONS = {
+  popups: 'allow',
+  'automatic-downloads': 'allow',
+  geolocation: 'ask',
+  media: 'ask',
+  notifications: 'ask',
+  'clipboard-read': 'ask',
+  'storage-access': 'ask',
+  midi: 'ask',
+  usb: 'ask',
+};
+
+function normalizePermissionKey(rawPermission) {
+  const p = String(rawPermission || '').trim();
+  if (p === 'midiSysex') return 'midi';
+  if (p === 'top-level-storage-access') return 'storage-access';
+  if (p === 'window-placement') return 'window-management';
+  if (p === 'hid' || p === 'serial' || p === 'bluetooth') return 'usb';
+  if (p === 'camera' || p === 'microphone') return 'media';
+  return p || 'unknown';
+}
 
 function sitePermissionsPath() {
   return path.join(app.getPath('userData'), 'site-permissions.json');
 }
 
 function loadPersistedSitePermissions() {
+  const state = {
+    defaults: { ...DEFAULT_PERMISSION_DECISIONS },
+    overrides: new Map(),
+  };
   try {
     const file = sitePermissionsPath();
-    if (!fs.existsSync(file)) return new Map();
+    if (!fs.existsSync(file)) return state;
     const raw = JSON.parse(fs.readFileSync(file, 'utf8'));
-    return new Map(Object.entries(raw || {}));
-  } catch {
-    return new Map();
-  }
+    if (raw && typeof raw === 'object') {
+      if (raw.overrides && typeof raw.overrides === 'object') {
+        if (raw.defaults && typeof raw.defaults === 'object') {
+          for (const [k, v] of Object.entries(raw.defaults)) {
+            if (v === 'ask' || v === 'allow' || v === 'block') {
+              state.defaults[k] = v;
+            }
+          }
+        }
+        for (const [k, v] of Object.entries(raw.overrides)) {
+          if (v === 'allow' || v === 'block') {
+            state.overrides.set(k, v);
+          }
+        }
+      } else {
+        // Backward compatibility with flat `{ "origin|perm": "allow" }` format.
+        for (const [k, v] of Object.entries(raw)) {
+          if (k.includes('|') && (v === 'allow' || v === 'block')) {
+            state.overrides.set(k, v);
+          }
+        }
+      }
+    }
+  } catch {}
+  return state;
 }
 
 let persistedSitePermissions = null;
-const incognitoSitePermissions = new Map();
+const incognitoPermissionOverrides = new Map();
 
-function getPermissionsStore(isIncognito) {
-  if (isIncognito) return incognitoSitePermissions;
+function ensureSitePermissionsLoaded() {
   if (!persistedSitePermissions) {
     persistedSitePermissions = loadPersistedSitePermissions();
   }
   return persistedSitePermissions;
 }
 
+function getPermissionsOverridesMap(isIncognito) {
+  return isIncognito
+    ? incognitoPermissionOverrides
+    : ensureSitePermissionsLoaded().overrides;
+}
+
+function getEffectiveSitePermission(origin, rawPermission, isIncognito) {
+  const perm = normalizePermissionKey(rawPermission);
+  const state = ensureSitePermissionsLoaded();
+  const overrides = getPermissionsOverridesMap(isIncognito);
+  const explicit = origin ? overrides.get(`${origin}|${perm}`) : undefined;
+  if (explicit === 'allow' || explicit === 'block') {
+    return explicit;
+  }
+  return state.defaults[perm] ?? DEFAULT_PERMISSION_DECISIONS[perm] ?? 'ask';
+}
+
+function serializeSitePermissionsSnapshot() {
+  const state = ensureSitePermissionsLoaded();
+  return {
+    defaults: { ...state.defaults },
+    overrides: Object.fromEntries(state.overrides.entries()),
+  };
+}
+
 function persistSitePermissionsToDisk() {
   if (!persistedSitePermissions) return;
   try {
-    const obj = Object.fromEntries(persistedSitePermissions.entries());
+    const payload = serializeSitePermissionsSnapshot();
     fs.mkdirSync(app.getPath('userData'), { recursive: true });
-    fs.writeFileSync(sitePermissionsPath(), JSON.stringify(obj, null, 2));
+    fs.writeFileSync(sitePermissionsPath(), JSON.stringify(payload, null, 2));
+    broadcastUiEvent('browser:site-permissions-changed', payload);
   } catch {}
+}
+
+function queueOmniboxPermissionPrompt({
+  hostWin,
+  guestId,
+  origin,
+  permission,
+  isIncognito,
+  blockedPopupUrl,
+  onDecision,
+}) {
+  if (!hostWin || hostWin.isDestroyed()) {
+    onDecision(false);
+    return;
+  }
+  const perm = normalizePermissionKey(permission);
+  const cacheKey = `${origin}|${perm}`;
+
+  for (const existing of pendingPermissionRequests.values()) {
+    if (existing.guestId === guestId && existing.cacheKey === cacheKey) {
+      existing.callbacks.push(onDecision);
+      if (blockedPopupUrl && !existing.blockedPopupUrl) {
+        existing.blockedPopupUrl = blockedPopupUrl;
+      }
+      return;
+    }
+  }
+
+  const reqId = `perm-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+  const timer = setTimeout(() => {
+    const expired = pendingPermissionRequests.get(reqId);
+    if (!expired) return;
+    pendingPermissionRequests.delete(reqId);
+    for (const cb of expired.callbacks) {
+      try {
+        cb(false);
+      } catch {}
+    }
+    sendToWindow(hostWin, 'browser:permission-dismissed', { id: reqId });
+  }, 60000);
+
+  pendingPermissionRequests.set(reqId, {
+    id: reqId,
+    guestId,
+    origin,
+    permission: perm,
+    cacheKey,
+    isIncognito,
+    hostWin,
+    blockedPopupUrl: blockedPopupUrl || undefined,
+    callbacks: [onDecision],
+    timer,
+  });
+
+  sendToWindow(hostWin, 'browser:permission-request', {
+    id: reqId,
+    guestId,
+    origin,
+    permission: perm,
+    blockedPopupUrl: blockedPopupUrl || undefined,
+  });
 }
 
 function toManagementExtensionInfo(ext) {
@@ -220,6 +355,7 @@ function isAllowedTabScheme(rawUrl) {
     inner.startsWith('http://') ||
     inner.startsWith('https://') ||
     inner.startsWith('file://') ||
+    inner.startsWith('chrome-extension://') ||
     inner.startsWith('about:')
   );
 }
@@ -332,6 +468,9 @@ async function createBrowserWindow({
   }
   win.on('closed', () => {
     browserWindows.delete(win);
+    if (extensionManager?.activePopup?.hostWin === win) {
+      extensionManager.closePopup();
+    }
     for (const [guestId, entry] of dockedDevToolsByGuestId.entries()) {
       if (entry.hostWin === win) {
         closeDockedDevTools(guestId, false);
@@ -343,10 +482,16 @@ async function createBrowserWindow({
     'will-attach-webview',
     (_event, webPreferences, params) => {
       delete webPreferences.preloadURL;
-      webPreferences.preload = path.join(__dirname, 'tab_preload.cjs');
+      const isExtPage = String(params.src || '').startsWith(
+        'chrome-extension://',
+      );
+      webPreferences.preload = path.join(
+        __dirname,
+        isExtPage ? 'extension_preload.cjs' : 'tab_preload.cjs',
+      );
       webPreferences.nodeIntegration = false;
-      webPreferences.contextIsolation = true;
-      webPreferences.sandbox = true;
+      webPreferences.contextIsolation = !isExtPage;
+      webPreferences.sandbox = !isExtPage;
       webPreferences.backgroundThrottling = false;
       params.partition =
         params.partition === INCOGNITO_PARTITION
@@ -445,22 +590,21 @@ async function configurePartitionSession(
     }
   });
 
-  // Standard Web permissions — non-blocking Chrome Omnibox permission chip (zero OS modal popups!).
+  // Universal Web Permissions — auto-allows standard non-intrusive web capabilities (including
+  // Widevine DRM `mediaKeySystem` & screen wake lock) and routes ALL present and future
+  // user-gated permissions through the non-blocking Chrome Omnibox permission chip.
   const autoAllowedPermissions = new Set([
     'fullscreen',
     'clipboard-sanitized-write',
     'pointerLock',
-  ]);
-  const promptablePermissions = new Set([
-    'media',
-    'geolocation',
-    'notifications',
-    'clipboard-read',
-    'midi',
-    'midiSysex',
-    'hid',
-    'serial',
-    'usb',
+    'mediaKeySystem',
+    'persistent-storage',
+    'screen-wake-lock',
+    'wake-lock',
+    'background-sync',
+    'periodic-background-sync',
+    'sensors',
+    'speaker-selection',
   ]);
 
   partSession.setPermissionCheckHandler(
@@ -477,8 +621,9 @@ async function configurePartitionSession(
       } catch {
         return false;
       }
-      const store = getPermissionsStore(isIncognito);
-      return store.get(`${origin}|${permission}`) === 'allow';
+      return (
+        getEffectiveSitePermission(origin, permission, isIncognito) === 'allow'
+      );
     },
   );
 
@@ -493,10 +638,6 @@ async function configurePartitionSession(
         callback(true);
         return;
       }
-      if (!promptablePermissions.has(permission)) {
-        callback(false);
-        return;
-      }
       let origin = '';
       try {
         origin = new URL(reqUrl).origin;
@@ -505,66 +646,27 @@ async function configurePartitionSession(
         return;
       }
 
-      const permStore = getPermissionsStore(isIncognito);
-      const cacheKey = `${origin}|${permission}`;
-      const saved = permStore.get(cacheKey);
-      if (saved === 'allow') {
+      const effective = getEffectiveSitePermission(
+        origin,
+        permission,
+        isIncognito,
+      );
+      if (effective === 'allow') {
         callback(true);
         return;
       }
-      if (saved === 'block') {
+      if (effective === 'block') {
         callback(false);
         return;
       }
 
-      const guestId = webContents?.id ?? 0;
-      // Coalesce duplicate concurrent probes from the same tab+origin+permission.
-      for (const existing of pendingPermissionRequests.values()) {
-        if (
-          existing.guestId === guestId &&
-          existing.cacheKey === cacheKey
-        ) {
-          existing.callbacks.push(callback);
-          return;
-        }
-      }
-
-      const hostWin = ownerWindowFor(webContents);
-      if (!hostWin) {
-        callback(false);
-        return;
-      }
-
-      const reqId = `perm-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-      const timer = setTimeout(() => {
-        const expired = pendingPermissionRequests.get(reqId);
-        if (!expired) return;
-        pendingPermissionRequests.delete(reqId);
-        for (const cb of expired.callbacks) {
-          try {
-            cb(false);
-          } catch {}
-        }
-        sendToWindow(hostWin, 'browser:permission-dismissed', { id: reqId });
-      }, 60000);
-
-      pendingPermissionRequests.set(reqId, {
-        id: reqId,
-        guestId,
+      queueOmniboxPermissionPrompt({
+        hostWin: ownerWindowFor(webContents),
+        guestId: webContents?.id ?? 0,
         origin,
         permission,
-        cacheKey,
         isIncognito,
-        hostWin,
-        callbacks: [callback],
-        timer,
-      });
-
-      sendToWindow(hostWin, 'browser:permission-request', {
-        id: reqId,
-        guestId,
-        origin,
-        permission,
+        onDecision: callback,
       });
     },
   );
@@ -742,7 +844,7 @@ function openOrToggleDockedDevTools(
     });
     dtView.setVisible(true);
 
-    // Allow closing DevTools via F12 / Ctrl+Shift+I even when focus is inside DevTools itself.
+    // Allow closing DevTools via F12 / Ctrl+Shift+I or toggling Device Toolbar via Ctrl+Shift+M inside DevTools.
     dtView.webContents.on('before-input-event', (ev, input) => {
       if (input.type !== 'keyDown') return;
       const ctrl = input.control || input.meta;
@@ -753,6 +855,14 @@ function openOrToggleDockedDevTools(
       ) {
         ev.preventDefault();
         closeDockedDevTools(guest.id, true);
+      } else if (ctrl && input.shift && key === 'm') {
+        ev.preventDefault();
+        sendToWindow(hostWin, 'browser:shortcut', {
+          key: 'M',
+          ctrl: true,
+          shift: true,
+          alt: false,
+        });
       }
     });
 
@@ -859,7 +969,7 @@ function attachGuestWebContentsHandlers() {
       });
     });
 
-    // Forward global Chrome shortcuts (F12, Ctrl+Shift+I, Ctrl+W, Ctrl+T, Ctrl+L) when focus is inside webpage.
+    // Forward global Chrome shortcuts when focus is inside the active webpage.
     contents.on('before-input-event', (ev, input) => {
       if (input.type !== 'keyDown') return;
       const ctrl = input.control || input.meta;
@@ -872,9 +982,33 @@ function attachGuestWebContentsHandlers() {
         openOrToggleDockedDevTools(contents, { mode: 'toggle' });
         return;
       }
+      if (ctrl && input.shift && key === 'r') {
+        ev.preventDefault();
+        contents.reloadIgnoringCache();
+        return;
+      }
       if (
-        (ctrl && !input.alt && ['t', 'w', 'n', 'l', 'h', 'j', 'd'].includes(key)) ||
-        (ctrl && input.shift && ['b', 'o'].includes(key)) ||
+        (ctrl &&
+          !input.alt &&
+          [
+            't',
+            'w',
+            'n',
+            'l',
+            'h',
+            'j',
+            'd',
+            'f',
+            'r',
+            'u',
+            'p',
+            's',
+            'm',
+            'tab',
+          ].includes(key)) ||
+        (ctrl && !input.shift && !input.alt && /^[1-9]$/.test(input.key)) ||
+        (ctrl && input.shift && ['b', 'o', 'm', 't', 'n'].includes(key)) ||
+        input.key === 'F5' ||
         input.key === 'F11'
       ) {
         ev.preventDefault();
@@ -887,13 +1021,168 @@ function attachGuestWebContentsHandlers() {
       }
     });
 
-    contents.setWindowOpenHandler(({ url }) => {
+    const isIncognitoGuest =
+      contents.session === session.fromPartition(INCOGNITO_PARTITION);
+
+    contents.setWindowOpenHandler((details) => {
+      const url = String(details.url || '').trim();
+      const features = String(details.features || '');
+      const hostWin = ownerWindowFor(contents);
+
       if (url.startsWith('mailto:') || url.startsWith('tel:')) {
         void shell.openExternal(url);
-      } else if (isAllowedTabScheme(url) && !url.startsWith('about:')) {
-        sendToWindow(ownerWindowFor(contents), 'browser:new-tab', { url });
+        return { action: 'deny' };
       }
-      return { action: 'deny' };
+      if (url && url !== 'about:blank' && !isAllowedTabScheme(url)) {
+        return { action: 'deny' };
+      }
+
+      let openerOrigin = '';
+      try {
+        openerOrigin = new URL(contents.getURL()).origin;
+      } catch {}
+
+      const popupDecision = getEffectiveSitePermission(
+        openerOrigin,
+        'popups',
+        isIncognitoGuest,
+      );
+      if (popupDecision === 'block') {
+        queueOmniboxPermissionPrompt({
+          hostWin,
+          guestId: contents.id,
+          origin: openerOrigin || 'https://unknown',
+          permission: 'popups',
+          isIncognito: isIncognitoGuest,
+          blockedPopupUrl:
+            url && !url.startsWith('about:') ? url : undefined,
+          onDecision: () => {},
+        });
+        return { action: 'deny' };
+      }
+
+      // Standard `<a target="_blank">` links include `noopener` and expect `null` return value:
+      // route them straight into a clean browser tab with zero intermediate window.
+      const isNoOpenerLink =
+        /\bnoopener\b/i.test(features) &&
+        details.disposition !== 'new-window' &&
+        url &&
+        !url.startsWith('about:');
+      if (isNoOpenerLink) {
+        sendToWindow(hostWin, 'browser:new-tab', { url });
+        return { action: 'deny' };
+      }
+
+      // JavaScript `const w = window.open(...)` (including `about:blank` + async `w.location = ...`
+      // platform redirectors and OAuth `window.opener.postMessage` flows):
+      // return `{ action: 'allow' }` so `w` is a real non-null WindowProxy and never triggers
+      // "Please allow popups so that we can redirect you to your desired platform".
+      const isExplicitPopup =
+        /(width|height|left|top|popup)\s*=/i.test(features) ||
+        details.disposition === 'new-window';
+      const wMatch = features.match(/width\s*=\s*(\d+)/i);
+      const hMatch = features.match(/height\s*=\s*(\d+)/i);
+      const width = wMatch
+        ? Math.min(1180, Math.max(360, Number(wMatch[1])))
+        : 520;
+      const height = hMatch
+        ? Math.min(900, Math.max(340, Number(hMatch[1])))
+        : 660;
+
+      return {
+        action: 'allow',
+        overrideBrowserWindowOptions: {
+          width,
+          height,
+          show: isExplicitPopup,
+          frame: true,
+          autoHideMenuBar: true,
+          parent: isExplicitPopup ? (hostWin ?? undefined) : undefined,
+          title: 'TSTFAASAOPWSW',
+          icon: path.resolve(__dirname, '../build/icon.png'),
+          webPreferences: {
+            preload: path.join(__dirname, 'tab_preload.cjs'),
+            contextIsolation: true,
+            nodeIntegration: false,
+            sandbox: true,
+          },
+        },
+      };
+    });
+
+    contents.on('did-create-window', (childWin, createDetails) => {
+      const hostWin = ownerWindowFor(contents);
+      const features = String(createDetails.options?.webPreferences ? '' : '');
+      const isExplicitPopup = childWin.isVisible();
+      let promotedToTab = false;
+
+      const isOAuthLikeUrl = (u) =>
+        /oauth|authorize|signin|sign-in|login|\/auth\/|checkout|paypal|stripe|accounts\.google\.com/i.test(
+          u,
+        );
+
+      const guardOrPromoteChildUrl = async (navEvent, targetUrl) => {
+        if (!targetUrl || targetUrl.startsWith('about:')) return;
+        if (targetUrl.startsWith('mailto:') || targetUrl.startsWith('tel:')) {
+          navEvent?.preventDefault();
+          void shell.openExternal(targetUrl);
+          if (!childWin.isDestroyed()) childWin.destroy();
+          return;
+        }
+        if (!isAllowedTabScheme(targetUrl)) {
+          navEvent?.preventDefault();
+          return;
+        }
+        if (await checkUrlBlocked(targetUrl)) {
+          navEvent?.preventDefault();
+          if (!childWin.isDestroyed()) childWin.destroy();
+          return;
+        }
+        if (!isExplicitPopup && !promotedToTab) {
+          if (isOAuthLikeUrl(targetUrl)) {
+            if (!childWin.isDestroyed()) {
+              childWin.show();
+              childWin.focus();
+            }
+          } else {
+            promotedToTab = true;
+            navEvent?.preventDefault();
+            sendToWindow(hostWin, 'browser:new-tab', { url: targetUrl });
+            setTimeout(() => {
+              if (!childWin.isDestroyed()) childWin.destroy();
+            }, 60);
+          }
+        }
+      };
+
+      childWin.webContents.on('will-navigate', (ev, navUrl) => {
+        void guardOrPromoteChildUrl(ev, navUrl);
+      });
+      childWin.webContents.on('will-redirect', (ev, navUrl) => {
+        void guardOrPromoteChildUrl(ev, navUrl);
+      });
+      childWin.webContents.setWindowOpenHandler(({ url: nestedUrl }) => {
+        if (nestedUrl && !nestedUrl.startsWith('about:') && isAllowedTabScheme(nestedUrl)) {
+          sendToWindow(hostWin, 'browser:new-tab', { url: nestedUrl });
+        }
+        return { action: 'deny' };
+      });
+
+      const initialTarget = String(createDetails.url || '').trim();
+      if (initialTarget && !initialTarget.startsWith('about:')) {
+        setTimeout(() => {
+          void guardOrPromoteChildUrl(null, initialTarget);
+        }, 60);
+      } else if (!isExplicitPopup) {
+        // Safety cleanup if a hidden `about:blank` window is never navigated by the page.
+        const orphanTimer = setTimeout(() => {
+          if (!childWin.isDestroyed() && !childWin.isVisible()) {
+            childWin.destroy();
+          }
+        }, 15000);
+        childWin.once('closed', () => clearTimeout(orphanTimer));
+      }
+      void features;
     });
 
     // Authentic Google Chrome right-click context menu (Spellcheck, Links, Images, Page Source, Inspect).
@@ -1194,7 +1483,7 @@ function registerIpcHandlers() {
     const origin = new URL(inner).origin;
     const browserSession = session.fromPartition(WEBVIEW_PARTITION);
     await browserSession.clearStorageData({ origin });
-    const permStore = getPermissionsStore(false);
+    const permStore = getPermissionsOverridesMap(false);
     for (const key of [...permStore.keys()]) {
       if (key.startsWith(`${origin}|`)) {
         permStore.delete(key);
@@ -1204,7 +1493,7 @@ function registerIpcHandlers() {
   });
 
   ipcMain.handle('tst:clear_incognito_data', async () => {
-    incognitoSitePermissions.clear();
+    incognitoPermissionOverrides.clear();
     const incSession = session.fromPartition(INCOGNITO_PARTITION);
     await Promise.all([
       incSession.clearStorageData(),
@@ -1221,11 +1510,16 @@ function registerIpcHandlers() {
 
     const granted = decision === 'allow';
     if (decision === 'allow' || decision === 'block') {
-      const store = getPermissionsStore(pending.isIncognito);
+      const store = getPermissionsOverridesMap(pending.isIncognito);
       store.set(pending.cacheKey, decision);
       if (!pending.isIncognito) {
         persistSitePermissionsToDisk();
       }
+    }
+    if (granted && pending.blockedPopupUrl && pending.hostWin) {
+      sendToWindow(pending.hostWin, 'browser:new-tab', {
+        url: pending.blockedPopupUrl,
+      });
     }
     for (const cb of pending.callbacks) {
       try {
@@ -1233,6 +1527,59 @@ function registerIpcHandlers() {
       } catch {}
     }
     return true;
+  });
+
+  ipcMain.handle('tst:get_site_permissions', () =>
+    serializeSitePermissionsSnapshot(),
+  );
+
+  ipcMain.handle(
+    'tst:set_site_permission',
+    (_e, { origin, permission, setting } = {}) => {
+      const cleanOrigin = String(origin || '').trim();
+      const perm = normalizePermissionKey(permission);
+      const state = ensureSitePermissionsLoaded();
+      if (cleanOrigin) {
+        const key = `${cleanOrigin}|${perm}`;
+        if (setting === 'allow' || setting === 'block') {
+          state.overrides.set(key, setting);
+        } else {
+          state.overrides.delete(key);
+        }
+        persistSitePermissionsToDisk();
+      }
+      return serializeSitePermissionsSnapshot();
+    },
+  );
+
+  ipcMain.handle(
+    'tst:set_default_permission',
+    (_e, { permission, setting } = {}) => {
+      const perm = normalizePermissionKey(permission);
+      const state = ensureSitePermissionsLoaded();
+      if (setting === 'ask' || setting === 'allow' || setting === 'block') {
+        state.defaults[perm] = setting;
+        persistSitePermissionsToDisk();
+      }
+      return serializeSitePermissionsSnapshot();
+    },
+  );
+
+  ipcMain.handle('tst:reset_site_permissions', (_e, { origin } = {}) => {
+    const state = ensureSitePermissionsLoaded();
+    const cleanOrigin = origin ? String(origin).trim() : '';
+    if (cleanOrigin) {
+      for (const k of [...state.overrides.keys()]) {
+        if (k.startsWith(`${cleanOrigin}|`)) {
+          state.overrides.delete(k);
+        }
+      }
+    } else {
+      state.overrides.clear();
+      state.defaults = { ...DEFAULT_PERMISSION_DECISIONS };
+    }
+    persistSitePermissionsToDisk();
+    return serializeSitePermissionsSnapshot();
   });
 
   ipcMain.handle('tst:allow_insecure_host', (_e, { host }) => {
@@ -1311,11 +1658,56 @@ function registerIpcHandlers() {
     return extensionManager.remove(id, browserSession);
   });
 
-  ipcMain.handle('tst:open_extension_popup', (event, { id }) => {
-    if (!extensionManager) return false;
-    const hostWin = ownerWindowFor(event.sender);
-    const browserSession = session.fromPartition(WEBVIEW_PARTITION);
-    return extensionManager.openPopup(id, hostWin, browserSession);
+  ipcMain.handle(
+    'tst:open_extension_popup',
+    (event, { id, activeGuestId = null, anchor = null } = {}) => {
+      if (!extensionManager) return false;
+      const hostWin = ownerWindowFor(event.sender);
+      const browserSession = session.fromPartition(WEBVIEW_PARTITION);
+      return extensionManager.openPopup(id, hostWin, browserSession, {
+        activeGuestId,
+        anchor,
+      });
+    },
+  );
+
+  ipcMain.handle('tst:close_extension_popup', () => {
+    extensionManager?.closePopup();
+  });
+
+  ipcMain.handle('tst:ext-context', () => ({
+    activeGuestId: extensionManager?.lastActiveGuestId ?? null,
+  }));
+
+  ipcMain.handle(
+    'tst:ext-open-tab',
+    async (event, { url, active = true, extOrigin = '' } = {}) => {
+      let targetUrl = String(url || '').trim();
+      if (targetUrl && !/^[a-z][a-z0-9+.-]*:/i.test(targetUrl) && extOrigin) {
+        targetUrl = `${extOrigin.replace(/\/+$/, '')}/${targetUrl.replace(/^\/+/, '')}`;
+      }
+      if (!targetUrl || !isAllowedTabScheme(targetUrl)) {
+        return { id: 0, url: '' };
+      }
+      if (await checkUrlBlocked(targetUrl)) {
+        return { id: 0, url: targetUrl };
+      }
+      const hostWin =
+        extensionManager?.activePopup?.hostWin ?? ownerWindowFor(event.sender);
+      if (active) {
+        extensionManager?.closePopup();
+      }
+      sendToWindow(hostWin, 'browser:new-tab', { url: targetUrl });
+      return { id: Date.now() % 100000, url: targetUrl };
+    },
+  );
+
+  ipcMain.handle('tst:ext-close-tabs', () => true);
+
+  ipcMain.on('tst:ext-popup-autoresize', (_event, { width, height } = {}) => {
+    if (Number.isFinite(width) && Number.isFinite(height)) {
+      extensionManager?.resizeActivePopup(width, height);
+    }
   });
 
   // Chrome Web Store `chrome.webstorePrivate` & `chrome.management` RPC (origin-locked)
@@ -1468,10 +1860,27 @@ function registerIpcHandlers() {
   });
 
   ipcMain.handle(
+    'tst:set_device_emulation',
+    (_event, { guestId, enabled, mobile } = {}) => {
+      const guest = guestContentsById.get(Number(guestId));
+      if (!guest || guest.isDestroyed()) return;
+      try {
+        const wantMobileUa = Boolean(enabled && mobile);
+        const nextUa = wantMobileUa ? MOBILE_EMULATION_UA : CLEAN_CHROME_UA;
+        if (guest.getUserAgent() !== nextUa) {
+          guest.setUserAgent(nextUa);
+          guest.reload();
+        }
+      } catch {}
+    },
+  );
+
+  ipcMain.handle(
     'tst:sync_devtools_layout',
     async (event, { activeGuestId, bounds, occluded } = {}) => {
       const hostWin = ownerWindowFor(event.sender);
       if (!hostWin) return null;
+      const mySeq = ++devtoolsLayoutSeq;
       let previewDataUrl = null;
 
       for (const entry of dockedDevToolsByGuestId.values()) {
@@ -1487,22 +1896,29 @@ function registerIpcHandlers() {
           continue;
         }
 
-        entry.dtView.setBounds({
+        const cleanBounds = {
           x: Math.round(bounds.x),
           y: Math.round(bounds.y),
           width: Math.round(bounds.width),
           height: Math.round(bounds.height),
-        });
+        };
+        entry.dtView.setBounds(cleanBounds);
 
         if (occluded) {
           if (entry.dtView.getVisible()) {
             try {
               const snap = await entry.dtView.webContents.capturePage();
+              if (mySeq !== devtoolsLayoutSeq) {
+                return null;
+              }
               if (!snap.isEmpty()) {
-                previewDataUrl = snap.toDataURL();
+                const resized = snap.resize({ width: cleanBounds.width });
+                previewDataUrl = resized.toDataURL();
               }
             } catch {}
-            entry.dtView.setVisible(false);
+            if (mySeq === devtoolsLayoutSeq) {
+              entry.dtView.setVisible(false);
+            }
           }
         } else {
           entry.dtView.setVisible(true);

@@ -22,6 +22,7 @@ import {
   EXTENSIONS_URL,
   extractChromeWebStoreId,
   faviconUrl,
+  formatPermissionPromptQuestion,
   HISTORY_URL,
   hostOf,
   isHttpUrl,
@@ -199,11 +200,11 @@ function renderDesktopTab(
         const winRight = winLeft + window.outerWidth;
         const winBottom = winTop + window.outerHeight;
         const outsideWindow =
-          e.screenX < winLeft - 24 ||
-          e.screenX > winRight + 24 ||
-          e.screenY < winTop - 24 ||
-          e.screenY > winBottom + 24;
-        const tornBelowTabstrip = e.clientY > 88;
+          e.screenX < winLeft - 48 ||
+          e.screenX > winRight + 48 ||
+          e.screenY < winTop - 48 ||
+          e.screenY > winBottom + 48;
+        const tornBelowTabstrip = e.clientY > 156;
         if (
           (outsideWindow || tornBelowTabstrip) &&
           (e.screenX !== 0 || e.screenY !== 0)
@@ -403,18 +404,9 @@ export function renderChromeToolbar(store: StoreController): TemplateResult {
 
   const searchEngineName = SEARCH_ENGINES[store.searchEngine].label;
   const pendingPerm = !isMobile ? store.activePermissionPrompt() : null;
-  const permChipLabel =
-    pendingPerm?.permission === 'geolocation'
-      ? 'Use location?'
-      : pendingPerm?.permission === 'media'
-        ? 'Use camera/mic?'
-        : pendingPerm?.permission === 'notifications'
-          ? 'Allow notifications?'
-          : pendingPerm?.permission === 'clipboard-read'
-            ? 'Read clipboard?'
-            : pendingPerm
-              ? `Allow ${pendingPerm.permission}?`
-              : '';
+  const permChipLabel = pendingPerm
+    ? formatPermissionPromptQuestion(pendingPerm.permission)
+    : '';
   const webStoreExtId = !isMobile ? extractChromeWebStoreId(tab.url) : null;
   const isExtInstalled =
     webStoreExtId !== null &&
@@ -422,7 +414,7 @@ export function renderChromeToolbar(store: StoreController): TemplateResult {
   const isExtInstalling =
     webStoreExtId !== null && store.isInstallingExtension(webStoreExtId);
   const enabledExtensions = !isMobile
-    ? store.extensions.filter((e) => e.enabled).slice(0, 4)
+    ? store.extensions.filter((e) => e.enabled).slice(0, 8)
     : [];
   const activeDownload = store.liveDownloads.find(
     (d) => d.state === 'progressing',
@@ -715,7 +707,15 @@ export function renderChromeToolbar(store: StoreController): TemplateResult {
                     type="button"
                     class="cr-ext-btn"
                     title="${ext.name} — Click for popup · Right-click to manage"
-                    @click=${() => void store.openExtensionPopup(ext.id)}
+                    @click=${(e: MouseEvent) => {
+                      const rect = (
+                        e.currentTarget as HTMLElement
+                      ).getBoundingClientRect();
+                      void store.openExtensionPopup(ext.id, {
+                        x: Math.round(rect.right),
+                        y: Math.round(rect.bottom + 6),
+                      });
+                    }}
                     @contextmenu=${(e: MouseEvent) => {
                       e.preventDefault();
                       store.openInternalPage(EXTENSIONS_URL);

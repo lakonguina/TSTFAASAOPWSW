@@ -17,6 +17,8 @@ import type {
   PermissionPromptRequest,
   SearchEngineId,
   ServiceDef,
+  SitePermissionDecision,
+  SitePermissionsSnapshot,
   Snapshot,
   TickOutcome,
   WindowRule,
@@ -55,6 +57,7 @@ export interface HostEventHandlers {
   onExtensionInstallStatus?(status: string): void;
   onPermissionRequest?(req: PermissionPromptRequest): void;
   onPermissionDismissed?(id: string): void;
+  onSitePermissionsChanged?(perms: SitePermissionsSnapshot): void;
   onDevToolsStateChanged?(guestId: number, open: boolean): void;
   onForwardedShortcut?(ev: {
     readonly key: string;
@@ -95,6 +98,7 @@ export interface HostBridge {
   requestQuota(key: string, minutes: number | null): Promise<Snapshot>;
   importBlocklistUrl(name: string, url: string): Promise<Snapshot>;
   removeImportedList(listId: string): Promise<Snapshot>;
+  cancelImportedListRemoval(listId: string): Promise<Snapshot>;
   upsertService(service: ServiceDef): Promise<Snapshot>;
   removeService(id: string): Promise<Snapshot>;
 
@@ -132,7 +136,17 @@ export interface HostBridge {
   installUnpackedExtension(): Promise<InstalledExtension[]>;
   toggleExtension(id: string, enabled: boolean): Promise<InstalledExtension[]>;
   removeExtension(id: string): Promise<InstalledExtension[]>;
-  openExtensionPopup(id: string): Promise<boolean>;
+  openExtensionPopup(
+    id: string,
+    activeGuestId?: number | null,
+    anchor?: {readonly x: number; readonly y: number},
+  ): Promise<boolean>;
+  closeExtensionPopup(): Promise<void>;
+  setDeviceEmulation(params: {
+    readonly guestId: number;
+    readonly enabled: boolean;
+    readonly mobile: boolean;
+  }): Promise<void>;
 
   // Desktop window & guest WebContents controls (no-ops on Android).
   openNewWindow(url?: string, screenX?: number, screenY?: number): Promise<void>;
@@ -157,6 +171,17 @@ export interface HostBridge {
     id: string,
     decision: 'allow' | 'block' | 'dismiss',
   ): Promise<boolean>;
+  getSitePermissions(): Promise<SitePermissionsSnapshot>;
+  setSitePermission(
+    origin: string,
+    permission: string,
+    setting: SitePermissionDecision,
+  ): Promise<SitePermissionsSnapshot>;
+  setDefaultPermission(
+    permission: string,
+    setting: SitePermissionDecision,
+  ): Promise<SitePermissionsSnapshot>;
+  resetSitePermissions(origin?: string): Promise<SitePermissionsSnapshot>;
   syncDevToolsLayout(params: {
     readonly activeGuestId: number | null;
     readonly bounds: {
@@ -222,6 +247,14 @@ interface AndroidJsInterface {
   tabClearFind(tabId: string): void;
   tabPrint?(tabId: string): void;
   tabSavePage?(tabId: string): void;
+  getSitePermissionsJson?(): string;
+  setSitePermissionJson?(
+    origin: string,
+    permission: string,
+    setting: string,
+  ): string;
+  setDefaultPermissionJson?(permission: string, setting: string): string;
+  resetSitePermissionsJson?(origin: string): string;
   closeApp?(): void;
 }
 
@@ -358,6 +391,13 @@ abstract class BaseHostBridge implements HostBridge {
     return this.rpcSnapshot({op: 'remove_imported_list', list_id: listId});
   }
 
+  cancelImportedListRemoval(listId: string): Promise<Snapshot> {
+    return this.rpcSnapshot({
+      op: 'cancel_imported_list_removal',
+      list_id: listId,
+    });
+  }
+
   upsertService(service: ServiceDef): Promise<Snapshot> {
     return this.rpcSnapshot({op: 'upsert_service', service});
   }
@@ -453,8 +493,22 @@ abstract class BaseHostBridge implements HostBridge {
   removeExtension(_id: string): Promise<InstalledExtension[]> {
     return Promise.resolve([]);
   }
-  openExtensionPopup(_id: string): Promise<boolean> {
+  openExtensionPopup(
+    _id: string,
+    _activeGuestId?: number | null,
+    _anchor?: {readonly x: number; readonly y: number},
+  ): Promise<boolean> {
     return Promise.resolve(false);
+  }
+  closeExtensionPopup(): Promise<void> {
+    return Promise.resolve();
+  }
+  setDeviceEmulation(_params: {
+    readonly guestId: number;
+    readonly enabled: boolean;
+    readonly mobile: boolean;
+  }): Promise<void> {
+    return Promise.resolve();
   }
 
   openNewWindow(_url?: string, _screenX?: number, _screenY?: number): Promise<void> {
@@ -492,6 +546,25 @@ abstract class BaseHostBridge implements HostBridge {
     _decision: 'allow' | 'block' | 'dismiss',
   ): Promise<boolean> {
     return Promise.resolve(false);
+  }
+  getSitePermissions(): Promise<SitePermissionsSnapshot> {
+    return Promise.resolve({defaults: {}, overrides: {}});
+  }
+  setSitePermission(
+    _origin: string,
+    _permission: string,
+    _setting: SitePermissionDecision,
+  ): Promise<SitePermissionsSnapshot> {
+    return Promise.resolve({defaults: {}, overrides: {}});
+  }
+  setDefaultPermission(
+    _permission: string,
+    _setting: SitePermissionDecision,
+  ): Promise<SitePermissionsSnapshot> {
+    return Promise.resolve({defaults: {}, overrides: {}});
+  }
+  resetSitePermissions(_origin?: string): Promise<SitePermissionsSnapshot> {
+    return Promise.resolve({defaults: {}, overrides: {}});
   }
   syncDevToolsLayout(_params: {
     readonly activeGuestId: number | null;
@@ -661,8 +734,28 @@ class ElectronHostBridge extends BaseHostBridge {
     return this.bridge.invoke<InstalledExtension[]>('remove_extension', {id});
   }
 
-  override openExtensionPopup(id: string): Promise<boolean> {
-    return this.bridge.invoke<boolean>('open_extension_popup', {id});
+  override openExtensionPopup(
+    id: string,
+    activeGuestId?: number | null,
+    anchor?: {readonly x: number; readonly y: number},
+  ): Promise<boolean> {
+    return this.bridge.invoke<boolean>('open_extension_popup', {
+      id,
+      activeGuestId: activeGuestId ?? null,
+      anchor: anchor ?? null,
+    });
+  }
+
+  override closeExtensionPopup(): Promise<void> {
+    return this.bridge.invoke<void>('close_extension_popup');
+  }
+
+  override setDeviceEmulation(params: {
+    readonly guestId: number;
+    readonly enabled: boolean;
+    readonly mobile: boolean;
+  }): Promise<void> {
+    return this.bridge.invoke<void>('set_device_emulation', params);
   }
 
   override openNewWindow(
@@ -717,6 +810,41 @@ class ElectronHostBridge extends BaseHostBridge {
     decision: 'allow' | 'block' | 'dismiss',
   ): Promise<boolean> {
     return this.bridge.invoke<boolean>('resolve_permission', {id, decision});
+  }
+
+  override getSitePermissions(): Promise<SitePermissionsSnapshot> {
+    return this.bridge.invoke<SitePermissionsSnapshot>('get_site_permissions');
+  }
+
+  override setSitePermission(
+    origin: string,
+    permission: string,
+    setting: SitePermissionDecision,
+  ): Promise<SitePermissionsSnapshot> {
+    return this.bridge.invoke<SitePermissionsSnapshot>('set_site_permission', {
+      origin,
+      permission,
+      setting,
+    });
+  }
+
+  override setDefaultPermission(
+    permission: string,
+    setting: SitePermissionDecision,
+  ): Promise<SitePermissionsSnapshot> {
+    return this.bridge.invoke<SitePermissionsSnapshot>(
+      'set_default_permission',
+      {permission, setting},
+    );
+  }
+
+  override resetSitePermissions(
+    origin?: string,
+  ): Promise<SitePermissionsSnapshot> {
+    return this.bridge.invoke<SitePermissionsSnapshot>(
+      'reset_site_permissions',
+      {origin: origin ?? null},
+    );
   }
 
   override syncDevToolsLayout(params: {
@@ -789,6 +917,10 @@ class ElectronHostBridge extends BaseHostBridge {
       this.bridge.on<{readonly id: string}>(
         'browser:permission-dismissed',
         ({id}) => handlers.onPermissionDismissed?.(id),
+      ),
+      this.bridge.on<SitePermissionsSnapshot>(
+        'browser:site-permissions-changed',
+        (perms) => handlers.onSitePermissionsChanged?.(perms),
       ),
       this.bridge.on<{readonly guestId: number; readonly open: boolean}>(
         'browser:devtools-state',
@@ -905,6 +1037,43 @@ class AndroidHostBridge extends BaseHostBridge {
   override allowInsecureHost(host: string): Promise<void> {
     this.android.allowInsecureHost?.(host);
     return Promise.resolve();
+  }
+
+  override getSitePermissions(): Promise<SitePermissionsSnapshot> {
+    const raw = this.android.getSitePermissionsJson?.();
+    if (!raw) return Promise.resolve({defaults: {}, overrides: {}});
+    return Promise.resolve(JSON.parse(raw) as SitePermissionsSnapshot);
+  }
+
+  override setSitePermission(
+    origin: string,
+    permission: string,
+    setting: SitePermissionDecision,
+  ): Promise<SitePermissionsSnapshot> {
+    const raw = this.android.setSitePermissionJson?.(
+      origin,
+      permission,
+      setting,
+    );
+    if (!raw) return Promise.resolve({defaults: {}, overrides: {}});
+    return Promise.resolve(JSON.parse(raw) as SitePermissionsSnapshot);
+  }
+
+  override setDefaultPermission(
+    permission: string,
+    setting: SitePermissionDecision,
+  ): Promise<SitePermissionsSnapshot> {
+    const raw = this.android.setDefaultPermissionJson?.(permission, setting);
+    if (!raw) return Promise.resolve({defaults: {}, overrides: {}});
+    return Promise.resolve(JSON.parse(raw) as SitePermissionsSnapshot);
+  }
+
+  override resetSitePermissions(
+    origin?: string,
+  ): Promise<SitePermissionsSnapshot> {
+    const raw = this.android.resetSitePermissionsJson?.(origin ?? '');
+    if (!raw) return Promise.resolve({defaults: {}, overrides: {}});
+    return Promise.resolve(JSON.parse(raw) as SitePermissionsSnapshot);
   }
 
   override setOverlayExpanded(expanded: boolean): void {

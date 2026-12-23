@@ -222,12 +222,29 @@ export interface BrowserTab {
   readonly internalIndex: number;
 }
 
+/** Tri-state site permission setting matching Google Chrome Site Settings. */
+export type SitePermissionDecision = 'ask' | 'allow' | 'block';
+
+/** Descriptor for a standard Chrome site permission category. */
+export interface SitePermissionDef {
+  readonly id: string;
+  readonly label: string;
+  readonly defaultDecision: SitePermissionDecision;
+}
+
+/** Global default permissions + per-origin overrides (`"<origin>|<permission>"`). */
+export interface SitePermissionsSnapshot {
+  readonly defaults: Readonly<Record<string, SitePermissionDecision>>;
+  readonly overrides: Readonly<Record<string, 'allow' | 'block'>>;
+}
+
 /** Non-blocking Chrome Omnibox permission chip request for a guest tab. */
 export interface PermissionPromptRequest {
   readonly id: string;
   readonly guestId: number;
   readonly origin: string;
   readonly permission: string;
+  readonly blockedPopupUrl?: string;
 }
 
 /** Anchor coordinates for the Back/Forward tab navigation history popover. */
@@ -263,6 +280,16 @@ export type LockActionSpec =
       readonly addFacets: readonly string[];
     };
 
+/** Emulated device preset for Chrome DevTools Device Toolbar (`Ctrl+Shift+M`). */
+export interface DevicePreset {
+  readonly id: string;
+  readonly label: string;
+  readonly width: number;
+  readonly height: number;
+  readonly dpr: number;
+  readonly mobile: boolean;
+}
+
 /** Modal schedule/delay/list/confirmation dialog state. */
 export type ModalDialogState =
   | {readonly kind: 'none'}
@@ -291,7 +318,7 @@ export type ModalDialogState =
       readonly listId: string;
       readonly currentName: string;
     }
-  | {readonly kind: 'import-blocklist'}
+  | {readonly kind: 'import-blocklist'; readonly listId?: string}
   | {
       readonly kind: 'add-path-rule';
       readonly initialDomain: string;

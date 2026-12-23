@@ -194,14 +194,17 @@ internal class BrowserTab(
                     recordHistoryWithTitle(visitedUrl, view.title.orEmpty())
                 }
                 mainHandler.postDelayed({ sampleBottomBarColor() }, 250L)
-                emitEvent(
-                    JSONObject()
-                        .put("tabId", tabId)
-                        .put("url", visitedUrl)
-                        .put("blockedUrl", JSONObject.NULL)
-                        .put("canGoBack", view.canGoBack())
-                        .put("canGoForward", view.canGoForward()),
-                )
+                val liveTitle = view.title?.trim().orEmpty()
+                val ev = JSONObject()
+                    .put("tabId", tabId)
+                    .put("url", visitedUrl)
+                    .put("blockedUrl", JSONObject.NULL)
+                    .put("canGoBack", view.canGoBack())
+                    .put("canGoForward", view.canGoForward())
+                if (liveTitle.isNotEmpty() && liveTitle != "about:blank") {
+                    ev.put("title", liveTitle)
+                }
+                emitEvent(ev)
             }
 
             override fun onPageCommitVisible(view: WebView, url: String?) {
@@ -213,14 +216,17 @@ internal class BrowserTab(
                 sampleBottomBarColor()
                 mainHandler.postDelayed({ sampleBottomBarColor() }, 350L)
                 mainHandler.postDelayed({ sampleBottomBarColor() }, 1100L)
-                emitEvent(
-                    JSONObject()
-                        .put("tabId", tabId)
-                        .put("loading", false)
-                        .put("progress", 100)
-                        .put("canGoBack", view.canGoBack())
-                        .put("canGoForward", view.canGoForward()),
-                )
+                val liveTitle = view.title?.trim().orEmpty()
+                val ev = JSONObject()
+                    .put("tabId", tabId)
+                    .put("loading", false)
+                    .put("progress", 100)
+                    .put("canGoBack", view.canGoBack())
+                    .put("canGoForward", view.canGoForward())
+                if (liveTitle.isNotEmpty() && liveTitle != "about:blank") {
+                    ev.put("title", liveTitle)
+                }
+                emitEvent(ev)
             }
 
             override fun onReceivedError(
@@ -389,16 +395,27 @@ internal class BrowserTab(
                     return
                 }
 
-                val origin = request.origin?.toString().orEmpty()
+                val origin = request.origin?.toString()?.trimEnd('/').orEmpty()
+                val effective = activity.effectiveSitePermission(origin, "media")
+                if (effective == "block") {
+                    request.deny()
+                    return
+                }
                 val cacheKey = "$origin|${grantable.sorted().joinToString(",")}"
                 val proceedWithRuntimePerms = {
                     if (androidPerms.isEmpty()) {
                         activity.grantedOriginPermissions.add(cacheKey)
+                        if (!incognito && origin.isNotEmpty()) {
+                            activity.setSitePermission(origin, "media", "allow")
+                        }
                         request.grant(grantable.toTypedArray())
                     } else {
                         activity.ensureAndroidPermissions(androidPerms.distinct().toTypedArray()) { ok ->
                             if (ok) {
                                 activity.grantedOriginPermissions.add(cacheKey)
+                                if (!incognito && origin.isNotEmpty()) {
+                                    activity.setSitePermission(origin, "media", "allow")
+                                }
                                 request.grant(grantable.toTypedArray())
                             } else {
                                 request.deny()
@@ -407,7 +424,7 @@ internal class BrowserTab(
                     }
                 }
 
-                if (cacheKey in activity.grantedOriginPermissions) {
+                if (effective == "allow" || cacheKey in activity.grantedOriginPermissions) {
                     proceedWithRuntimePerms()
                     return
                 }
@@ -416,7 +433,12 @@ internal class BrowserTab(
                     .setTitle("Site permission")
                     .setMessage("$origin wants to use your ${labels.joinToString(" and ")}.")
                     .setPositiveButton("Allow") { _, _ -> proceedWithRuntimePerms() }
-                    .setNegativeButton("Block") { _, _ -> request.deny() }
+                    .setNegativeButton("Block") { _, _ ->
+                        if (!incognito && origin.isNotEmpty()) {
+                            activity.setSitePermission(origin, "media", "block")
+                        }
+                        request.deny()
+                    }
                     .setOnCancelListener { request.deny() }
                     .show()
             }
@@ -426,7 +448,13 @@ internal class BrowserTab(
                 callback: GeolocationPermissions.Callback?,
             ) {
                 if (origin == null || callback == null) return
-                val cacheKey = "$origin|geolocation"
+                val cleanOrigin = origin.trimEnd('/')
+                val effective = activity.effectiveSitePermission(cleanOrigin, "geolocation")
+                if (effective == "block") {
+                    callback.invoke(origin, false, false)
+                    return
+                }
+                val cacheKey = "$cleanOrigin|geolocation"
                 val requestOsLocation = {
                     activity.ensureAndroidPermissions(
                         arrayOf(
@@ -436,6 +464,9 @@ internal class BrowserTab(
                     ) { ok ->
                         if (ok) {
                             activity.grantedOriginPermissions.add(cacheKey)
+                            if (!incognito && cleanOrigin.isNotEmpty()) {
+                                activity.setSitePermission(cleanOrigin, "geolocation", "allow")
+                            }
                             callback.invoke(origin, true, false)
                         } else {
                             callback.invoke(origin, false, false)
@@ -443,16 +474,21 @@ internal class BrowserTab(
                     }
                 }
 
-                if (cacheKey in activity.grantedOriginPermissions) {
+                if (effective == "allow" || cacheKey in activity.grantedOriginPermissions) {
                     requestOsLocation()
                     return
                 }
 
                 AlertDialog.Builder(activity)
                     .setTitle("Location request")
-                    .setMessage("$origin wants to know your location.")
+                    .setMessage("$cleanOrigin wants to know your location.")
                     .setPositiveButton("Allow") { _, _ -> requestOsLocation() }
-                    .setNegativeButton("Block") { _, _ -> callback.invoke(origin, false, false) }
+                    .setNegativeButton("Block") { _, _ ->
+                        if (!incognito && cleanOrigin.isNotEmpty()) {
+                            activity.setSitePermission(cleanOrigin, "geolocation", "block")
+                        }
+                        callback.invoke(origin, false, false)
+                    }
                     .setOnCancelListener { callback.invoke(origin, false, false) }
                     .show()
             }
@@ -517,29 +553,67 @@ internal class BrowserTab(
                 return true
             }
 
+            @SuppressLint("SetJavaScriptEnabled")
             override fun onCreateWindow(
                 view: WebView,
                 isDialog: Boolean,
                 isUserGesture: Boolean,
                 resultMsg: Message?,
             ): Boolean {
+                val openerOrigin = runCatching {
+                    val u = Uri.parse(view.url.orEmpty())
+                    if (!u.scheme.isNullOrEmpty() && !u.authority.isNullOrEmpty()) {
+                        "${u.scheme}://${u.authority}"
+                    } else {
+                        ""
+                    }
+                }.getOrDefault("")
+                if (openerOrigin.isNotEmpty() && activity.effectiveSitePermission(openerOrigin, "popups") == "block") {
+                    return false
+                }
                 val transport = resultMsg?.obj as? WebView.WebViewTransport ?: return false
-                val tempWebView = WebView(activity)
+                val tempWebView = WebView(activity).apply {
+                    settings.javaScriptEnabled = true
+                    settings.domStorageEnabled = true
+                }
+                var dispatched = false
+                val forwardToTab = { target: String ->
+                    if (!dispatched && target.isNotBlank() && !target.startsWith("about:")) {
+                        dispatched = true
+                        if (isNavigableUrl(target)) {
+                            onNewTabRequested(target)
+                        }
+                        mainHandler.post { runCatching { tempWebView.destroy() } }
+                    }
+                }
                 tempWebView.webViewClient = object : WebViewClient() {
                     override fun shouldOverrideUrlLoading(
                         tempView: WebView,
                         request: WebResourceRequest,
                     ): Boolean {
                         val target = request.url?.toString().orEmpty()
-                        if (isNavigableUrl(target)) {
-                            onNewTabRequested(target)
+                        if (target.isNotBlank() && !target.startsWith("about:")) {
+                            forwardToTab(target)
+                            return true
                         }
-                        tempView.destroy()
-                        return true
+                        return false
+                    }
+
+                    override fun onPageStarted(tempView: WebView, url: String?, favicon: Bitmap?) {
+                        val target = url.orEmpty()
+                        if (target.isNotBlank() && !target.startsWith("about:")) {
+                            tempView.stopLoading()
+                            forwardToTab(target)
+                        }
                     }
                 }
                 transport.webView = tempWebView
                 resultMsg.sendToTarget()
+                mainHandler.postDelayed({
+                    if (!dispatched) {
+                        runCatching { tempWebView.destroy() }
+                    }
+                }, 15_000L)
                 return true
             }
         }

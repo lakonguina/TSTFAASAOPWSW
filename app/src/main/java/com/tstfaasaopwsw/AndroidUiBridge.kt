@@ -260,6 +260,24 @@ internal class AndroidUiBridge(
     }
 
     @JavascriptInterface
+    fun getSitePermissionsJson(): String = activity.getSitePermissionsJson()
+
+    @JavascriptInterface
+    fun setSitePermissionJson(
+        origin: String,
+        permission: String,
+        setting: String,
+    ): String = activity.setSitePermission(origin, permission, setting)
+
+    @JavascriptInterface
+    fun setDefaultPermissionJson(permission: String, setting: String): String =
+        activity.setDefaultPermission(permission, setting)
+
+    @JavascriptInterface
+    fun resetSitePermissionsJson(origin: String): String =
+        activity.resetSitePermissions(origin)
+
+    @JavascriptInterface
     fun closeApp() {
         mainHandler.post {
             activity.finish()
