@@ -653,15 +653,59 @@ fn raising_list_delay_is_immediate_lowering_defers() {
 }
 
 #[test]
-fn with_no_general_delay_list_delay_change_is_immediate() {
+fn lowering_list_delay_defers_by_list_own_delay_even_when_general_delay_is_zero() {
     let mut s = Store::new();
     let id = s.create_list("focus", None);
-    s.request_list_delay(&id, Some(60));
+    s.request_list_delay_at(&id, Some(60), 1_000);
     assert_eq!(s.list_delay_minutes(&id), Some(60));
-    s.request_list_delay(&id, Some(5));
-    assert_eq!(s.list_delay_minutes(&id), Some(5));
-    s.request_list_delay(&id, None);
+
+    // Lowering a 60m list delay when general delay is 0 MUST wait the list's own 60m delay.
+    s.request_list_delay_at(&id, Some(5), 1_000);
+    assert_eq!(s.list_delay_minutes(&id), Some(60));
+    assert_eq!(s.pending_list_delay_at(&id), Some(1_000 + 60 * 60_000));
+
+    // Resetting to inherit general (0m) also defers by 60m.
+    s.request_list_delay_at(&id, None, 2_000);
+    assert_eq!(s.list_delay_minutes(&id), Some(60));
+    assert_eq!(s.pending_list_delay_at(&id), Some(2_000 + 60 * 60_000));
+
+    // After 60m elapses, the lowering matures cleanly.
+    s.mature_at(2_000 + 60 * 60_000);
     assert_eq!(s.list_delay_minutes(&id), None);
+}
+
+#[test]
+fn delete_list_cannot_bypass_active_reflection_delay() {
+    let mut s = Store::new();
+    s.block_web("x.com");
+    let id = s.create_list("Social", None);
+    s.assign_to_list("web:x.com", &id);
+    s.request_list_delay(&id, Some(60));
+
+    // Refused while list has members and a 60m reflection delay.
+    s.delete_list(&id);
+    assert!(s.rule_lists().iter().any(|l| l.id == id));
+    assert_eq!(s.members_of(&id), vec!["web:x.com".to_string()]);
+}
+
+#[test]
+fn shared_list_quota_exhaustion_flags_member_elements_live() {
+    let mut s = Store::new();
+    let id = s.create_list("Social", None);
+    let elem_id = "youtube.com|shorts";
+    s.enable_element(elem_id);
+    s.assign_to_list(&ScheduleKeys::elem(elem_id), &id);
+    s.request_quota(&ScheduleKeys::list(&id), Some(1));
+
+    let (hidden_before, changed1) =
+        s.tick_usage_detailed_for_day("https://youtube.com/shorts/abc", 30, 20260401);
+    assert!(changed1);
+    assert!(hidden_before.is_empty());
+
+    let (hidden_after, changed2) =
+        s.tick_usage_detailed_for_day("https://youtube.com/shorts/abc", 30, 20260401);
+    assert!(changed2);
+    assert_eq!(hidden_after, vec![elem_id.to_string()]);
 }
 
 #[test]

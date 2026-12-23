@@ -752,13 +752,26 @@ function renderAboutSettings(store: StoreController): TemplateResult {
               </div>`
             : nothing}
         </div>
-        <button
-          type="button"
-          class="cr-btn cr-btn-tonal"
-          @click=${() => void store.checkForUpdates()}
-        >
-          Check for updates
-        </button>
+        <div style="display:flex;gap:8px;flex-shrink:0;flex-wrap:wrap">
+          ${store.updateReadyToRestart
+            ? html`
+                <button
+                  type="button"
+                  class="cr-btn cr-btn-primary"
+                  @click=${() => void store.restartApp()}
+                >
+                  Restart app
+                </button>
+              `
+            : nothing}
+          <button
+            type="button"
+            class="cr-btn cr-btn-tonal"
+            @click=${() => void store.checkForUpdates()}
+          >
+            Check for updates
+          </button>
+        </div>
       </div>
     </div>
   `;

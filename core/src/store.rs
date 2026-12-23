@@ -7,7 +7,7 @@ use std::path::Path;
 
 use crate::catalog::{default_services, ServiceDef, BUNDLED_NITTER_LIST, NITTER_SOURCE_URL};
 use crate::cosmetics::build_cosmetic_script;
-use crate::imported::{parse_blocklist, suffix_match};
+use crate::imported::{parse_blocklist, suffix_match, suffix_match_btree};
 use crate::model::{
     Bookmark, DownloadEntry, HistoryEntry, PendingAction, PendingKind, ReconcilePlan, RuleList,
     ScheduleKeys, Snapshot, StoreState, Window, DEFAULT_LIST_ID,
@@ -472,12 +472,13 @@ impl Store {
     pub fn request_list_delay_at(&mut self, list_id: &str, minutes: Option<i64>, now_ms: i64) {
         let minutes = minutes.map(|m| self.clamp_delay_value(m));
         self.clear_pending_list_delay(list_id);
+        let current = self.effective_delay_min(list_id);
         let target = minutes.unwrap_or(self.state.delay_minutes);
-        if target >= self.effective_delay_min(list_id) || self.state.delay_minutes <= 0 {
+        if target >= current || current <= 0 {
             self.set_list_delay(list_id, minutes);
         } else {
             let target_str = minutes.map(|m| m.to_string()).unwrap_or_default();
-            let eff = self.effective_general(now_ms);
+            let eff = now_ms + self.delay_unit_to_ms(current);
             self.pending_mut().add(
                 PendingKind::LowerListDelay,
                 schedule_payload(list_id, &target_str),
@@ -810,9 +811,32 @@ impl Store {
         if id == DEFAULT_LIST_ID {
             return;
         }
+        // Anti-bypass guard: refuse immediate deletion of a non-empty or stricter list
+        // while a non-zero reflection delay governs it.
+        let list_key = ScheduleKeys::list(id);
+        let has_members = !self.members_of(id).is_empty()
+            || self
+                .state
+                .imported_domains
+                .get(id)
+                .is_some_and(|d| !d.is_empty());
+        let has_stricter_rules = self.effective_delay_min(id) > self.state.delay_minutes
+            || self.state.windows.contains_key(&list_key)
+            || self.state.quotas.contains_key(&list_key);
+        if self.effective_delay_min(id) > 0 && (has_members || has_stricter_rules) {
+            return;
+        }
         self.state.rule_members.retain(|_, v| v != id);
         self.state.rule_members.remove(&ScheduleKeys::import(id));
         self.clear_import_domains(id);
+        self.state.list_delays.remove(id);
+        self.state.windows.remove(&list_key);
+        self.state.quotas.remove(&list_key);
+        self.clear_pending_list_delay(id);
+        self.state.pending.retain(|a| {
+            let key = schedule_key_of(&a.payload);
+            key != list_key && a.payload != id
+        });
         self.state.rule_lists.retain(|l| l.id != id);
     }
 
@@ -1017,8 +1041,7 @@ impl Store {
                 continue;
             }
             if let Some(domains) = self.state.imported_domains.get(&id) {
-                let set: HashSet<String> = domains.iter().cloned().collect();
-                if suffix_match(&lower, &set) {
+                if suffix_match_btree(&lower, domains) {
                     return true;
                 }
             }
@@ -1200,6 +1223,11 @@ impl Store {
             return (Vec::new(), false);
         }
 
+        let mut list_before: BTreeMap<String, i32> = BTreeMap::new();
+        for lid in &quota_lists {
+            list_before.insert(lid.clone(), self.list_used_seconds_for_day(lid, today));
+        }
+
         let mut newly_hidden_elems = Vec::new();
         let mut changed = false;
 
@@ -1227,6 +1255,23 @@ impl Store {
                 if let Some(limit_min) = self.quota_for(&key) {
                     if before < limit_min * 60 && after >= limit_min * 60 {
                         newly_hidden_elems.push(elem_id.to_string());
+                    }
+                }
+            }
+        }
+        if changed {
+            for (lid, before_list) in list_before {
+                let lk = ScheduleKeys::list(&lid);
+                if let Some(limit_min) = self.quota_for(&lk) {
+                    let after_list = self.list_used_seconds_for_day(&lid, today);
+                    if before_list < limit_min * 60 && after_list >= limit_min * 60 {
+                        for member in self.members_of(&lid) {
+                            if let Some(elem_id) = member.strip_prefix("elem:") {
+                                if !newly_hidden_elems.iter().any(|e| e == elem_id) {
+                                    newly_hidden_elems.push(elem_id.to_string());
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -1607,11 +1652,16 @@ impl Store {
             .quotas
             .iter()
             .filter_map(|(key, &limit_min)| {
-                if !key.starts_with("app:") {
-                    return None;
-                }
                 let limit_sec = (limit_min as i64) * 60;
-                let used = self.used_seconds_for_day(key, today) as i64;
+                let used = if key.starts_with("app:") {
+                    self.used_seconds_for_day(key, today) as i64
+                } else {
+                    let lid = key.strip_prefix("list:")?;
+                    if !self.members_of(lid).iter().any(|m| m.starts_with("app:")) {
+                        return None;
+                    }
+                    self.list_used_seconds_for_day(lid, today) as i64
+                };
                 if used >= limit_sec {
                     Some(time::next_midnight_ms())
                 } else {

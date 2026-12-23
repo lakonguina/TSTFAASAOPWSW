@@ -2,14 +2,14 @@
  * Desktop Firebase Google Sign-In (Firebase Hosting + loopback callback + safeStorage),
  * cross-device activity telemetry coordinator, and Linux default-browser integration.
  */
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import * as Sentry from '@sentry/electron/main';
-import { app, BrowserWindow, powerMonitor, safeStorage } from 'electron';
+import { app, BrowserWindow, powerMonitor, safeStorage, shell } from 'electron';
 
 const DEFAULT_FIREBASE_API_KEY =
   process.env.TST_FIREBASE_API_KEY || 'AIzaSyCl9t39O4izNle7ffinwX0kZ23PEpQmXFA';
@@ -19,17 +19,36 @@ const DEFAULT_CLOUD_API_URL = (
 )
   .trim()
   .replace(/\/+$/, '');
-const AUTH_HOSTING_ORIGIN = 'https://tstfaasaopwsw.web.app';
+const AUTH_HOSTING_ORIGIN = 'https://tstfaasaopwsw.firebaseapp.com';
 const AUTH_HOSTING_URL = `${AUTH_HOSTING_ORIGIN}/auth.html`;
+const EXTERNAL_BROWSER_CANDIDATES = [
+  'google-chrome',
+  'google-chrome-stable',
+  'chromium',
+  'chromium-browser',
+  'brave-browser',
+  'firefox',
+  'firefox-esr',
+  'vivaldi',
+  'microsoft-edge',
+];
 const IDLE_THRESHOLD_SECS = 60;
 const SAMPLE_INTERVAL_MS = 15_000;
 const SYNC_INTERVAL_MS = 15 * 60 * 1000;
 
 export class DesktopCloudManager {
-  constructor({ daemon, getWindowState, appVersion }) {
+  constructor({
+    daemon,
+    getWindowState,
+    appVersion,
+    webviewPartition = 'persist:tst-chromium',
+    onStatusChange = null,
+  }) {
     this.daemon = daemon;
     this.getWindowState = getWindowState;
     this.appVersion = appVersion;
+    this.webviewPartition = webviewPartition;
+    this.onStatusChange = typeof onStatusChange === 'function' ? onStatusChange : null;
 
     this.stateDir = app.getPath('userData');
     this.authPath = path.join(this.stateDir, 'cloud-auth.json');
@@ -249,8 +268,33 @@ export class DesktopCloudManager {
   }
 
   /**
-   * 1-click Google Sign-In via our Firebase Hosting helper page (`tstfaasaopwsw.web.app/auth.html`)
-   * with CSRF-protected loopback callback and encrypted `safeStorage` token persistence.
+   * Opens a URL in an external standard browser (RFC 8252) so Google OAuth never rejects
+   * embedded Electron windows as "This browser or app may not be secure".
+   */
+  #launchExternalBrowser(targetUrl) {
+    if (!this.isDefaultBrowser()) {
+      void shell.openExternal(targetUrl);
+      return true;
+    }
+    const pathEntries = (process.env.PATH || '/usr/local/bin:/usr/bin:/bin').split(path.delimiter);
+    for (const bin of EXTERNAL_BROWSER_CANDIDATES) {
+      for (const dir of pathEntries) {
+        const full = path.join(dir, bin);
+        try {
+          fs.accessSync(full, fs.constants.X_OK);
+          const child = spawn(full, [targetUrl], { detached: true, stdio: 'ignore' });
+          child.unref();
+          return true;
+        } catch {}
+      }
+    }
+    return false;
+  }
+
+  /**
+   * 1-click Google Sign-In via Firebase Hosting (`tstfaasaopwsw.firebaseapp.com/auth.html`)
+   * opened in the system browser (RFC 8252) with CSRF-protected loopback callback and
+   * encrypted `safeStorage` token persistence.
    */
   async signInWithGoogle(parentWin = null) {
     const stateNonce = crypto.randomBytes(16).toString('hex');
@@ -272,14 +316,26 @@ export class DesktopCloudManager {
             authWin.close();
           } catch {}
         }
-        if (err) reject(err);
-        else resolve(data);
+        if (!err && parentWin && !parentWin.isDestroyed()) {
+          try {
+            if (parentWin.isMinimized()) parentWin.restore();
+            parentWin.focus();
+          } catch {}
+        }
+        if (err) {
+          if (err.message !== 'Sign-in cancelled') {
+            Sentry.captureException(err, { tags: { area: 'google_sign_in' } });
+          }
+          reject(err);
+        } else {
+          resolve(data);
+        }
       };
 
       const server = http.createServer((req, res) => {
         const origin = req.headers.origin || '';
         const allowedOrigin =
-          origin === AUTH_HOSTING_ORIGIN || origin === 'https://tstfaasaopwsw.firebaseapp.com';
+          origin === AUTH_HOSTING_ORIGIN || origin === 'https://tstfaasaopwsw.web.app';
         const corsHeaders = {
           'access-control-allow-origin': allowedOrigin ? origin : AUTH_HOSTING_ORIGIN,
           'access-control-allow-methods': 'POST, OPTIONS',
@@ -322,23 +378,26 @@ export class DesktopCloudManager {
         const callbackUrl = `http://127.0.0.1:${port}/callback`;
         const target = `${AUTH_HOSTING_URL}?callback=${encodeURIComponent(callbackUrl)}&state=${encodeURIComponent(stateNonce)}&auto=1`;
 
-        authWin = new BrowserWindow({
-          width: 480,
-          height: 660,
-          parent: parentWin && !parentWin.isDestroyed() ? parentWin : undefined,
-          autoHideMenuBar: true,
-          title: 'Sign in with Google — TSTFAASAOPWSW',
-          webPreferences: {
-            partition: 'persist:tst-browser',
-            nodeIntegration: false,
-            contextIsolation: true,
-            sandbox: true,
-          },
-        });
-        authWin.on('closed', () => {
-          finish(new Error('Sign-in cancelled'));
-        });
-        void authWin.loadURL(target);
+        const openedExternally = this.#launchExternalBrowser(target);
+        if (!openedExternally) {
+          authWin = new BrowserWindow({
+            width: 480,
+            height: 660,
+            parent: parentWin && !parentWin.isDestroyed() ? parentWin : undefined,
+            autoHideMenuBar: true,
+            title: 'Sign in with Google — TSTFAASAOPWSW',
+            webPreferences: {
+              partition: this.webviewPartition,
+              nodeIntegration: false,
+              contextIsolation: true,
+              sandbox: true,
+            },
+          });
+          authWin.on('closed', () => {
+            finish(new Error('Sign-in cancelled'));
+          });
+          void authWin.loadURL(target);
+        }
         timer = setTimeout(() => finish(new Error('Google Sign-In timed out')), 180_000);
       });
     });
@@ -355,7 +414,9 @@ export class DesktopCloudManager {
     this.#savePrefs();
     await this.pushConfigToDaemon().catch(() => {});
     await this.registerDevice().catch(() => {});
-    return this.getStatus();
+    const status = this.getStatus();
+    this.onStatusChange?.(status);
+    return status;
   }
 
   async signOut() {
@@ -364,7 +425,9 @@ export class DesktopCloudManager {
     Sentry.setUser(null);
     this.lastSyncError = null;
     await this.pushConfigToDaemon().catch(() => {});
-    return this.getStatus();
+    const status = this.getStatus();
+    this.onStatusChange?.(status);
+    return status;
   }
 
   async getFreshIdToken() {
@@ -432,40 +495,51 @@ export class DesktopCloudManager {
             excludedDomains: this.prefs.excludedDomains,
           }),
         });
-      } catch {}
+      } catch (err) {
+        Sentry.captureException(err, { tags: { area: 'cloud_profile' } });
+      }
     }
-    return this.getStatus();
+    const status = this.getStatus();
+    this.onStatusChange?.(status);
+    return status;
   }
 
   async registerDevice() {
     const api = this.apiBaseUrl();
     if (!this.auth || !api) return;
-    const token = await this.getFreshIdToken();
-    const res = await fetch(`${api}/v1/devices/register`, {
-      method: 'POST',
-      headers: {
-        'content-type': 'application/json',
-        authorization: `Bearer ${token}`,
-      },
-      body: JSON.stringify({
-        deviceId: this.deviceId,
-        name: os.hostname() || 'Linux PC',
-        platform: 'linux',
-        osVersion: `${os.type()} ${os.release()}`,
-        appVersion: this.appVersion,
-        timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC',
-      }),
-    });
-    if (!res.ok) return;
-    const json = await res.json().catch(() => null);
-    if (json?.user) {
-      this.prefs.telemetryEnabled = Boolean(json.user.telemetryEnabled);
-      this.prefs.capturePageTitles = json.user.capturePageTitles !== false;
-      if (Array.isArray(json.user.excludedDomains)) {
-        this.prefs.excludedDomains = json.user.excludedDomains;
+    try {
+      const token = await this.getFreshIdToken();
+      const res = await fetch(`${api}/v1/devices/register`, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          deviceId: this.deviceId,
+          name: os.hostname() || 'Linux PC',
+          platform: 'linux',
+          osVersion: `${os.type()} ${os.release()}`,
+          appVersion: this.appVersion,
+          timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC',
+        }),
+      });
+      if (!res.ok) {
+        throw new Error(`Device registration failed (HTTP ${res.status})`);
       }
-      this.#savePrefs();
-      await this.pushConfigToDaemon().catch(() => {});
+      const json = await res.json().catch(() => null);
+      if (json?.user) {
+        this.prefs.telemetryEnabled = Boolean(json.user.telemetryEnabled);
+        this.prefs.capturePageTitles = json.user.capturePageTitles !== false;
+        if (Array.isArray(json.user.excludedDomains)) {
+          this.prefs.excludedDomains = json.user.excludedDomains;
+        }
+        this.#savePrefs();
+        await this.pushConfigToDaemon().catch(() => {});
+        this.onStatusChange?.(this.getStatus());
+      }
+    } catch (err) {
+      Sentry.captureException(err, { tags: { area: 'cloud_register' } });
     }
   }
 
@@ -559,8 +633,10 @@ export class DesktopCloudManager {
       this.lastSyncError = null;
     } catch (err) {
       this.lastSyncError = err instanceof Error ? err.message : String(err);
-      Sentry.captureException(err);
+      Sentry.captureException(err, { tags: { area: 'cloud_sync' } });
     }
-    return this.getStatus();
+    const status = this.getStatus();
+    this.onStatusChange?.(status);
+    return status;
   }
 }

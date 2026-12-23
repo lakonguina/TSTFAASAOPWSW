@@ -189,6 +189,23 @@ fn download_file(url: &str, dest: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// Returns the installed Debian package version (`tstfaasaopwsw`) when present,
+/// falling back to the daemon's compiled version.
+pub fn installed_deb_version(fallback: &str) -> String {
+    if let Ok(out) = Command::new("dpkg-query")
+        .args(["-W", "-f=${Version}", "tstfaasaopwsw"])
+        .output()
+    {
+        if out.status.success() {
+            let ver = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            if parse_semver(&ver).is_some() {
+                return ver;
+            }
+        }
+    }
+    fallback.to_string()
+}
+
 /// Daemon-side check & silent `.deb` self-upgrade (runs as root via `systemd-run`).
 pub fn check_and_apply_deb_update(
     current_version: &str,

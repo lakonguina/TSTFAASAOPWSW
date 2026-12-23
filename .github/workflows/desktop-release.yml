@@ -62,6 +62,18 @@ jobs:
           key: electron-linux-${{ hashFiles('desktop/app/pnpm-lock.yaml') }}
           restore-keys: electron-linux-
 
+      - name: Check version parity and Electron syntax
+        run: |
+          PKG_VER="$(node -p "require('./desktop/app/package.json').version")"
+          CARGO_VER="$(sed -n 's/^version = "\([^"]*\)"/\1/p' desktop/daemon/Cargo.toml | head -n 1)"
+          if [ "${PKG_VER}" != "${CARGO_VER}" ]; then
+            echo "::error::Version drift: desktop/app/package.json (${PKG_VER}) != desktop/daemon/Cargo.toml (${CARGO_VER}). Run scripts/bump-version.sh."
+            exit 1
+          fi
+          for f in desktop/app/electron/*.mjs desktop/app/electron/*.cjs; do
+            node --check "$f"
+          done
+
       - name: Check Rust formatting, clippy, and core/daemon tests
         run: |
           cargo fmt --all -- --check

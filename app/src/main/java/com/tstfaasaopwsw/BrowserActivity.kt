@@ -82,8 +82,12 @@ class BrowserActivity : ComponentActivity() {
 
     private val cosmeticListener: () -> Unit = {
         val script = ElementHider.scriptFor(store)
-        for (tab in tabs.values) {
-            tab.syncCosmetics(script)
+        runOnUiThread {
+            if (!isFinishing && !isDestroyed) {
+                for (tab in tabs.values) {
+                    tab.syncCosmetics(script)
+                }
+            }
         }
     }
 
@@ -96,7 +100,9 @@ class BrowserActivity : ComponentActivity() {
         )
         clearSystemBarScrims()
         FirebaseCloud.initObservability(this)
-        runCatching { WebView.setWebContentsDebuggingEnabled(true) }
+        if (BuildConfig.DEBUG) {
+            runCatching { WebView.setWebContentsDebuggingEnabled(true) }
+        }
 
         fileChooserLauncher = registerForActivityResult(
             ActivityResultContracts.StartActivityForResult(),
@@ -122,7 +128,6 @@ class BrowserActivity : ComponentActivity() {
             cb?.invoke(grants.values.isNotEmpty() && grants.values.all { it })
         }
 
-        Updater.checkInBackground(this)
         ImportedLists.seedBuiltins(this)
         ImportedLists.refreshInBackground(this)
 
@@ -583,20 +588,27 @@ class BrowserActivity : ComponentActivity() {
     }
 
     internal fun setSitePermission(origin: String, permission: String, setting: String): String {
+        val cleanOrigin = origin.trim()
         val editor = sitePermsPrefs().edit()
-        val key = "ovr:${origin.trim()}|${permission.trim()}"
+        val key = "ovr:$cleanOrigin|${permission.trim()}"
         if (setting == "allow" || setting == "block") {
             editor.putString(key, setting)
         } else {
             editor.remove(key)
         }
         editor.apply()
+        if (setting != "allow" && cleanOrigin.isNotEmpty()) {
+            grantedOriginPermissions.removeAll { it.startsWith("$cleanOrigin|") }
+        }
         return getSitePermissionsJson()
     }
 
     internal fun setDefaultPermission(permission: String, setting: String): String {
         if (setting == "ask" || setting == "allow" || setting == "block") {
             sitePermsPrefs().edit().putString("def:${permission.trim()}", setting).apply()
+            if (setting != "allow") {
+                grantedOriginPermissions.clear()
+            }
         }
         return getSitePermissionsJson()
     }
@@ -611,8 +623,10 @@ class BrowserActivity : ComponentActivity() {
                     editor.remove(k)
                 }
             }
+            grantedOriginPermissions.removeAll { it.startsWith("$trimmed|") }
         } else {
             editor.clear()
+            grantedOriginPermissions.clear()
         }
         editor.apply()
         return getSitePermissionsJson()

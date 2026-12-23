@@ -48,6 +48,14 @@ jobs:
           chmod +x scripts/build-android-core.sh
           SKIP_NDK_BUILD=1 SKIP_UI_BUILD=1 ./scripts/build-android-core.sh
 
+      - name: Decode Firebase google-services.json (when secret is configured)
+        env:
+          GS_B64: ${{ secrets.GOOGLE_SERVICES_JSON_BASE64 }}
+        run: |
+          if [ -n "${GS_B64}" ]; then
+            printf '%s' "${GS_B64}" | tr -d '[:space:]"'\''' | base64 --ignore-garbage -d > app/google-services.json
+          fi
+
       - name: Compile Android Kotlin and run Release Lint Vital
         run: |
           chmod +x gradlew

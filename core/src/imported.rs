@@ -1,11 +1,28 @@
 //! Imported domain blocklist parser and O(labels) suffix matcher.
 
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 
 const SINK_IPS: &[&str] = &["0.0.0.0", "127.0.0.1", "::1", "::"];
 
 /// Walks a host up its labels (`a.b.c` -> `a.b.c`, `b.c`, `c`) testing each against `set`.
 pub fn suffix_match(host: &str, set: &HashSet<String>) -> bool {
+    if set.is_empty() || host.is_empty() {
+        return false;
+    }
+    let mut h = host;
+    loop {
+        if set.contains(h) {
+            return true;
+        }
+        match h.find('.') {
+            Some(dot) => h = &h[dot + 1..],
+            None => return false,
+        }
+    }
+}
+
+/// Zero-allocation suffix lookup directly over a `BTreeSet<String>`.
+pub fn suffix_match_btree(host: &str, set: &BTreeSet<String>) -> bool {
     if set.is_empty() || host.is_empty() {
         return false;
     }

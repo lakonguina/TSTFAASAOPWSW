@@ -117,6 +117,7 @@ export interface HostBridge {
 
   fetchSearchSuggestions(query: string): Promise<string[]>;
   checkForUpdates(): Promise<string>;
+  restartApp(): Promise<void>;
   shareUrl(url: string): Promise<void>;
   copyText(text: string): Promise<void>;
   readClipboardText(): Promise<string>;
@@ -494,6 +495,9 @@ abstract class BaseHostBridge implements HostBridge {
   }): Promise<void> {
     return Promise.resolve();
   }
+  restartApp(): Promise<void> {
+    return Promise.resolve();
+  }
   downloadControl(
     _id: string,
     _action: 'pause' | 'resume' | 'cancel' | 'show',
@@ -702,6 +706,10 @@ class ElectronHostBridge extends BaseHostBridge {
 
   override checkForUpdates(): Promise<string> {
     return this.bridge.invoke<string>('check_for_updates');
+  }
+
+  override restartApp(): Promise<void> {
+    return this.bridge.invoke<void>('restart_app');
   }
 
   override async shareUrl(url: string): Promise<void> {
@@ -988,6 +996,13 @@ class ElectronHostBridge extends BaseHostBridge {
       ),
       this.bridge.on<void>('browser:cosmetics-updated', () =>
         handlers.onCosmeticScriptUpdated(),
+      ),
+      this.bridge.on<{readonly status: string}>(
+        'browser:update-status',
+        ({status}) => handlers.onUpdateStatus(status),
+      ),
+      this.bridge.on<CloudAccountStatus>('browser:cloud-status', (status) =>
+        handlers.onCloudStatusChanged?.(status),
       ),
       this.bridge.on<{readonly fullscreen: boolean}>(
         'browser:fullscreen',

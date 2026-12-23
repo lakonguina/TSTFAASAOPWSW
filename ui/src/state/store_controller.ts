@@ -240,16 +240,19 @@ export class StoreController {
   private readonly listeners = new Set<StateListener>();
   private notifyScheduled = false;
   private toastTimer: number | null = null;
+  private secondTickTimer: number | null = null;
+  private telemetryTimer: number | null = null;
   private unlistenHost: (() => void) | null = null;
+  private readonly onDarkMediaChange = (): void => {
+    this.applyThemeAttributes();
+    this.notify();
+  };
 
   constructor(bridge: HostBridge) {
     this.bridge = bridge;
     this.loadStoredTheme();
     this.applyThemeAttributes();
-    this.darkMediaQuery.addEventListener('change', () => {
-      this.applyThemeAttributes();
-      this.notify();
-    });
+    this.darkMediaQuery.addEventListener('change', this.onDarkMediaChange);
   }
 
   private loadStoredTheme(): void {
@@ -641,6 +644,9 @@ export class StoreController {
       },
       onUpdateStatus: (status) => {
         this.updateStatus = status;
+        if (/restart app/i.test(status)) {
+          this.showToast(status);
+        }
         this.notify();
       },
       onHtmlFullscreenChanged: (fullscreen) => {
@@ -753,11 +759,11 @@ export class StoreController {
     window.__tstHandleSystemBack = () => this.handleSystemBack();
     this.applyThemeAttributes();
 
-    window.setInterval(() => {
+    this.secondTickTimer = window.setInterval(() => {
       this.onSecondTick();
     }, 1000);
 
-    window.setInterval(() => {
+    this.telemetryTimer = window.setInterval(() => {
       this.reportOpenTabsForTelemetry();
     }, 15_000);
 
@@ -886,6 +892,20 @@ export class StoreController {
 
   dispose(): void {
     this.unlistenHost?.();
+    this.unlistenHost = null;
+    if (this.secondTickTimer !== null) {
+      window.clearInterval(this.secondTickTimer);
+      this.secondTickTimer = null;
+    }
+    if (this.telemetryTimer !== null) {
+      window.clearInterval(this.telemetryTimer);
+      this.telemetryTimer = null;
+    }
+    if (this.toastTimer !== null) {
+      window.clearTimeout(this.toastTimer);
+      this.toastTimer = null;
+    }
+    this.darkMediaQuery.removeEventListener('change', this.onDarkMediaChange);
   }
 
   get activeTab(): BrowserTab {
@@ -2918,6 +2938,13 @@ export class StoreController {
     this.applySnapshot(snap);
   }
 
+  get updateReadyToRestart(): boolean {
+    return (
+      this.hostInfo.platform === 'desktop' &&
+      /restart app/i.test(this.updateStatus)
+    );
+  }
+
   async checkForUpdates(): Promise<void> {
     this.updateStatus = 'Checking for updates…';
     this.notify();
@@ -2928,6 +2955,10 @@ export class StoreController {
         err instanceof Error ? err.message : 'Update check failed';
     }
     this.notify();
+  }
+
+  async restartApp(): Promise<void> {
+    await this.bridge.restartApp();
   }
 
   async devSetSystemDaemon(enabled: boolean): Promise<void> {

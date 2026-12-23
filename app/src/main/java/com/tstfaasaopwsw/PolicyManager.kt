@@ -92,22 +92,36 @@ object PolicyManager {
             .filter { pkg -> AppUsage.foregroundSecondsToday(context, pkg) >= (store.quotaFor(ScheduleKeys.app(pkg)) ?: 0) * 60L }
             .toSet()
 
-    /** Soonest instant an app quota runs out (to wake and freeze it), or null. */
+    /** Soonest instant an app or shared list-app quota runs out (to wake and freeze it), or null. */
     private fun appQuotaWake(context: Context, store: Store): Long? =
-        store.quotas().keys.filter { it.startsWith("app:") }.mapNotNull { key ->
-            val pkg = key.removePrefix("app:")
+        store.quotas().keys.mapNotNull { key ->
             val limit = (store.quotaFor(key) ?: return@mapNotNull null) * 60L
-            val used = AppUsage.foregroundSecondsToday(context, pkg)
-            if (used >= limit) nextMidnightMillis() else System.currentTimeMillis() + (limit - used) * 1000L
+            when {
+                key.startsWith("app:") -> {
+                    val pkg = key.removePrefix("app:")
+                    val used = AppUsage.foregroundSecondsToday(context, pkg)
+                    if (used >= limit) nextMidnightMillis() else System.currentTimeMillis() + (limit - used) * 1000L
+                }
+                key.startsWith("list:") -> {
+                    val lid = key.removePrefix("list:")
+                    val hasApp = store.membersOf(lid).any { it.startsWith("app:") }
+                    if (!hasApp) return@mapNotNull null
+                    val used = store.listUsedSeconds(lid).toLong()
+                    if (used >= limit) nextMidnightMillis() else System.currentTimeMillis() + (limit - used) * 1000L
+                }
+                else -> null
+            }
         }.minOrNull()
 
     /**
-     * Writes each list-quota app's system-measured foreground seconds today into the shared
-     * usage counters (keyed `app:<pkg>`), so a list's shared budget counts app time the same
-     * way the browser counts web/feed time. Set (not added): the system read is absolute.
+     * Writes each quota-tracked app's system-measured foreground seconds today into the shared
+     * usage counters (keyed `app:<pkg>`), covering both shared list quotas and standalone app quotas.
      */
     private fun foldAppUsage(context: Context, store: Store) {
-        for (pkg in store.quotaListAppPackages()) {
+        val standaloneApps = store.quotas().keys
+            .filter { it.startsWith("app:") }
+            .map { it.removePrefix("app:") }
+        for (pkg in (store.quotaListAppPackages() + standaloneApps).distinct()) {
             store.setUsageSeconds(ScheduleKeys.app(pkg), AppUsage.foregroundSecondsToday(context, pkg).toInt())
         }
     }

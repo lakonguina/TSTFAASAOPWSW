@@ -12,6 +12,7 @@
  *   backed by `DaemonConnectionManager` (`tst_daemon`).
  */
 
+import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -548,6 +549,22 @@ async function configurePartitionSession(
   const partSession = session.fromPartition(partitionName);
   partSession.setUserAgent(CLEAN_CHROME_UA);
 
+  // Authoritative async main-frame blocker: unlike `will-navigate` (where `preventDefault()`
+  // cannot be called after an `await`), `onBeforeRequest` genuinely suspends and cancels
+  // blocked navigations/redirects before any network request leaves Chromium.
+  partSession.webRequest.onBeforeRequest(
+    { urls: ['http://*/*', 'https://*/*'] },
+    (details, callback) => {
+      if (details.resourceType !== 'mainFrame') {
+        callback({});
+        return;
+      }
+      checkUrlBlocked(details.url)
+        .then((blocked) => callback(blocked ? { cancel: true } : {}))
+        .catch(() => callback({}));
+    },
+  );
+
   // Normalize Sec-CH-UA client hints so Chrome Web Store & Google services recognize Chrome.
   partSession.webRequest.onBeforeSendHeaders((details, callback) => {
     const requestHeaders = { ...details.requestHeaders };
@@ -959,7 +976,7 @@ function attachGuestWebContentsHandlers() {
       guestContentsById.delete(contents.id);
     });
 
-    const guardNavigation = async (navEvent, targetUrl) => {
+    const guardNavigation = (navEvent, targetUrl) => {
       if (
         targetUrl.startsWith('mailto:') ||
         targetUrl.startsWith('tel:')
@@ -972,16 +989,21 @@ function attachGuestWebContentsHandlers() {
         navEvent.preventDefault();
         return;
       }
-      if (await checkUrlBlocked(targetUrl)) {
-        navEvent.preventDefault();
-      }
+      // Defense-in-depth alongside `webRequest.onBeforeRequest`: stop late if needed.
+      void checkUrlBlocked(targetUrl).then((blocked) => {
+        if (blocked && !contents.isDestroyed()) {
+          try {
+            contents.stop();
+          } catch {}
+        }
+      });
     };
 
     contents.on('will-navigate', (ev, url) => {
-      void guardNavigation(ev, url);
+      guardNavigation(ev, url);
     });
     contents.on('will-redirect', (ev, url) => {
-      void guardNavigation(ev, url);
+      guardNavigation(ev, url);
     });
 
     contents.on('enter-html-full-screen', () => {
@@ -1147,7 +1169,7 @@ function attachGuestWebContentsHandlers() {
           u,
         );
 
-      const guardOrPromoteChildUrl = async (navEvent, targetUrl) => {
+      const guardOrPromoteChildUrl = (navEvent, targetUrl) => {
         if (!targetUrl || targetUrl.startsWith('about:')) return;
         if (targetUrl.startsWith('mailto:') || targetUrl.startsWith('tel:')) {
           navEvent?.preventDefault();
@@ -1159,33 +1181,38 @@ function attachGuestWebContentsHandlers() {
           navEvent?.preventDefault();
           return;
         }
-        if (await checkUrlBlocked(targetUrl)) {
+        // Perform synchronous `preventDefault()` BEFORE any `await` when promoting a
+        // hidden non-OAuth popup to a normal tab so Electron actually cancels the child load.
+        if (!isExplicitPopup && !promotedToTab && !isOAuthLikeUrl(targetUrl)) {
+          promotedToTab = true;
           navEvent?.preventDefault();
-          if (!childWin.isDestroyed()) childWin.destroy();
+          void checkUrlBlocked(targetUrl).then((blocked) => {
+            if (!blocked) {
+              sendToWindow(hostWin, 'browser:new-tab', { url: targetUrl });
+            }
+            if (!childWin.isDestroyed()) childWin.destroy();
+          });
           return;
         }
-        if (!isExplicitPopup && !promotedToTab) {
-          if (isOAuthLikeUrl(targetUrl)) {
+        void checkUrlBlocked(targetUrl).then((blocked) => {
+          if (blocked) {
+            if (!childWin.isDestroyed()) childWin.destroy();
+            return;
+          }
+          if (!isExplicitPopup && !promotedToTab && isOAuthLikeUrl(targetUrl)) {
             if (!childWin.isDestroyed()) {
               childWin.show();
               childWin.focus();
             }
-          } else {
-            promotedToTab = true;
-            navEvent?.preventDefault();
-            sendToWindow(hostWin, 'browser:new-tab', { url: targetUrl });
-            setTimeout(() => {
-              if (!childWin.isDestroyed()) childWin.destroy();
-            }, 60);
           }
-        }
+        });
       };
 
       childWin.webContents.on('will-navigate', (ev, navUrl) => {
-        void guardOrPromoteChildUrl(ev, navUrl);
+        guardOrPromoteChildUrl(ev, navUrl);
       });
       childWin.webContents.on('will-redirect', (ev, navUrl) => {
-        void guardOrPromoteChildUrl(ev, navUrl);
+        guardOrPromoteChildUrl(ev, navUrl);
       });
       childWin.webContents.setWindowOpenHandler(({ url: nestedUrl }) => {
         if (nestedUrl && !nestedUrl.startsWith('about:') && isAllowedTabScheme(nestedUrl)) {
@@ -1474,13 +1501,67 @@ function registerIpcHandlers() {
     }
   });
 
+  const getInstalledDebVersion = () =>
+    new Promise((resolve) => {
+      execFile(
+        'dpkg-query',
+        ['-W', '-f=${Version}', 'tstfaasaopwsw'],
+        { timeout: 2000 },
+        (err, stdout) => {
+          if (err) {
+            resolve(null);
+            return;
+          }
+          const ver = String(stdout || '').trim();
+          resolve(ver || null);
+        },
+      );
+    });
+
+  let debInstallWatchTimer = null;
+  const watchDebInstallCompletion = () => {
+    if (debInstallWatchTimer) {
+      clearInterval(debInstallWatchTimer);
+      debInstallWatchTimer = null;
+    }
+    let attempts = 0;
+    debInstallWatchTimer = setInterval(async () => {
+      attempts += 1;
+      if (attempts > 30) {
+        clearInterval(debInstallWatchTimer);
+        debInstallWatchTimer = null;
+        return;
+      }
+      const installedVer = await getInstalledDebVersion();
+      if (installedVer && installedVer !== APP_VERSION) {
+        clearInterval(debInstallWatchTimer);
+        debInstallWatchTimer = null;
+        broadcastUiEvent('browser:update-status', {
+          status: `Updated to v${installedVer} — restart app to apply`,
+        });
+      }
+    }, 3000);
+  };
+
   ipcMain.handle('tst:check_for_updates', async () => {
     const { mode } = await daemon.resolveActiveSocket(false);
+    if (mode === 'daemon') {
+      const installedVer = await getInstalledDebVersion();
+      if (installedVer && installedVer !== APP_VERSION) {
+        return `Updated to v${installedVer} — restart app to apply`;
+      }
+    }
     const op = mode === 'daemon' ? 'check_update' : 'check_standalone_update';
     const resp = await daemon.dispatch({ op });
     const o = resp.outcome;
-    if (o.kind === 'up_to_date') return `Up to date (v${o.current_version})`;
+    if (o.kind === 'up_to_date') {
+      if (o.current_version && o.current_version !== APP_VERSION) {
+        return `Updated to v${o.current_version} — restart app to apply`;
+      }
+      return `Up to date (v${o.current_version})`;
+    }
     if (o.kind === 'installing') {
+      watchDebInstallCompletion();
       return `Installing update v${o.target_version} in background…`;
     }
     if (o.kind === 'app_image_updated') {
@@ -1490,6 +1571,16 @@ function registerIpcHandlers() {
       return `Update v${o.target_version} available on GitHub Releases`;
     }
     return `Update check failed: ${o.message || 'unknown error'}`;
+  });
+
+  ipcMain.handle('tst:restart_app', async () => {
+    await Promise.resolve(cloudManager?.shutdown()).catch(() => {});
+    daemon.shutdown();
+    const relaunchOpts = process.env.APPIMAGE
+      ? { execPath: process.env.APPIMAGE }
+      : {};
+    app.relaunch(relaunchOpts);
+    app.exit(0);
   });
 
   ipcMain.handle('tst:open_downloads_folder', async () => {
@@ -2101,6 +2192,8 @@ if (gotSingleInstanceLock) {
     cloudManager = new DesktopCloudManager({
       daemon,
       appVersion: app.getVersion(),
+      webviewPartition: WEBVIEW_PARTITION,
+      onStatusChange: (status) => broadcastUiEvent('browser:cloud-status', status),
       getWindowState: () => ({
         isFocused: BrowserWindow.getAllWindows().some(
           (w) => !w.isDestroyed() && w.isFocused(),

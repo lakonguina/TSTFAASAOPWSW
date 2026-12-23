@@ -49,6 +49,8 @@ jobs:
           tool: cargo-ndk
 
       - name: Build shared Lit Chrome UI for Android assets
+        env:
+          VITE_SENTRY_DSN: ${{ secrets.SENTRY_DSN_ANDROID }}
         run: |
           chmod +x scripts/build-ui.sh
           pnpm --dir ui install --frozen-lockfile

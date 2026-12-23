@@ -17,8 +17,10 @@ import androidx.credentials.CredentialManagerCallback
 import androidx.credentials.CustomCredential
 import androidx.credentials.GetCredentialRequest
 import androidx.credentials.GetCredentialResponse
+import androidx.credentials.exceptions.GetCredentialCancellationException
 import androidx.credentials.exceptions.GetCredentialException
-import com.google.android.libraries.identity.googleid.GetGoogleIdOption
+import androidx.credentials.exceptions.NoCredentialException
+import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
 import com.google.firebase.FirebaseApp
 import com.google.firebase.auth.FirebaseAuth
@@ -229,12 +231,18 @@ object FirebaseCloud {
             onDone(getStatusJson(activity), "Firebase not configured in this build")
             return
         }
-        val googleIdOption = GetGoogleIdOption.Builder()
-            .setFilterByAuthorizedAccounts(false)
-            .setServerClientId(WEB_CLIENT_ID)
-            .build()
+        val webClientId = runCatching {
+            val resId = activity.resources.getIdentifier(
+                "default_web_client_id",
+                "string",
+                activity.packageName,
+            )
+            if (resId != 0) activity.getString(resId).trim() else ""
+        }.getOrDefault("").ifEmpty { WEB_CLIENT_ID }
+
+        val signInOption = GetSignInWithGoogleOption.Builder(webClientId).build()
         val request = GetCredentialRequest.Builder()
-            .addCredentialOption(googleIdOption)
+            .addCredentialOption(signInOption)
             .build()
         val credentialManager = CredentialManager.create(activity)
         credentialManager.getCredentialAsync(
@@ -262,6 +270,7 @@ object FirebaseCloud {
                                     onSignedIn(activity)
                                     onDone(getStatusJson(activity), null)
                                 } else {
+                                    task.exception?.let { recordNonFatal(activity, it, "google_sign_in") }
                                     onDone(
                                         getStatusJson(activity),
                                         task.exception?.localizedMessage ?: "Firebase Google Sign-In failed",
@@ -274,7 +283,18 @@ object FirebaseCloud {
                 }
 
                 override fun onError(e: GetCredentialException) {
-                    onDone(getStatusJson(activity), e.errorMessage?.toString() ?: e.localizedMessage ?: "Google Sign-In cancelled")
+                    if (e !is GetCredentialCancellationException) {
+                        recordNonFatal(activity, e, "google_sign_in")
+                    }
+                    val msg = when (e) {
+                        is GetCredentialCancellationException -> "Google Sign-In cancelled"
+                        is NoCredentialException ->
+                            "No Google account available on this device. Add a Google account in Android Settings."
+                        else -> e.errorMessage?.toString()
+                            ?: e.localizedMessage
+                            ?: "Google Sign-In failed"
+                    }
+                    onDone(getStatusJson(activity), msg)
                 }
             },
         )
@@ -425,7 +445,8 @@ object FirebaseCloud {
             .put("appVersion", BuildConfig.VERSION_NAME)
             .put("timezone", TimeZone.getDefault().id)
             .toString()
-        postJson("$api/v1/devices/register", "POST", token, body)
+        runCatching { postJson("$api/v1/devices/register", "POST", token, body) }
+            .onFailure { recordNonFatal(context, it, "cloud_register") }
     }
 
     private fun pushProfilePrefs(context: Context) {
@@ -439,7 +460,9 @@ object FirebaseCloud {
             .put("capturePageTitles", p.getBoolean(KEY_CAPTURE_TITLES, true))
             .put("excludedDomains", JSONArray(parseExcluded(p.getString(KEY_EXCLUDED_DOMAINS, "[]"))))
             .toString()
-        postJson("$api/v1/profile", "PATCH", token, body)
+        // Android HttpURLConnection rejects "PATCH" with ProtocolException; backend accepts POST.
+        runCatching { postJson("$api/v1/profile", "POST", token, body) }
+            .onFailure { recordNonFatal(context, it, "cloud_profile") }
     }
 
     private fun syncBlocking(context: Context) {
@@ -465,7 +488,6 @@ object FirebaseCloud {
                 .put("events", events)
                 .toString()
             val resp = postJson("$api/v1/activity/sync", "POST", token, payload)
-                ?: throw IllegalStateException("Sync request failed")
             val accepted = resp.optJSONArray("acceptedIds")
             val ids = if (accepted != null) {
                 List(accepted.length()) { accepted.optString(it) }
@@ -481,25 +503,26 @@ object FirebaseCloud {
         }
     }
 
-    private fun postJson(urlStr: String, method: String, bearer: String, body: String): JSONObject? {
-        return runCatching {
-            val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
-                requestMethod = method
-                connectTimeout = 10_000
-                readTimeout = 15_000
-                doOutput = true
-                setRequestProperty("Content-Type", "application/json; charset=utf-8")
-                setRequestProperty("Authorization", "Bearer $bearer")
-            }
+    private fun postJson(urlStr: String, method: String, bearer: String, body: String): JSONObject {
+        val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+            requestMethod = method
+            connectTimeout = 10_000
+            readTimeout = 15_000
+            doOutput = true
+            setRequestProperty("Content-Type", "application/json; charset=utf-8")
+            setRequestProperty("Authorization", "Bearer $bearer")
+        }
+        try {
             conn.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
             val code = conn.responseCode
             val stream = if (code in 200..299) conn.inputStream else conn.errorStream
             val text = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
-            conn.disconnect()
             if (code !in 200..299) {
                 throw IllegalStateException("HTTP $code: $text")
             }
-            if (text.isBlank()) JSONObject() else JSONObject(text)
-        }.getOrNull()
+            return if (text.isBlank()) JSONObject() else JSONObject(text)
+        } finally {
+            conn.disconnect()
+        }
     }
 }

@@ -396,7 +396,8 @@ internal class BrowserTab(
                 }
 
                 val origin = request.origin?.toString()?.trimEnd('/').orEmpty()
-                val effective = activity.effectiveSitePermission(origin, "media")
+                val permKey = if (grantable.all { it == PermissionRequest.RESOURCE_MIDI_SYSEX }) "midi" else "media"
+                val effective = activity.effectiveSitePermission(origin, permKey)
                 if (effective == "block") {
                     request.deny()
                     return
@@ -406,7 +407,7 @@ internal class BrowserTab(
                     if (androidPerms.isEmpty()) {
                         activity.grantedOriginPermissions.add(cacheKey)
                         if (!incognito && origin.isNotEmpty()) {
-                            activity.setSitePermission(origin, "media", "allow")
+                            activity.setSitePermission(origin, permKey, "allow")
                         }
                         request.grant(grantable.toTypedArray())
                     } else {
@@ -414,7 +415,7 @@ internal class BrowserTab(
                             if (ok) {
                                 activity.grantedOriginPermissions.add(cacheKey)
                                 if (!incognito && origin.isNotEmpty()) {
-                                    activity.setSitePermission(origin, "media", "allow")
+                                    activity.setSitePermission(origin, permKey, "allow")
                                 }
                                 request.grant(grantable.toTypedArray())
                             } else {
@@ -435,7 +436,7 @@ internal class BrowserTab(
                     .setPositiveButton("Allow") { _, _ -> proceedWithRuntimePerms() }
                     .setNegativeButton("Block") { _, _ ->
                         if (!incognito && origin.isNotEmpty()) {
-                            activity.setSitePermission(origin, "media", "block")
+                            activity.setSitePermission(origin, permKey, "block")
                         }
                         request.deny()
                     }

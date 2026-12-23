@@ -16,7 +16,9 @@ use tst_daemon::blocklists::refresh_due_blocklists;
 use tst_daemon::dns::start_dns_filter;
 use tst_daemon::enforcer::LinuxEnforcer;
 use tst_daemon::proxy::start_browser_proxy;
-use tst_daemon::updater::{check_and_apply_deb_update, UPDATE_CHECK_INTERVAL_SECS};
+use tst_daemon::updater::{
+    check_and_apply_deb_update, installed_deb_version, UPDATE_CHECK_INTERVAL_SECS,
+};
 use tst_daemon::usage::meter_running_apps;
 use tst_daemon::{bind_socket, handle_connection, DaemonState, DEV_MAX_DELAY_SECS};
 
@@ -159,8 +161,8 @@ fn main() -> std::io::Result<()> {
         thread::spawn(move || {
             refresh_due_blocklists(&refresh_state);
             if !dry_run {
-                let outcome =
-                    check_and_apply_deb_update(env!("CARGO_PKG_VERSION"), &update_dir, dry_run);
+                let cur = installed_deb_version(env!("CARGO_PKG_VERSION"));
+                let outcome = check_and_apply_deb_update(&cur, &update_dir, dry_run);
                 eprintln!("tst_daemon auto-update check: {}", outcome.summary());
             }
         });
@@ -190,9 +192,11 @@ fn main() -> std::io::Result<()> {
                 } else {
                     meter_running_apps(&mut guard.store, TICK_INTERVAL_SECS as i32)
                 };
+                let pending_before = guard.store.state().pending.len();
                 let plan = guard.store.reconcile();
+                let matured = guard.store.state().pending.len() != pending_before;
                 let _ = guard.enforcer.apply(&plan);
-                if metered || tick.is_multiple_of(3) {
+                if metered || matured {
                     let _ = guard.store.save_to_file(&guard.state_path);
                 }
             }
@@ -203,8 +207,8 @@ fn main() -> std::io::Result<()> {
             if !dev_sandbox && !dry_run && tick.is_multiple_of(UPDATE_CHECK_EVERY_TICKS) {
                 let dir = bg_update_dir.clone();
                 thread::spawn(move || {
-                    let outcome =
-                        check_and_apply_deb_update(env!("CARGO_PKG_VERSION"), &dir, dry_run);
+                    let cur = installed_deb_version(env!("CARGO_PKG_VERSION"));
+                    let outcome = check_and_apply_deb_update(&cur, &dir, dry_run);
                     eprintln!("tst_daemon auto-update check: {}", outcome.summary());
                 });
             }

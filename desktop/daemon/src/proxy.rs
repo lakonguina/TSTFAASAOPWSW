@@ -75,7 +75,10 @@ pub fn start_browser_proxy(
                 Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
                     thread::sleep(ACCEPT_POLL);
                 }
-                Err(_) => break,
+                Err(e) => {
+                    eprintln!("tst_daemon browser proxy accept error (retrying): {e}");
+                    thread::sleep(ACCEPT_POLL);
+                }
             }
         }
     });

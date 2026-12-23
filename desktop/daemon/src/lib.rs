@@ -25,7 +25,9 @@ use tst_core::{
 use crate::apps::{discover_installed_apps, InstalledApp};
 use crate::enforcer::PlatformEnforcer;
 use crate::protocol::{DaemonControlRequest, DaemonControlResponse, Request, Response};
-use crate::updater::{check_and_apply_deb_update, check_and_apply_standalone_update};
+use crate::updater::{
+    check_and_apply_deb_update, check_and_apply_standalone_update, installed_deb_version,
+};
 use crate::usage::running_process_names;
 
 pub const DEV_MAX_DELAY_SECS: i64 = 30;
@@ -150,8 +152,8 @@ impl DaemonState {
                     .state_path
                     .parent()
                     .unwrap_or_else(|| Path::new("/tmp"));
-                let outcome =
-                    check_and_apply_deb_update(env!("CARGO_PKG_VERSION"), work_dir, self.dry_run);
+                let cur = installed_deb_version(env!("CARGO_PKG_VERSION"));
+                let outcome = check_and_apply_deb_update(&cur, work_dir, self.dry_run);
                 DaemonControlResponse::UpdateStatus { outcome }
             }
             DaemonControlRequest::CheckStandaloneUpdate => DaemonControlResponse::UpdateStatus {
