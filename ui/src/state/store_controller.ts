@@ -222,12 +222,10 @@ export class StoreController {
   settingsSection: SettingsSection = 'commitment';
   updateStatus = '';
 
-  // Cloud Account & Cross-Device Activity Telemetry state
+  // Cloud Account (Google Sign-In) & Cross-Device Activity Telemetry state
   cloudStatus: CloudAccountStatus | null = null;
   cloudBusy = false;
   cloudError = '';
-  cloudEmailDraft = '';
-  cloudPasswordDraft = '';
   cloudApiUrlDraft = '';
   cloudExcludedDraft = '';
 
@@ -680,6 +678,10 @@ export class StoreController {
         this.sitePermissions = perms;
         this.notify();
       },
+      onCloudStatusChanged: (status) => {
+        this.applyCloudStatus(status);
+        this.notify();
+      },
       onDevToolsStateChanged: (guestId, open) => {
         const matched =
           this.tabs.find(
@@ -794,32 +796,32 @@ export class StoreController {
     this.bridge.reportOpenTabs({activeTab, openTabs});
   }
 
-  async cloudAuthenticate(mode: 'signin' | 'signup'): Promise<void> {
-    const email = this.cloudEmailDraft.trim();
-    const password = this.cloudPasswordDraft;
-    if (!email || password.length < 6) {
-      this.cloudError = 'Enter a valid email and a password (min 6 characters).';
-      this.notify();
-      return;
-    }
+  async cloudSignInWithGoogle(): Promise<void> {
     this.cloudBusy = true;
     this.cloudError = '';
     this.notify();
     try {
-      const status =
-        mode === 'signup'
-          ? await this.bridge.cloudSignUp(email, password)
-          : await this.bridge.cloudSignIn(email, password);
-      this.cloudPasswordDraft = '';
+      const status = await this.bridge.cloudSignInGoogle();
       this.applyCloudStatus(status);
-      this.showToast(
-        mode === 'signup' ? 'Account created & signed in' : 'Signed in',
-      );
+      this.showToast('Signed in with Google');
       this.reportOpenTabsForTelemetry();
     } catch (err) {
       this.cloudError = err instanceof Error ? err.message : String(err);
     } finally {
       this.cloudBusy = false;
+      this.notify();
+    }
+  }
+
+  async openUsageAccessSettings(): Promise<void> {
+    await this.bridge.openUsageAccessSettings();
+  }
+
+  async requestDefaultBrowser(): Promise<void> {
+    await this.bridge.setDefaultBrowser();
+    const fresh = await this.bridge.cloudGetStatus().catch(() => null);
+    if (fresh) {
+      this.applyCloudStatus(fresh);
       this.notify();
     }
   }
@@ -1019,6 +1021,7 @@ export class StoreController {
       this.omniboxDraft = displayOmniboxUrl(url);
     }
     this.persistTabs();
+    this.reportOpenTabsForTelemetry();
     this.notify();
 
     if (isNavigableWebUrl(url)) {
@@ -1090,6 +1093,7 @@ export class StoreController {
     this.tabs = [...pinned, ...unpinned];
     this.closeTabContextMenu();
     this.persistTabs();
+    this.reportOpenTabsForTelemetry();
     this.notify();
   }
 
@@ -1117,6 +1121,7 @@ export class StoreController {
     this.closeTabContextMenu();
     this.persistTabs();
     this.syncAndroidActiveTab();
+    this.reportOpenTabsForTelemetry();
     this.notify();
   }
 
@@ -1133,6 +1138,7 @@ export class StoreController {
     copy.splice(toIdx, 0, moving);
     this.tabs = copy;
     this.persistTabs();
+    this.reportOpenTabsForTelemetry();
     this.notify();
   }
 
@@ -1165,6 +1171,7 @@ export class StoreController {
     this.omniboxDraft = displayOmniboxUrl(this.activeTab.url);
     this.persistTabs();
     this.syncAndroidActiveTab();
+    this.reportOpenTabsForTelemetry();
     this.notify();
   }
 
@@ -1218,6 +1225,7 @@ export class StoreController {
     this.closeTabContextMenu();
     this.persistTabs();
     this.syncAndroidActiveTab();
+    this.reportOpenTabsForTelemetry();
     this.notify();
   }
 
@@ -1287,6 +1295,7 @@ export class StoreController {
       internalIndex: nextIndex,
     });
     this.persistTabs();
+    this.reportOpenTabsForTelemetry();
     this.notify();
 
     if (blocked) {

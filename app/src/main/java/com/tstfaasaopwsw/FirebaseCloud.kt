@@ -1,12 +1,28 @@
 package com.tstfaasaopwsw
 
+import android.app.Activity
+import android.app.role.RoleManager
 import android.app.usage.UsageEvents
 import android.app.usage.UsageStatsManager
 import android.content.Context
+import android.content.Intent
+import android.net.Uri
 import android.os.Build
+import android.os.CancellationSignal
 import android.os.PowerManager
+import android.provider.Settings
+import androidx.core.content.ContextCompat
+import androidx.credentials.CredentialManager
+import androidx.credentials.CredentialManagerCallback
+import androidx.credentials.CustomCredential
+import androidx.credentials.GetCredentialRequest
+import androidx.credentials.GetCredentialResponse
+import androidx.credentials.exceptions.GetCredentialException
+import com.google.android.libraries.identity.googleid.GetGoogleIdOption
+import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
 import com.google.firebase.FirebaseApp
 import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.auth.GoogleAuthProvider
 import com.tstfaasaopwsw.core.FfiTelemetryTracker
 import io.sentry.ITransaction
 import io.sentry.Sentry
@@ -32,6 +48,7 @@ object FirebaseCloud {
 
     private const val PREFS_NAME = "tst_cloud_prefs"
     private const val DEFAULT_API_URL = "https://europe-west1-tstfaasaopwsw.cloudfunctions.net/api"
+    private const val WEB_CLIENT_ID = "369149218706-ch8k9oelfh7ncojfrifsn8vgeu8jtco3.apps.googleusercontent.com"
     private const val KEY_DEVICE_ID = "device_id"
     private const val KEY_API_URL = "api_url"
     private const val KEY_TELEMETRY_ENABLED = "telemetry_enabled"
@@ -146,6 +163,40 @@ object FirebaseCloud {
         List(arr.length()) { arr.optString(it).trim().lowercase() }.filter { it.isNotEmpty() }
     }.getOrDefault(emptyList())
 
+    fun isDefaultBrowser(context: Context): Boolean = runCatching {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val rm = context.getSystemService(RoleManager::class.java)
+            rm?.isRoleHeld(RoleManager.ROLE_BROWSER) == true
+        } else {
+            val intent = Intent(Intent.ACTION_VIEW, Uri.parse("https://example.com"))
+            val resolved = context.packageManager.resolveActivity(intent, 0)
+            resolved?.activityInfo?.packageName == context.packageName
+        }
+    }.getOrDefault(false)
+
+    fun openUsageAccessSettings(activity: Activity) {
+        val pkgIntent = Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS).apply {
+            data = Uri.parse("package:${activity.packageName}")
+        }
+        runCatching { activity.startActivity(pkgIntent) }.onFailure {
+            runCatching { activity.startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS)) }
+        }
+    }
+
+    fun requestDefaultBrowser(activity: Activity) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val rm = activity.getSystemService(RoleManager::class.java)
+            if (rm != null && rm.isRoleAvailable(RoleManager.ROLE_BROWSER) && !rm.isRoleHeld(RoleManager.ROLE_BROWSER)) {
+                runCatching {
+                    @Suppress("DEPRECATION")
+                    activity.startActivityForResult(rm.createRequestRoleIntent(RoleManager.ROLE_BROWSER), 9042)
+                    return
+                }
+            }
+        }
+        runCatching { activity.startActivity(Intent(Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS)) }
+    }
+
     fun getStatusJson(context: Context): String {
         val appCtx = context.applicationContext
         val p = prefs(appCtx)
@@ -168,39 +219,65 @@ object FirebaseCloud {
             .put("queuedEvents", queued)
             .put("lastSyncMs", if (lastSync > 0L) lastSync else JSONObject.NULL)
             .put("lastSyncError", lastSyncError ?: JSONObject.NULL)
+            .put("usageAccessGranted", AppUsage.hasPermission(appCtx))
+            .put("isDefaultBrowser", isDefaultBrowser(appCtx))
             .toString()
     }
 
-    fun signUp(context: Context, email: String, password: String, onDone: (String, String?) -> Unit) {
-        if (!isFirebaseReady(context)) {
-            onDone(getStatusJson(context), "Firebase not configured in this build")
+    fun signInWithGoogle(activity: Activity, onDone: (String, String?) -> Unit) {
+        if (!isFirebaseReady(activity)) {
+            onDone(getStatusJson(activity), "Firebase not configured in this build")
             return
         }
-        FirebaseAuth.getInstance().createUserWithEmailAndPassword(email.trim(), password)
-            .addOnCompleteListener { task ->
-                if (task.isSuccessful) {
-                    onSignedIn(context)
-                    onDone(getStatusJson(context), null)
-                } else {
-                    onDone(getStatusJson(context), task.exception?.localizedMessage ?: "Sign up failed")
+        val googleIdOption = GetGoogleIdOption.Builder()
+            .setFilterByAuthorizedAccounts(false)
+            .setServerClientId(WEB_CLIENT_ID)
+            .build()
+        val request = GetCredentialRequest.Builder()
+            .addCredentialOption(googleIdOption)
+            .build()
+        val credentialManager = CredentialManager.create(activity)
+        credentialManager.getCredentialAsync(
+            context = activity,
+            request = request,
+            cancellationSignal = CancellationSignal(),
+            executor = ContextCompat.getMainExecutor(activity),
+            callback = object : CredentialManagerCallback<GetCredentialResponse, GetCredentialException> {
+                override fun onResult(result: GetCredentialResponse) {
+                    val cred = result.credential
+                    if (cred is CustomCredential &&
+                        cred.type == GoogleIdTokenCredential.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL
+                    ) {
+                        val idToken = runCatching {
+                            GoogleIdTokenCredential.createFrom(cred.data).idToken
+                        }.getOrNull()
+                        if (idToken.isNullOrBlank()) {
+                            onDone(getStatusJson(activity), "Missing Google ID token")
+                            return
+                        }
+                        FirebaseAuth.getInstance()
+                            .signInWithCredential(GoogleAuthProvider.getCredential(idToken, null))
+                            .addOnCompleteListener { task ->
+                                if (task.isSuccessful) {
+                                    onSignedIn(activity)
+                                    onDone(getStatusJson(activity), null)
+                                } else {
+                                    onDone(
+                                        getStatusJson(activity),
+                                        task.exception?.localizedMessage ?: "Firebase Google Sign-In failed",
+                                    )
+                                }
+                            }
+                    } else {
+                        onDone(getStatusJson(activity), "Unexpected credential type")
+                    }
                 }
-            }
-    }
 
-    fun signIn(context: Context, email: String, password: String, onDone: (String, String?) -> Unit) {
-        if (!isFirebaseReady(context)) {
-            onDone(getStatusJson(context), "Firebase not configured in this build")
-            return
-        }
-        FirebaseAuth.getInstance().signInWithEmailAndPassword(email.trim(), password)
-            .addOnCompleteListener { task ->
-                if (task.isSuccessful) {
-                    onSignedIn(context)
-                    onDone(getStatusJson(context), null)
-                } else {
-                    onDone(getStatusJson(context), task.exception?.localizedMessage ?: "Sign in failed")
+                override fun onError(e: GetCredentialException) {
+                    onDone(getStatusJson(activity), e.errorMessage?.toString() ?: e.localizedMessage ?: "Google Sign-In cancelled")
                 }
-            }
+            },
+        )
     }
 
     fun signOut(context: Context): String {

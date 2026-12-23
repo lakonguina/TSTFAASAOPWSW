@@ -281,26 +281,30 @@ internal class AndroidUiBridge(
     fun cloudGetStatusJson(): String = FirebaseCloud.getStatusJson(activity)
 
     @JavascriptInterface
-    fun cloudSignUp(email: String, password: String) {
-        FirebaseCloud.signUp(activity, email, password) { statusJson, error ->
-            activity.emitUiEvent(
-                "cloud-auth-result",
-                JSONObject()
-                    .put("status", JSONObject(statusJson))
-                    .put("error", error ?: JSONObject.NULL),
-            )
+    fun cloudSignInGoogle() {
+        mainHandler.post {
+            FirebaseCloud.signInWithGoogle(activity) { statusJson, error ->
+                activity.emitUiEvent(
+                    "cloud-auth-result",
+                    JSONObject()
+                        .put("status", JSONObject(statusJson))
+                        .put("error", error ?: JSONObject.NULL),
+                )
+            }
         }
     }
 
     @JavascriptInterface
-    fun cloudSignIn(email: String, password: String) {
-        FirebaseCloud.signIn(activity, email, password) { statusJson, error ->
-            activity.emitUiEvent(
-                "cloud-auth-result",
-                JSONObject()
-                    .put("status", JSONObject(statusJson))
-                    .put("error", error ?: JSONObject.NULL),
-            )
+    fun openUsageAccessSettings() {
+        mainHandler.post {
+            FirebaseCloud.openUsageAccessSettings(activity)
+        }
+    }
+
+    @JavascriptInterface
+    fun setDefaultBrowser() {
+        mainHandler.post {
+            FirebaseCloud.requestDefaultBrowser(activity)
         }
     }
 

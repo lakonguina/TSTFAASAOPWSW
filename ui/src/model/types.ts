@@ -251,6 +251,8 @@ export interface CloudAccountStatus {
   readonly queuedEvents: number;
   readonly lastSyncMs: number | null;
   readonly lastSyncError: string | null;
+  readonly usageAccessGranted?: boolean;
+  readonly isDefaultBrowser?: boolean;
 }
 
 /** Live open/active browser tabs reported to the Rust activity tracker. */

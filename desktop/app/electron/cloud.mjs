@@ -1,13 +1,15 @@
 /**
- * Desktop Firebase Auth (REST + safeStorage) and cross-device activity telemetry coordinator.
- * Crash & performance observability is handled natively by `@sentry/electron` (Crashpad).
+ * Desktop Firebase Google Sign-In (Firebase Hosting + loopback callback + safeStorage),
+ * cross-device activity telemetry coordinator, and Linux default-browser integration.
  */
+import { execFile } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import * as Sentry from '@sentry/electron/main';
-import { app, powerMonitor, safeStorage } from 'electron';
+import { app, BrowserWindow, powerMonitor, safeStorage } from 'electron';
 
 const DEFAULT_FIREBASE_API_KEY =
   process.env.TST_FIREBASE_API_KEY || 'AIzaSyCl9t39O4izNle7ffinwX0kZ23PEpQmXFA';
@@ -17,6 +19,8 @@ const DEFAULT_CLOUD_API_URL = (
 )
   .trim()
   .replace(/\/+$/, '');
+const AUTH_HOSTING_ORIGIN = 'https://tstfaasaopwsw.web.app';
+const AUTH_HOSTING_URL = `${AUTH_HOSTING_ORIGIN}/auth.html`;
 const IDLE_THRESHOLD_SECS = 60;
 const SAMPLE_INTERVAL_MS = 15_000;
 const SYNC_INTERVAL_MS = 15 * 60 * 1000;
@@ -41,6 +45,7 @@ export class DesktopCloudManager {
     this.auth = this.#loadAuth();
     this.prefs = this.#loadPrefs();
     this.latestTabs = { activeTab: null, openTabs: [] };
+    this.lastActiveTabKey = '';
     this.lastSyncMs = 0;
     this.lastSyncError = null;
     this.queuedEvents = 0;
@@ -147,6 +152,32 @@ export class DesktopCloudManager {
     return (this.prefs.apiUrl || DEFAULT_CLOUD_API_URL).trim().replace(/\/+$/, '');
   }
 
+  isDefaultBrowser() {
+    try {
+      return (
+        app.isDefaultProtocolClient('http') && app.isDefaultProtocolClient('https')
+      );
+    } catch {
+      return false;
+    }
+  }
+
+  async setAsDefaultBrowser() {
+    try {
+      app.setAsDefaultProtocolClient('http');
+      app.setAsDefaultProtocolClient('https');
+    } catch {}
+    await new Promise((resolve) => {
+      execFile(
+        'xdg-settings',
+        ['set', 'default-web-browser', 'tst-desktop.desktop'],
+        { timeout: 3000 },
+        () => resolve(),
+      );
+    });
+    return this.isDefaultBrowser();
+  }
+
   getStatus() {
     return {
       signedIn: Boolean(this.auth),
@@ -160,6 +191,8 @@ export class DesktopCloudManager {
       queuedEvents: this.queuedEvents,
       lastSyncMs: this.lastSyncMs || null,
       lastSyncError: this.lastSyncError,
+      usageAccessGranted: true,
+      isDefaultBrowser: this.isDefaultBrowser(),
     };
   }
 
@@ -169,6 +202,11 @@ export class DesktopCloudManager {
       activeTab: payload.activeTab ?? null,
       openTabs: Array.isArray(payload.openTabs) ? payload.openTabs : [],
     };
+    const nextKey = `${this.latestTabs.activeTab?.url || ''}|${this.latestTabs.openTabs.length}`;
+    if (nextKey !== this.lastActiveTabKey) {
+      this.lastActiveTabKey = nextKey;
+      void this.sampleNow().catch(() => {});
+    }
   }
 
   async start() {
@@ -210,58 +248,109 @@ export class DesktopCloudManager {
     }
   }
 
-  async #firebaseAuthCall(endpoint, body) {
-    const res = await fetch(
-      `https://identitytoolkit.googleapis.com/v1/${endpoint}?key=${encodeURIComponent(DEFAULT_FIREBASE_API_KEY)}`,
-      {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify(body),
-      },
-    );
-    const json = await res.json().catch(() => ({}));
-    if (!res.ok) {
-      const code = json?.error?.message || `HTTP ${res.status}`;
-      throw new Error(code);
-    }
-    return json;
-  }
+  /**
+   * 1-click Google Sign-In via our Firebase Hosting helper page (`tstfaasaopwsw.web.app/auth.html`)
+   * with CSRF-protected loopback callback and encrypted `safeStorage` token persistence.
+   */
+  async signInWithGoogle(parentWin = null) {
+    const stateNonce = crypto.randomBytes(16).toString('hex');
 
-  async signUp(email, password) {
-    const res = await this.#firebaseAuthCall('accounts:signUp', {
-      email: String(email || '').trim(),
-      password: String(password || ''),
-      returnSecureToken: true,
-    });
-    this.#saveAuth({
-      uid: res.localId,
-      email: res.email,
-      refreshToken: res.refreshToken,
-      idToken: res.idToken,
-      expiresAtMs: Date.now() + Math.max(60, Number(res.expiresIn || 3600) - 120) * 1000,
-    });
-    Sentry.setUser({ id: res.localId });
-    this.prefs.telemetryEnabled = true;
-    this.#savePrefs();
-    await this.pushConfigToDaemon().catch(() => {});
-    await this.registerDevice().catch(() => {});
-    return this.getStatus();
-  }
+    const result = await new Promise((resolve, reject) => {
+      let settled = false;
+      let authWin = null;
+      let timer = null;
 
-  async signIn(email, password) {
-    const res = await this.#firebaseAuthCall('accounts:signInWithPassword', {
-      email: String(email || '').trim(),
-      password: String(password || ''),
-      returnSecureToken: true,
+      const finish = (err, data) => {
+        if (settled) return;
+        settled = true;
+        if (timer) clearTimeout(timer);
+        try {
+          server.close();
+        } catch {}
+        if (authWin && !authWin.isDestroyed()) {
+          try {
+            authWin.close();
+          } catch {}
+        }
+        if (err) reject(err);
+        else resolve(data);
+      };
+
+      const server = http.createServer((req, res) => {
+        const origin = req.headers.origin || '';
+        const allowedOrigin =
+          origin === AUTH_HOSTING_ORIGIN || origin === 'https://tstfaasaopwsw.firebaseapp.com';
+        const corsHeaders = {
+          'access-control-allow-origin': allowedOrigin ? origin : AUTH_HOSTING_ORIGIN,
+          'access-control-allow-methods': 'POST, OPTIONS',
+          'access-control-allow-headers': 'content-type',
+        };
+        if (req.method === 'OPTIONS') {
+          res.writeHead(204, corsHeaders);
+          res.end();
+          return;
+        }
+        if (req.method === 'POST' && req.url === '/callback') {
+          const chunks = [];
+          req.on('data', (c) => chunks.push(c));
+          req.on('end', () => {
+            try {
+              const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+              if (body.state !== stateNonce || !body.uid || !body.refreshToken) {
+                res.writeHead(400, corsHeaders);
+                res.end('invalid_state');
+                return;
+              }
+              res.writeHead(200, { ...corsHeaders, 'content-type': 'application/json' });
+              res.end('{"ok":true}');
+              finish(null, body);
+            } catch {
+              res.writeHead(400, corsHeaders);
+              res.end('invalid_json');
+            }
+          });
+          return;
+        }
+        res.writeHead(404);
+        res.end();
+      });
+
+      server.on('error', (err) => finish(err));
+      server.listen(0, '127.0.0.1', () => {
+        const addr = server.address();
+        const port = typeof addr === 'object' && addr ? addr.port : 0;
+        const callbackUrl = `http://127.0.0.1:${port}/callback`;
+        const target = `${AUTH_HOSTING_URL}?callback=${encodeURIComponent(callbackUrl)}&state=${encodeURIComponent(stateNonce)}&auto=1`;
+
+        authWin = new BrowserWindow({
+          width: 480,
+          height: 660,
+          parent: parentWin && !parentWin.isDestroyed() ? parentWin : undefined,
+          autoHideMenuBar: true,
+          title: 'Sign in with Google — TSTFAASAOPWSW',
+          webPreferences: {
+            partition: 'persist:tst-browser',
+            nodeIntegration: false,
+            contextIsolation: true,
+            sandbox: true,
+          },
+        });
+        authWin.on('closed', () => {
+          finish(new Error('Sign-in cancelled'));
+        });
+        void authWin.loadURL(target);
+        timer = setTimeout(() => finish(new Error('Google Sign-In timed out')), 180_000);
+      });
     });
+
     this.#saveAuth({
-      uid: res.localId,
-      email: res.email,
-      refreshToken: res.refreshToken,
-      idToken: res.idToken,
-      expiresAtMs: Date.now() + Math.max(60, Number(res.expiresIn || 3600) - 120) * 1000,
+      uid: String(result.uid),
+      email: String(result.email || ''),
+      refreshToken: String(result.refreshToken),
+      idToken: String(result.idToken || ''),
+      expiresAtMs: Date.now() + 50 * 60 * 1000,
     });
-    Sentry.setUser({ id: res.localId });
+    Sentry.setUser({ id: String(result.uid) });
     this.prefs.telemetryEnabled = true;
     this.#savePrefs();
     await this.pushConfigToDaemon().catch(() => {});

@@ -60,6 +60,7 @@ export interface HostEventHandlers {
   onPermissionRequest?(req: PermissionPromptRequest): void;
   onPermissionDismissed?(id: string): void;
   onSitePermissionsChanged?(perms: SitePermissionsSnapshot): void;
+  onCloudStatusChanged?(status: CloudAccountStatus): void;
   onDevToolsStateChanged?(guestId: number, open: boolean): void;
   onForwardedShortcut?(ev: {
     readonly key: string;
@@ -208,10 +209,9 @@ export interface HostBridge {
   nativeTabPrint(tabId: string): void;
   nativeTabSavePage(tabId: string): void;
 
-  // Cloud Account & Cross-Device Activity Telemetry (PC + Android).
+  // Cloud Account (Google Sign-In), Cross-Device Activity Telemetry & Default Browser.
   cloudGetStatus(): Promise<CloudAccountStatus | null>;
-  cloudSignUp(email: string, password: string): Promise<CloudAccountStatus>;
-  cloudSignIn(email: string, password: string): Promise<CloudAccountStatus>;
+  cloudSignInGoogle(): Promise<CloudAccountStatus>;
   cloudSignOut(): Promise<CloudAccountStatus | null>;
   cloudUpdatePrefs(patch: {
     readonly apiUrl?: string;
@@ -221,6 +221,8 @@ export interface HostBridge {
   }): Promise<CloudAccountStatus | null>;
   cloudSyncNow(): Promise<CloudAccountStatus | null>;
   reportOpenTabs(payload: OpenTabsTelemetryPayload): void;
+  openUsageAccessSettings(): Promise<void>;
+  setDefaultBrowser(): Promise<boolean>;
 
   // DEV sandbox actions (only active when `HostInfo.isDev === true`).
   devSetSystemDaemon(enabled: boolean): Promise<HostInfo>;
@@ -272,12 +274,13 @@ interface AndroidJsInterface {
   setDefaultPermissionJson?(permission: string, setting: string): string;
   resetSitePermissionsJson?(origin: string): string;
   cloudGetStatusJson?(): string;
-  cloudSignUp?(email: string, password: string): void;
-  cloudSignIn?(email: string, password: string): void;
+  cloudSignInGoogle?(): void;
   cloudSignOut?(): string;
   cloudUpdatePrefsJson?(patchJson: string): string;
   cloudSyncNow?(): void;
   reportOpenTabsJson?(payloadJson: string): void;
+  openUsageAccessSettings?(): void;
+  setDefaultBrowser?(): void;
   closeApp?(): void;
 }
 
@@ -620,11 +623,8 @@ abstract class BaseHostBridge implements HostBridge {
   cloudGetStatus(): Promise<CloudAccountStatus | null> {
     return Promise.resolve(null);
   }
-  cloudSignUp(_email: string, _password: string): Promise<CloudAccountStatus> {
-    return Promise.reject(new Error('Cloud account unsupported on this host'));
-  }
-  cloudSignIn(_email: string, _password: string): Promise<CloudAccountStatus> {
-    return Promise.reject(new Error('Cloud account unsupported on this host'));
+  cloudSignInGoogle(): Promise<CloudAccountStatus> {
+    return Promise.reject(new Error('Google Sign-In unsupported on this host'));
   }
   cloudSignOut(): Promise<CloudAccountStatus | null> {
     return Promise.resolve(null);
@@ -641,6 +641,12 @@ abstract class BaseHostBridge implements HostBridge {
     return Promise.resolve(null);
   }
   reportOpenTabs(_payload: OpenTabsTelemetryPayload): void {}
+  openUsageAccessSettings(): Promise<void> {
+    return Promise.resolve();
+  }
+  setDefaultBrowser(): Promise<boolean> {
+    return Promise.resolve(false);
+  }
 
   devSetSystemDaemon(_enabled: boolean): Promise<HostInfo> {
     return this.getHostInfo();
@@ -924,24 +930,8 @@ class ElectronHostBridge extends BaseHostBridge {
     return this.bridge.invoke<CloudAccountStatus | null>('cloud_get_status');
   }
 
-  override cloudSignUp(
-    email: string,
-    password: string,
-  ): Promise<CloudAccountStatus> {
-    return this.bridge.invoke<CloudAccountStatus>('cloud_sign_up', {
-      email,
-      password,
-    });
-  }
-
-  override cloudSignIn(
-    email: string,
-    password: string,
-  ): Promise<CloudAccountStatus> {
-    return this.bridge.invoke<CloudAccountStatus>('cloud_sign_in', {
-      email,
-      password,
-    });
+  override cloudSignInGoogle(): Promise<CloudAccountStatus> {
+    return this.bridge.invoke<CloudAccountStatus>('cloud_sign_in_google');
   }
 
   override cloudSignOut(): Promise<CloudAccountStatus | null> {
@@ -966,6 +956,10 @@ class ElectronHostBridge extends BaseHostBridge {
 
   override reportOpenTabs(payload: OpenTabsTelemetryPayload): void {
     this.bridge.send?.('report_open_tabs', payload as unknown as Record<string, unknown>);
+  }
+
+  override setDefaultBrowser(): Promise<boolean> {
+    return this.bridge.invoke<boolean>('set_default_browser');
   }
 
   override subscribe(handlers: HostEventHandlers): () => void {
@@ -1247,32 +1241,25 @@ class AndroidHostBridge extends BaseHostBridge {
     return Promise.resolve(JSON.parse(raw) as CloudAccountStatus);
   }
 
-  override cloudSignUp(
-    email: string,
-    password: string,
-  ): Promise<CloudAccountStatus> {
+  override cloudSignInGoogle(): Promise<CloudAccountStatus> {
     return new Promise((resolve, reject) => {
-      if (!this.android.cloudSignUp) {
-        reject(new Error('Cloud auth unavailable'));
+      if (!this.android.cloudSignInGoogle) {
+        reject(new Error('Google Sign-In unavailable'));
         return;
       }
       this.pendingCloudAuth = {resolve, reject};
-      this.android.cloudSignUp(email, password);
+      this.android.cloudSignInGoogle();
     });
   }
 
-  override cloudSignIn(
-    email: string,
-    password: string,
-  ): Promise<CloudAccountStatus> {
-    return new Promise((resolve, reject) => {
-      if (!this.android.cloudSignIn) {
-        reject(new Error('Cloud auth unavailable'));
-        return;
-      }
-      this.pendingCloudAuth = {resolve, reject};
-      this.android.cloudSignIn(email, password);
-    });
+  override openUsageAccessSettings(): Promise<void> {
+    this.android.openUsageAccessSettings?.();
+    return Promise.resolve();
+  }
+
+  override setDefaultBrowser(): Promise<boolean> {
+    this.android.setDefaultBrowser?.();
+    return Promise.resolve(true);
   }
 
   override cloudSignOut(): Promise<CloudAccountStatus | null> {
@@ -1347,6 +1334,8 @@ class AndroidHostBridge extends BaseHostBridge {
           this.pendingCloudSync = null;
           resolve(status);
         }
+      } else if (eventName === 'cloud-status') {
+        handlers.onCloudStatusChanged?.(payload as CloudAccountStatus);
       }
     };
     return () => {

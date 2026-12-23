@@ -94,10 +94,21 @@ export function renderSettingsPage(store: StoreController): TemplateResult {
 function renderAccountAndTelemetrySettings(
   store: StoreController,
 ): TemplateResult {
-  const cloud = store.cloudStatus;
-  if (!cloud) {
-    return html`${nothing}`;
-  }
+  const cloud = store.cloudStatus ?? {
+    signedIn: false,
+    uid: null,
+    email: null,
+    deviceId: 'initializing',
+    apiUrl: 'https://europe-west1-tstfaasaopwsw.cloudfunctions.net/api',
+    telemetryEnabled: false,
+    capturePageTitles: true,
+    excludedDomains: [],
+    queuedEvents: 0,
+    lastSyncMs: null,
+    lastSyncError: null,
+    usageAccessGranted: true,
+    isDefaultBrowser: false,
+  };
   const lastSyncLabel = cloud.lastSyncMs
     ? new Date(cloud.lastSyncMs).toLocaleTimeString([], {
         hour: '2-digit',
@@ -112,7 +123,7 @@ function renderAccountAndTelemetrySettings(
         ? html`
             <div class="cr-row" style="justify-content:space-between;gap:12px">
               <div class="cr-row-body">
-                <div class="cr-row-title">${cloud.email || 'Signed in'}</div>
+                <div class="cr-row-title">${cloud.email || 'Signed in with Google'}</div>
                 <div class="cr-row-subtitle" style="white-space:normal">
                   Device: ${cloud.deviceId} · Queued: ${cloud.queuedEvents} ·
                   Last sync: ${lastSyncLabel}
@@ -141,9 +152,9 @@ function renderAccountAndTelemetrySettings(
 
             <div class="cr-row" style="justify-content:space-between">
               <div class="cr-row-body">
-                <div class="cr-row-title">Sync screen time &amp; open context</div>
+                <div class="cr-row-title">Sync screen time, websites &amp; open apps</div>
                 <div class="cr-row-subtitle">
-                  Records active/open apps and tabs (domain + clean path, no query params, never incognito)
+                  Per-site granularity (domain + cleaned path, no query params, never incognito)
                 </div>
               </div>
               <input
@@ -208,85 +219,72 @@ function renderAccountAndTelemetrySettings(
             </div>
           `
         : html`
-            <div class="cr-row" style="flex-direction:column;align-items:stretch;gap:10px">
+            <div class="cr-row" style="justify-content:space-between;gap:12px;flex-wrap:wrap">
               <div class="cr-row-body">
-                <div class="cr-row-title">Sign in to TSTFAASAOPWSW Cloud</div>
+                <div class="cr-row-title">Sign in with Google</div>
                 <div class="cr-row-subtitle" style="white-space:normal">
-                  Optional account to sync screen time, active/open apps, and sanitized tabs across PC and Android.
+                  Sync cross-device screen time, per-website activity, and open apps across PC and Android.
                 </div>
               </div>
-              <div style="display:flex;gap:8px;flex-wrap:wrap">
-                <input
-                  type="email"
-                  class="cr-input"
-                  style="flex:1;min-width:180px"
-                  placeholder="Email"
-                  .value=${store.cloudEmailDraft}
-                  @input=${(e: Event) => {
-                    store.cloudEmailDraft = (e.target as HTMLInputElement).value;
-                  }}
-                />
-                <input
-                  type="password"
-                  class="cr-input"
-                  style="flex:1;min-width:160px"
-                  placeholder="Password (min 6 chars)"
-                  .value=${store.cloudPasswordDraft}
-                  @input=${(e: Event) => {
-                    store.cloudPasswordDraft = (e.target as HTMLInputElement).value;
-                  }}
-                />
-              </div>
-              <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
-                <button
-                  type="button"
-                  class="cr-btn cr-btn-primary"
-                  ?disabled=${store.cloudBusy}
-                  @click=${() => void store.cloudAuthenticate('signin')}
-                >
-                  Sign in
-                </button>
-                <button
-                  type="button"
-                  class="cr-btn cr-btn-outline"
-                  ?disabled=${store.cloudBusy}
-                  @click=${() => void store.cloudAuthenticate('signup')}
-                >
-                  Create account
-                </button>
-              </div>
+              <button
+                type="button"
+                class="cr-btn cr-btn-primary"
+                style="display:inline-flex;align-items:center;gap:8px;flex-shrink:0"
+                ?disabled=${store.cloudBusy}
+                @click=${() => void store.cloudSignInWithGoogle()}
+              >
+                <svg width="16" height="16" viewBox="0 0 48 48" aria-hidden="true">
+                  <path fill="#fff" d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"/>
+                  <path fill="#fff" d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z"/>
+                  <path fill="#fff" d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z"/>
+                  <path fill="#fff" d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"/>
+                </svg>
+                ${store.cloudBusy ? 'Signing in…' : 'Continue with Google'}
+              </button>
             </div>
           `}
 
-      <div class="cr-row" style="flex-direction:column;align-items:stretch;gap:8px">
-        <div class="cr-row-body">
-          <div class="cr-row-title">Cloud Run API endpoint</div>
-          <div class="cr-row-subtitle">
-            URL of your deployed tst-cloud service (e.g. https://tst-cloud-xxx.europe-west1.run.app)
-          </div>
-        </div>
-        <div style="display:flex;gap:8px">
-          <input
-            type="url"
-            class="cr-input"
-            style="flex:1"
-            placeholder="https://tst-cloud-....europe-west1.run.app"
-            .value=${store.cloudApiUrlDraft}
-            @input=${(e: Event) => {
-              store.cloudApiUrlDraft = (e.target as HTMLInputElement).value;
-            }}
-          />
-          <button
-            type="button"
-            class="cr-btn cr-btn-outline"
-            ?disabled=${store.cloudBusy}
-            @click=${() =>
-              void store.cloudUpdatePrefs({apiUrl: store.cloudApiUrlDraft})}
-          >
-            Save
-          </button>
-        </div>
-      </div>
+      ${store.hostInfo.platform === 'android' && cloud.usageAccessGranted === false
+        ? html`
+            <div class="cr-row" style="justify-content:space-between;gap:12px">
+              <div class="cr-row-body">
+                <div class="cr-row-title">Usage access required for other Android apps</div>
+                <div class="cr-row-subtitle" style="white-space:normal">
+                  Enable "Usage access" for TSTFAASAOPWSW so screen time outside the browser is tracked.
+                </div>
+              </div>
+              <button
+                type="button"
+                class="cr-btn cr-btn-outline"
+                style="flex-shrink:0"
+                @click=${() => void store.openUsageAccessSettings()}
+              >
+                Enable now
+              </button>
+            </div>
+          `
+        : nothing}
+
+      ${cloud.isDefaultBrowser === false
+        ? html`
+            <div class="cr-row" style="justify-content:space-between;gap:12px">
+              <div class="cr-row-body">
+                <div class="cr-row-title">Default web browser</div>
+                <div class="cr-row-subtitle" style="white-space:normal">
+                  Set TSTFAASAOPWSW as your system default browser so every web link opens here.
+                </div>
+              </div>
+              <button
+                type="button"
+                class="cr-btn cr-btn-outline"
+                style="flex-shrink:0"
+                @click=${() => void store.requestDefaultBrowser()}
+              >
+                Set default
+              </button>
+            </div>
+          `
+        : nothing}
 
       ${store.cloudError
         ? html`

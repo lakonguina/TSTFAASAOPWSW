@@ -8,6 +8,8 @@ if type update-alternatives >/dev/null 2>&1; then
         rm -f '/usr/bin/${executable}'
     fi
     update-alternatives --install '/usr/bin/${executable}' '${executable}' '/opt/${sanitizedProductName}/${executable}' 100 || ln -sf '/opt/${sanitizedProductName}/${executable}' '/usr/bin/${executable}'
+    update-alternatives --install /usr/bin/x-www-browser x-www-browser '/usr/bin/${executable}' 90 || true
+    update-alternatives --install /usr/bin/gnome-www-browser gnome-www-browser '/usr/bin/${executable}' 90 || true
 else
     ln -sf '/opt/${sanitizedProductName}/${executable}' '/usr/bin/${executable}'
 fi

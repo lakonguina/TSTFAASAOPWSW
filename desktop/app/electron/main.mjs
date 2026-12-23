@@ -2002,15 +2002,11 @@ function registerIpcHandlers() {
     ownerWindowFor(event.sender)?.close(),
   );
 
-  // Cloud Account, Cross-Device Activity Telemetry & Desktop Error Reporting
+  // Cloud Account (Google Sign-In), Cross-Device Activity Telemetry & System Browser Status
   ipcMain.handle('tst:cloud_get_status', () => cloudManager?.getStatus() ?? null);
-  ipcMain.handle('tst:cloud_sign_up', async (_e, { email, password } = {}) => {
+  ipcMain.handle('tst:cloud_sign_in_google', async (event) => {
     if (!cloudManager) throw new Error('Cloud manager not ready');
-    return cloudManager.signUp(email, password);
-  });
-  ipcMain.handle('tst:cloud_sign_in', async (_e, { email, password } = {}) => {
-    if (!cloudManager) throw new Error('Cloud manager not ready');
-    return cloudManager.signIn(email, password);
+    return cloudManager.signInWithGoogle(ownerWindowFor(event.sender));
   });
   ipcMain.handle('tst:cloud_sign_out', async () => {
     if (!cloudManager) return null;
@@ -2023,6 +2019,10 @@ function registerIpcHandlers() {
   ipcMain.handle('tst:cloud_sync_now', async () => {
     if (!cloudManager) return null;
     return cloudManager.syncNow();
+  });
+  ipcMain.handle('tst:set_default_browser', async () => {
+    if (!cloudManager) return false;
+    return cloudManager.setAsDefaultBrowser();
   });
   ipcMain.on('tst:report_open_tabs', (_e, payload) => {
     cloudManager?.updateOpenTabs(payload);
@@ -2095,11 +2095,9 @@ if (gotSingleInstanceLock) {
     attachGuestWebContentsHandlers();
     await daemon.refreshCosmeticScriptCache();
     await configureBrowserSession();
-    registerIpcHandlers();
 
-    const cliUrl = extractLaunchUrlFromArgv(process.argv);
-    await createBrowserWindow({ initialUrl: cliUrl, freshWindow: false });
-
+    // Instantiate cloudManager BEFORE opening the first BrowserWindow so `tst:cloud_get_status`
+    // is immediately available during renderer init (never returns null).
     cloudManager = new DesktopCloudManager({
       daemon,
       appVersion: app.getVersion(),
@@ -2109,7 +2107,11 @@ if (gotSingleInstanceLock) {
         ),
       }),
     });
+    registerIpcHandlers();
     void cloudManager.start();
+
+    const cliUrl = extractLaunchUrlFromArgv(process.argv);
+    await createBrowserWindow({ initialUrl: cliUrl, freshWindow: false });
 
     if (!isDev) {
       const { mode } = await daemon.resolveActiveSocket(false);

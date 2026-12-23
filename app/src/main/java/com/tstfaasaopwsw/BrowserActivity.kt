@@ -245,6 +245,9 @@ class BrowserActivity : ComponentActivity() {
         super.onResume()
         Updater.checkInBackground(this)
         PolicyManager.reconcileAsync(applicationContext)
+        if (uiPageLoaded) {
+            emitHostEvent("cloud-status", JSONObject(FirebaseCloud.getStatusJson(this)))
+        }
     }
 
     override fun onStop() {
