@@ -47,6 +47,10 @@
       {
         "from": "../../target/release/tst_daemon",
         "to": "tst_daemon"
+      },
+      {
+        "from": "../packaging/gnome-focus-extension",
+        "to": "gnome-focus-extension"
       }
     ],
     "linux": {

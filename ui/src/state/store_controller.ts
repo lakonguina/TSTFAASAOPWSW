@@ -231,6 +231,7 @@ export class StoreController {
   cloudError = '';
   cloudApiUrlDraft = '';
   cloudExcludedDraft = '';
+  termsCheckboxChecked = false;
   activityOverview: CloudActivityOverview | null = null;
   activityLoading = false;
   activityError = '';
@@ -786,6 +787,77 @@ export class StoreController {
     if (status) {
       this.cloudApiUrlDraft = status.apiUrl;
       this.cloudExcludedDraft = status.excludedDomains.join(', ');
+    }
+    this.syncAndroidActiveTab();
+  }
+
+  get onboardingGateStep(): 'terms' | 'android-usage' | 'desktop-focus' | null {
+    const cloud = this.cloudStatus;
+    if (!cloud?.signedIn) {
+      return null;
+    }
+    if (
+      cloud.requiredTermsVersion &&
+      cloud.termsAcceptedVersion !== cloud.requiredTermsVersion
+    ) {
+      return 'terms';
+    }
+    if (
+      this.hostInfo.platform === 'android' &&
+      cloud.usageAccessGranted === false
+    ) {
+      return 'android-usage';
+    }
+    if (
+      this.hostInfo.platform === 'desktop' &&
+      cloud.desktopFocusGranted === false
+    ) {
+      return 'desktop-focus';
+    }
+    return null;
+  }
+
+  setTermsCheckboxChecked(checked: boolean): void {
+    this.termsCheckboxChecked = checked;
+    this.notify();
+  }
+
+  async cloudAcceptTerms(): Promise<void> {
+    const version = this.cloudStatus?.requiredTermsVersion || '2026-12-23';
+    this.cloudBusy = true;
+    this.cloudError = '';
+    this.notify();
+    try {
+      const status = await this.bridge.cloudAcceptTerms(version);
+      this.termsCheckboxChecked = false;
+      this.applyCloudStatus(status);
+    } catch (err) {
+      this.cloudError = err instanceof Error ? err.message : String(err);
+    } finally {
+      this.cloudBusy = false;
+      this.notify();
+    }
+  }
+
+  async cloudEnableDesktopFocus(): Promise<void> {
+    this.cloudBusy = true;
+    this.cloudError = '';
+    this.notify();
+    try {
+      const status = await this.bridge.cloudEnableDesktopFocus();
+      this.applyCloudStatus(status);
+      if (status?.desktopFocusNeedsRelogin) {
+        this.showToast(
+          'Extension installed — log out and back in once to activate tracking',
+        );
+      } else if (status?.desktopFocusGranted) {
+        this.showToast('Desktop app tracking enabled');
+      }
+    } catch (err) {
+      this.cloudError = err instanceof Error ? err.message : String(err);
+    } finally {
+      this.cloudBusy = false;
+      this.notify();
     }
   }
 
@@ -2313,11 +2385,15 @@ export class StoreController {
       this.navHistoryPopover !== null ||
       this.mobileTabsOpen ||
       this.findBarOpen ||
-      this.dialog.kind !== 'none';
+      this.dialog.kind !== 'none' ||
+      this.onboardingGateStep !== null;
     this.bridge.setOverlayExpanded(needsFullScreenUi);
   }
 
   handleSystemBack(): boolean {
+    if (this.onboardingGateStep !== null) {
+      return true;
+    }
     if (this.dialog.kind !== 'none') {
       this.closeDialog();
       return true;

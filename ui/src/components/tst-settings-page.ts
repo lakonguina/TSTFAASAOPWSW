@@ -258,7 +258,9 @@ function renderAccountSettings(store: StoreController): TemplateResult {
                   ${cloud.email || 'Signed in with Google'}
                 </div>
                 <div class="cr-row-subtitle" style="white-space:normal;text-wrap:pretty">
-                  Cross-device activity syncs automatically in the background.
+                  ${cloud.desktopFocusNeedsRelogin
+                    ? 'App tracking extension installed. Log out and back into your desktop session once to activate.'
+                    : 'Cross-device activity syncs automatically in the background.'}
                 </div>
               </div>
               <div style="display:flex;gap:8px;flex-shrink:0;flex-wrap:wrap">

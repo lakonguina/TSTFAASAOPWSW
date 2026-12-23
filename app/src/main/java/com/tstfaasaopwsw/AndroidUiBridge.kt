@@ -281,6 +281,10 @@ internal class AndroidUiBridge(
     fun cloudGetStatusJson(): String = FirebaseCloud.getStatusJson(activity)
 
     @JavascriptInterface
+    fun cloudAcceptTermsJson(version: String): String =
+        FirebaseCloud.acceptTerms(activity, version)
+
+    @JavascriptInterface
     fun cloudSignInGoogle() {
         mainHandler.post {
             FirebaseCloud.signInWithGoogle(activity) { statusJson, error ->

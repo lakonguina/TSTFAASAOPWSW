@@ -255,6 +255,10 @@ export interface CloudAccountStatus {
   readonly lastSyncMs: number | null;
   readonly lastSyncError: string | null;
   readonly usageAccessGranted?: boolean;
+  readonly desktopFocusGranted?: boolean;
+  readonly desktopFocusNeedsRelogin?: boolean;
+  readonly termsAcceptedVersion?: string | null;
+  readonly requiredTermsVersion?: string;
   readonly isDefaultBrowser?: boolean;
 }
 

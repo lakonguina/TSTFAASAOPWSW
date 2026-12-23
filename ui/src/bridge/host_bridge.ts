@@ -228,6 +228,8 @@ export interface HostBridge {
     readonly state: 'active' | 'all';
     readonly flush?: boolean;
   }): Promise<CloudActivityOverview>;
+  cloudAcceptTerms(version: string): Promise<CloudAccountStatus | null>;
+  cloudEnableDesktopFocus(): Promise<CloudAccountStatus | null>;
   reportOpenTabs(payload: OpenTabsTelemetryPayload): void;
   openUsageAccessSettings(): Promise<void>;
   setDefaultBrowser(): Promise<boolean>;
@@ -282,6 +284,7 @@ interface AndroidJsInterface {
   setDefaultPermissionJson?(permission: string, setting: string): string;
   resetSitePermissionsJson?(origin: string): string;
   cloudGetStatusJson?(): string;
+  cloudAcceptTermsJson?(version: string): string;
   cloudSignInGoogle?(): void;
   cloudSignOut?(): string;
   cloudUpdatePrefsJson?(patchJson: string): string;
@@ -665,6 +668,12 @@ abstract class BaseHostBridge implements HostBridge {
   }): Promise<CloudActivityOverview> {
     return Promise.reject(new Error('Activity stats unavailable on this host'));
   }
+  cloudAcceptTerms(_version: string): Promise<CloudAccountStatus | null> {
+    return Promise.resolve(null);
+  }
+  cloudEnableDesktopFocus(): Promise<CloudAccountStatus | null> {
+    return Promise.resolve(null);
+  }
   reportOpenTabs(_payload: OpenTabsTelemetryPayload): void {}
   openUsageAccessSettings(): Promise<void> {
     return Promise.resolve();
@@ -995,6 +1004,20 @@ class ElectronHostBridge extends BaseHostBridge {
     );
   }
 
+  override cloudAcceptTerms(
+    version: string,
+  ): Promise<CloudAccountStatus | null> {
+    return this.bridge.invoke<CloudAccountStatus | null>('cloud_accept_terms', {
+      version,
+    });
+  }
+
+  override cloudEnableDesktopFocus(): Promise<CloudAccountStatus | null> {
+    return this.bridge.invoke<CloudAccountStatus | null>(
+      'cloud_enable_desktop_focus',
+    );
+  }
+
   override reportOpenTabs(payload: OpenTabsTelemetryPayload): void {
     this.bridge.send?.('report_open_tabs', payload as unknown as Record<string, unknown>);
   }
@@ -1291,6 +1314,14 @@ class AndroidHostBridge extends BaseHostBridge {
 
   override cloudGetStatus(): Promise<CloudAccountStatus | null> {
     const raw = this.android.cloudGetStatusJson?.();
+    if (!raw) return Promise.resolve(null);
+    return Promise.resolve(JSON.parse(raw) as CloudAccountStatus);
+  }
+
+  override cloudAcceptTerms(
+    version: string,
+  ): Promise<CloudAccountStatus | null> {
+    const raw = this.android.cloudAcceptTermsJson?.(version);
     if (!raw) return Promise.resolve(null);
     return Promise.resolve(JSON.parse(raw) as CloudAccountStatus);
   }

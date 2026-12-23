@@ -33,6 +33,7 @@ import io.sentry.protocol.User
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
+import java.security.MessageDigest
 import java.util.TimeZone
 import java.util.UUID
 import java.util.concurrent.Executors
@@ -51,12 +52,15 @@ object FirebaseCloud {
     private const val PREFS_NAME = "tst_cloud_prefs"
     private const val DEFAULT_API_URL = "https://europe-west1-tstfaasaopwsw.cloudfunctions.net/api"
     private const val WEB_CLIENT_ID = "369149218706-ch8k9oelfh7ncojfrifsn8vgeu8jtco3.apps.googleusercontent.com"
+    private const val REQUIRED_TERMS_VERSION = "2026-12-23"
     private const val KEY_DEVICE_ID = "device_id"
     private const val KEY_API_URL = "api_url"
     private const val KEY_TELEMETRY_ENABLED = "telemetry_enabled"
     private const val KEY_CAPTURE_TITLES = "capture_titles"
     private const val KEY_EXCLUDED_DOMAINS = "excluded_domains"
+    private const val KEY_TERMS_ACCEPTED_VERSION = "terms_accepted_version"
     private const val KEY_LAST_SYNC_MS = "last_sync_ms"
+    private const val KEY_LAST_USAGE_SWEEP_MS = "last_usage_sweep_ms"
 
     private val ioExecutor = Executors.newSingleThreadExecutor()
     @Volatile private var tracker: FfiTelemetryTracker? = null
@@ -145,11 +149,15 @@ object FirebaseCloud {
         }
     }
 
+    private fun isTermsAccepted(context: Context): Boolean =
+        prefs(context).getString(KEY_TERMS_ACCEPTED_VERSION, null) == REQUIRED_TERMS_VERSION
+
     private fun pushConfigToTracker(context: Context, target: FfiTelemetryTracker) {
         val signedIn = isFirebaseReady(context) &&
             runCatching { FirebaseAuth.getInstance().currentUser != null }.getOrDefault(false)
+        val enabled = signedIn && isTermsAccepted(context)
         val cfg = JSONObject()
-            .put("enabled", signedIn)
+            .put("enabled", enabled)
             .put("capturePageTitles", true)
             .put("excludedDomains", JSONArray())
             .toString()
@@ -218,8 +226,24 @@ object FirebaseCloud {
             .put("lastSyncMs", if (lastSync > 0L) lastSync else JSONObject.NULL)
             .put("lastSyncError", lastSyncError ?: JSONObject.NULL)
             .put("usageAccessGranted", AppUsage.hasPermission(appCtx))
+            .put("desktopFocusGranted", true)
+            .put("desktopFocusNeedsRelogin", false)
+            .put("termsAcceptedVersion", p.getString(KEY_TERMS_ACCEPTED_VERSION, null) ?: JSONObject.NULL)
+            .put("requiredTermsVersion", REQUIRED_TERMS_VERSION)
             .put("isDefaultBrowser", isDefaultBrowser(appCtx))
             .toString()
+    }
+
+    fun acceptTerms(context: Context, version: String): String {
+        val appCtx = context.applicationContext
+        val cleanVersion = version.trim().ifEmpty { REQUIRED_TERMS_VERSION }
+        prefs(appCtx).edit()
+            .putString(KEY_TERMS_ACCEPTED_VERSION, cleanVersion)
+            .putBoolean(KEY_TELEMETRY_ENABLED, true)
+            .apply()
+        ensureTracker(appCtx)?.let { pushConfigToTracker(appCtx, it) }
+        ioExecutor.execute { pushProfilePrefs(appCtx) }
+        return getStatusJson(appCtx)
     }
 
     fun signInWithGoogle(activity: Activity, onDone: (String, String?) -> Unit) {
@@ -492,8 +516,14 @@ object FirebaseCloud {
             .put("appVersion", BuildConfig.VERSION_NAME)
             .put("timezone", TimeZone.getDefault().id)
             .toString()
-        runCatching { postJson("$api/v1/devices/register", "POST", token, body) }
-            .onFailure { recordNonFatal(context, it, "cloud_register") }
+        runCatching {
+            val resp = postJson("$api/v1/devices/register", "POST", token, body)
+            val serverTerms = resp.optJSONObject("user")?.optString("termsAcceptedVersion", "").orEmpty()
+            if (serverTerms == REQUIRED_TERMS_VERSION) {
+                prefs(context).edit().putString(KEY_TERMS_ACCEPTED_VERSION, serverTerms).apply()
+                ensureTracker(context)?.let { pushConfigToTracker(context, it) }
+            }
+        }.onFailure { recordNonFatal(context, it, "cloud_register") }
     }
 
     private fun pushProfilePrefs(context: Context) {
@@ -501,47 +531,181 @@ object FirebaseCloud {
         val api = resolvedApiUrl(context)
         if (api.isEmpty()) return
         val token = fetchIdTokenBlocking(context) ?: return
-        val body = JSONObject()
+        val bodyObj = JSONObject()
             .put("timezone", TimeZone.getDefault().id)
-            .put("telemetryEnabled", p.getBoolean(KEY_TELEMETRY_ENABLED, false))
-            .put("capturePageTitles", p.getBoolean(KEY_CAPTURE_TITLES, true))
-            .put("excludedDomains", JSONArray(parseExcluded(p.getString(KEY_EXCLUDED_DOMAINS, "[]"))))
-            .toString()
+            .put("telemetryEnabled", true)
+            .put("capturePageTitles", true)
+            .put("excludedDomains", JSONArray())
+        val acceptedTerms = p.getString(KEY_TERMS_ACCEPTED_VERSION, null)
+        if (!acceptedTerms.isNullOrBlank()) {
+            bodyObj.put("termsAcceptedVersion", acceptedTerms)
+        }
         // Android HttpURLConnection rejects "PATCH" with ProtocolException; backend accepts POST.
-        runCatching { postJson("$api/v1/profile", "POST", token, body) }
+        runCatching { postJson("$api/v1/profile", "POST", token, bodyObj.toString()) }
             .onFailure { recordNonFatal(context, it, "cloud_profile") }
+    }
+
+    private fun sha256Hex32(input: String): String {
+        val digest = MessageDigest.getInstance("SHA-256").digest(input.toByteArray(Charsets.UTF_8))
+        val sb = StringBuilder(32)
+        for (i in 0 until 16) {
+            sb.append(String.format("%02x", digest[i]))
+        }
+        return sb.toString()
+    }
+
+    /**
+     * Incrementally replays Android `UsageEvents` (`ACTIVITY_RESUMED` -> `ACTIVITY_PAUSED`/`STOPPED`)
+     * since the last synced cursor so screen time spent in all external Android apps is captured
+     * accurately even when TSTF is closed in the background.
+     */
+    private fun collectExternalAppUsageEvents(
+        context: Context,
+        sinceMs: Long,
+        nowMs: Long,
+    ): List<JSONObject> {
+        if (!AppUsage.hasPermission(context) || nowMs <= sinceMs + 1000L) return emptyList()
+        val usm = context.getSystemService(Context.USAGE_STATS_SERVICE) as? UsageStatsManager
+            ?: return emptyList()
+        val pm = context.packageManager
+        val devId = deviceId(context)
+        val tz = TimeZone.getDefault().id
+        val selfPkg = context.packageName
+        val labelCache = HashMap<String, String>()
+        val activeStart = HashMap<String, Long>()
+        val out = ArrayList<JSONObject>()
+
+        fun appLabelFor(pkg: String): String = labelCache.getOrPut(pkg) {
+            runCatching {
+                val info = pm.getApplicationInfo(pkg, 0)
+                pm.getApplicationLabel(info).toString().trim()
+            }.getOrDefault("").ifEmpty { pkg }
+        }
+
+        fun emitSplitSegments(pkg: String, startMs: Long, endMs: Long) {
+            if (pkg.isBlank() || pkg == selfPkg) return
+            var cursor = startMs.coerceAtLeast(sinceMs)
+            val clampedEnd = endMs.coerceAtMost(nowMs)
+            if (clampedEnd - cursor < 1000L) return
+            val label = appLabelFor(pkg).take(120)
+            while (cursor < clampedEnd) {
+                val nextHour = ((cursor / 3_600_000L) + 1L) * 3_600_000L
+                val segEnd = minOf(clampedEnd, nextHour)
+                val durSec = ((segEnd - cursor) / 1000L).toInt()
+                if (durSec in 1..86_400) {
+                    val eventId = sha256Hex32("android-usage|$devId|$pkg|$cursor|$segEnd")
+                    out.add(
+                        JSONObject()
+                            .put("eventId", eventId)
+                            .put("schemaVersion", 1)
+                            .put("deviceId", devId)
+                            .put("platform", "android")
+                            .put("kind", "app")
+                            .put("state", "active")
+                            .put("startedAtMs", cursor)
+                            .put("endedAtMs", segEnd)
+                            .put("durationSec", durSec)
+                            .put("timezone", tz)
+                            .put("appId", pkg)
+                            .put("appLabel", label),
+                    )
+                }
+                cursor = segEnd
+            }
+        }
+
+        val events = usm.queryEvents(sinceMs, nowMs)
+        val ev = UsageEvents.Event()
+        while (events.hasNextEvent()) {
+            events.getNextEvent(ev)
+            val pkg = ev.packageName.orEmpty()
+            val ts = ev.timeStamp
+            when (ev.eventType) {
+                UsageEvents.Event.ACTIVITY_RESUMED -> {
+                    if (pkg.isNotEmpty() && pkg != selfPkg) {
+                        activeStart[pkg] = ts
+                    }
+                }
+                UsageEvents.Event.ACTIVITY_PAUSED,
+                UsageEvents.Event.ACTIVITY_STOPPED -> {
+                    val started = activeStart.remove(pkg)
+                    if (started != null && ts > started) {
+                        emitSplitSegments(pkg, started, ts)
+                    }
+                }
+                UsageEvents.Event.SCREEN_NON_INTERACTIVE,
+                UsageEvents.Event.KEYGUARD_SHOWN -> {
+                    for ((openPkg, started) in activeStart) {
+                        if (ts > started) emitSplitSegments(openPkg, started, ts)
+                    }
+                    activeStart.clear()
+                }
+            }
+        }
+        for ((openPkg, started) in activeStart) {
+            if (nowMs > started) emitSplitSegments(openPkg, started, nowMs)
+        }
+        return out
     }
 
     private fun syncBlocking(context: Context) {
         val p = prefs(context)
         val api = resolvedApiUrl(context)
         val t = ensureTracker(context) ?: return
-        if (api.isEmpty()) return
+        if (api.isEmpty() || !isTermsAccepted(context)) return
         val token = fetchIdTokenBlocking(context) ?: return
         runCatching {
             t.flushAll()
             val batchRaw = t.peekBatchJson(500u)
             val events = JSONArray(batchRaw)
-            if (events.length() == 0) {
-                p.edit().putLong(KEY_LAST_SYNC_MS, System.currentTimeMillis()).apply()
-                lastSyncError = null
-                return
+            if (events.length() > 0) {
+                val payload = JSONObject()
+                    .put("deviceId", deviceId(context))
+                    .put("platform", "android")
+                    .put("appVersion", BuildConfig.VERSION_NAME)
+                    .put("osVersion", "Android ${Build.VERSION.RELEASE}")
+                    .put("events", events)
+                    .toString()
+                val resp = postJson("$api/v1/activity/sync", "POST", token, payload)
+                val accepted = resp.optJSONArray("acceptedIds")
+                val ids = if (accepted != null) {
+                    List(accepted.length()) { accepted.optString(it) }
+                } else {
+                    List(events.length()) { events.getJSONObject(it).optString("eventId") }
+                }
+                t.ackEvents(ids)
             }
-            val payload = JSONObject()
-                .put("deviceId", deviceId(context))
-                .put("platform", "android")
-                .put("appVersion", BuildConfig.VERSION_NAME)
-                .put("osVersion", "Android ${Build.VERSION.RELEASE}")
-                .put("events", events)
-                .toString()
-            val resp = postJson("$api/v1/activity/sync", "POST", token, payload)
-            val accepted = resp.optJSONArray("acceptedIds")
-            val ids = if (accepted != null) {
-                List(accepted.length()) { accepted.optString(it) }
-            } else {
-                List(events.length()) { events.getJSONObject(it).optString("eventId") }
+
+            // Sweep external Android app foreground sessions via UsageEvents since last cursor.
+            if (AppUsage.hasPermission(context)) {
+                val nowMs = System.currentTimeMillis()
+                val prevSweep = p.getLong(KEY_LAST_USAGE_SWEEP_MS, 0L)
+                val sinceMs = if (prevSweep > 0L) {
+                    maxOf(prevSweep - 5_000L, nowMs - 7L * 86_400_000L)
+                } else {
+                    nowMs - 24L * 3_600_000L
+                }
+                val externalEvents = collectExternalAppUsageEvents(context, sinceMs, nowMs)
+                var offset = 0
+                while (offset < externalEvents.size) {
+                    val chunk = JSONArray()
+                    val end = minOf(offset + 400, externalEvents.size)
+                    for (i in offset until end) {
+                        chunk.put(externalEvents[i])
+                    }
+                    val extPayload = JSONObject()
+                        .put("deviceId", deviceId(context))
+                        .put("platform", "android")
+                        .put("appVersion", BuildConfig.VERSION_NAME)
+                        .put("osVersion", "Android ${Build.VERSION.RELEASE}")
+                        .put("events", chunk)
+                        .toString()
+                    postJson("$api/v1/activity/sync", "POST", token, extPayload)
+                    offset = end
+                }
+                p.edit().putLong(KEY_LAST_USAGE_SWEEP_MS, nowMs).apply()
             }
-            t.ackEvents(ids)
+
             p.edit().putLong(KEY_LAST_SYNC_MS, System.currentTimeMillis()).apply()
             lastSyncError = null
         }.onFailure { err ->

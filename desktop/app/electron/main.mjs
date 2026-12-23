@@ -2115,6 +2115,14 @@ function registerIpcHandlers() {
     if (!cloudManager) throw new Error('Cloud manager not ready');
     return cloudManager.getStatsOverview(params);
   });
+  ipcMain.handle('tst:cloud_accept_terms', async (_e, { version } = {}) => {
+    if (!cloudManager) throw new Error('Cloud manager not ready');
+    return cloudManager.acceptTerms(version);
+  });
+  ipcMain.handle('tst:cloud_enable_desktop_focus', async () => {
+    if (!cloudManager) throw new Error('Cloud manager not ready');
+    return cloudManager.enableDesktopFocusTracking();
+  });
   ipcMain.handle('tst:set_default_browser', async () => {
     if (!cloudManager) return false;
     return cloudManager.setAsDefaultBrowser();

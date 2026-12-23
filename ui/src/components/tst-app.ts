@@ -44,6 +44,7 @@ import {
   renderTabContextMenu,
 } from './tst-chrome-bars.ts';
 import {renderModalDialog} from './tst-dialogs.ts';
+import {renderOnboardingGate} from './tst-onboarding-gate.ts';
 import {
   renderBlockedPage,
   renderNetworkErrorPage,
@@ -1250,6 +1251,7 @@ export class TstAppElement extends LitElement implements InlineWebviewDriver {
         ${renderNavHistoryPopover(this.store)}
         ${renderMobileTabGrid(this.store)}
         ${renderModalDialog(this.store)}
+        ${renderOnboardingGate(this.store)}
 
         ${this.store.toastMessage
           ? html`<div class="cr-toast">${this.store.toastMessage}</div>`

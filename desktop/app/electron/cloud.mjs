@@ -2,14 +2,19 @@
  * Desktop Firebase Google Sign-In (Firebase Hosting + loopback callback + safeStorage),
  * cross-device activity telemetry coordinator, and Linux default-browser integration.
  */
-import { execFile, spawn } from 'node:child_process';
+import { execFile, execFileSync, spawn } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import * as Sentry from '@sentry/electron/main';
 import { app, powerMonitor, safeStorage, shell } from 'electron';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const REQUIRED_TERMS_VERSION = '2026-12-23';
+const GNOME_EXT_UUID = 'tst-focus-bridge@tstfaasaopwsw.dev';
 
 const DEFAULT_FIREBASE_API_KEY =
   process.env.TST_FIREBASE_API_KEY || 'AIzaSyCl9t39O4izNle7ffinwX0kZ23PEpQmXFA';
@@ -68,6 +73,9 @@ export class DesktopCloudManager {
     this.lastSyncMs = 0;
     this.lastSyncError = null;
     this.queuedEvents = 0;
+    this.desktopFocusGranted = true;
+    this.desktopFocusNeedsRelogin = false;
+    this.#refreshDesktopFocusStatus();
 
     this.sampleTimer = null;
     this.syncTimer = null;
@@ -97,6 +105,7 @@ export class DesktopCloudManager {
       telemetryEnabled: true,
       capturePageTitles: true,
       excludedDomains: [],
+      termsAcceptedVersion: null,
     };
     try {
       const parsed = JSON.parse(fs.readFileSync(this.prefsPath, 'utf8'));
@@ -108,10 +117,165 @@ export class DesktopCloudManager {
         telemetryEnabled: true,
         capturePageTitles: true,
         excludedDomains: [],
+        termsAcceptedVersion:
+          typeof parsed.termsAcceptedVersion === 'string' &&
+          parsed.termsAcceptedVersion.trim()
+            ? parsed.termsAcceptedVersion.trim()
+            : null,
       };
     } catch {
       return defaults;
     }
+  }
+
+  isTermsAccepted() {
+    return this.prefs.termsAcceptedVersion === REQUIRED_TERMS_VERSION;
+  }
+
+  #isGnomeWayland() {
+    return (
+      process.platform === 'linux' &&
+      process.env.XDG_SESSION_TYPE === 'wayland' &&
+      String(process.env.XDG_CURRENT_DESKTOP || '').toLowerCase().includes('gnome')
+    );
+  }
+
+  #gnomeExtensionTargetDir() {
+    return path.join(
+      process.env.XDG_DATA_HOME || path.join(os.homedir(), '.local', 'share'),
+      'gnome-shell',
+      'extensions',
+      GNOME_EXT_UUID,
+    );
+  }
+
+  #gnomeExtensionSourceDir() {
+    const candidates = [
+      path.join(process.resourcesPath || '', 'gnome-focus-extension'),
+      path.resolve(__dirname, '../../packaging/gnome-focus-extension'),
+    ];
+    return candidates.find((dir) => fs.existsSync(path.join(dir, 'metadata.json'))) || null;
+  }
+
+  #refreshDesktopFocusStatus() {
+    if (!this.#isGnomeWayland()) {
+      this.desktopFocusGranted = true;
+      this.desktopFocusNeedsRelogin = false;
+      return;
+    }
+    const targetDir = this.#gnomeExtensionTargetDir();
+    const installed =
+      fs.existsSync(path.join(targetDir, 'metadata.json')) &&
+      fs.existsSync(path.join(targetDir, 'extension.js'));
+    if (!installed) {
+      this.desktopFocusGranted = false;
+      this.desktopFocusNeedsRelogin = false;
+      return;
+    }
+    let enabledInSettings = false;
+    let activeNow = fs.existsSync(this.gnomeFocusPath);
+    try {
+      const enabledOut = execFileSync(
+        'gsettings',
+        ['get', 'org.gnome.shell', 'enabled-extensions'],
+        { encoding: 'utf8', timeout: 2000 },
+      );
+      enabledInSettings = enabledOut.includes(GNOME_EXT_UUID);
+    } catch {}
+    try {
+      const infoOut = execFileSync(
+        'gnome-extensions',
+        ['info', GNOME_EXT_UUID],
+        { encoding: 'utf8', timeout: 2000 },
+      );
+      if (/State:\s*(ENABLED|ACTIVE)/i.test(infoOut)) {
+        activeNow = true;
+        enabledInSettings = true;
+      }
+    } catch {}
+    this.desktopFocusGranted = installed && (enabledInSettings || activeNow);
+    this.desktopFocusNeedsRelogin = this.desktopFocusGranted && !activeNow;
+  }
+
+  async enableDesktopFocusTracking() {
+    if (!this.#isGnomeWayland()) {
+      this.desktopFocusGranted = true;
+      this.desktopFocusNeedsRelogin = false;
+      return this.getStatus();
+    }
+    const srcDir = this.#gnomeExtensionSourceDir();
+    if (!srcDir) {
+      throw new Error('GNOME focus extension assets not found in this build');
+    }
+    const dstDir = this.#gnomeExtensionTargetDir();
+    fs.mkdirSync(dstDir, { recursive: true });
+    for (const file of ['metadata.json', 'extension.js']) {
+      fs.copyFileSync(path.join(srcDir, file), path.join(dstDir, file));
+    }
+
+    await new Promise((resolve) => {
+      execFile('gnome-extensions', ['enable', GNOME_EXT_UUID], { timeout: 3000 }, () =>
+        resolve(),
+      );
+    });
+
+    // Ensure UUID is also present in gsettings enabled-extensions so GNOME Shell activates
+    // it immediately on next login even if the running Wayland session hadn't scanned dstDir yet.
+    try {
+      const raw = execFileSync(
+        'gsettings',
+        ['get', 'org.gnome.shell', 'enabled-extensions'],
+        { encoding: 'utf8', timeout: 2000 },
+      ).trim();
+      if (!raw.includes(GNOME_EXT_UUID)) {
+        const list = raw === '@as []' || raw === '[]'
+          ? `['${GNOME_EXT_UUID}']`
+          : raw.replace(/\]\s*$/, `, '${GNOME_EXT_UUID}']`);
+        execFileSync('gsettings', ['set', 'org.gnome.shell', 'enabled-extensions', list], {
+          timeout: 2000,
+        });
+      }
+    } catch {}
+
+    this.#refreshDesktopFocusStatus();
+    const status = this.getStatus();
+    this.onStatusChange?.(status);
+    return status;
+  }
+
+  async acceptTerms(version = REQUIRED_TERMS_VERSION) {
+    const clean = String(version || REQUIRED_TERMS_VERSION).trim() || REQUIRED_TERMS_VERSION;
+    this.prefs.termsAcceptedVersion = clean;
+    this.prefs.telemetryEnabled = true;
+    this.prefs.capturePageTitles = true;
+    this.#savePrefs();
+    await this.pushConfigToDaemon().catch(() => {});
+
+    const api = this.apiBaseUrl();
+    if (this.auth && api) {
+      try {
+        const token = await this.getFreshIdToken();
+        await fetch(`${api}/v1/profile`, {
+          method: 'POST',
+          headers: {
+            'content-type': 'application/json',
+            authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify({
+            timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC',
+            telemetryEnabled: true,
+            capturePageTitles: true,
+            excludedDomains: [],
+            termsAcceptedVersion: clean,
+          }),
+        });
+      } catch (err) {
+        Sentry.captureException(err, { tags: { area: 'cloud_terms' } });
+      }
+    }
+    const status = this.getStatus();
+    this.onStatusChange?.(status);
+    return status;
   }
 
   #savePrefs() {
@@ -196,19 +360,24 @@ export class DesktopCloudManager {
   }
 
   getStatus() {
+    this.#refreshDesktopFocusStatus();
     return {
       signedIn: Boolean(this.auth),
       uid: this.auth?.uid ?? null,
       email: this.auth?.email ?? null,
       deviceId: this.deviceId,
       apiUrl: this.apiBaseUrl(),
-      telemetryEnabled: this.prefs.telemetryEnabled,
-      capturePageTitles: this.prefs.capturePageTitles,
-      excludedDomains: this.prefs.excludedDomains,
+      telemetryEnabled: Boolean(this.auth && this.isTermsAccepted()),
+      capturePageTitles: true,
+      excludedDomains: [],
       queuedEvents: this.queuedEvents,
       lastSyncMs: this.lastSyncMs || null,
       lastSyncError: this.lastSyncError,
       usageAccessGranted: true,
+      desktopFocusGranted: this.desktopFocusGranted,
+      desktopFocusNeedsRelogin: this.desktopFocusNeedsRelogin,
+      termsAcceptedVersion: this.prefs.termsAcceptedVersion,
+      requiredTermsVersion: REQUIRED_TERMS_VERSION,
       isDefaultBrowser: this.isDefaultBrowser(),
     };
   }
@@ -255,9 +424,9 @@ export class DesktopCloudManager {
       op: 'set_telemetry_config',
       device_id: this.deviceId,
       config: {
-        enabled: Boolean(this.auth && this.prefs.telemetryEnabled),
-        capturePageTitles: this.prefs.capturePageTitles,
-        excludedDomains: this.prefs.excludedDomains,
+        enabled: Boolean(this.auth && this.isTermsAccepted()),
+        capturePageTitles: true,
+        excludedDomains: [],
       },
     });
     if (typeof resp?.queued_count === 'number') {
@@ -517,10 +686,13 @@ export class DesktopCloudManager {
       }
       const json = await res.json().catch(() => null);
       if (json?.user) {
-        this.prefs.telemetryEnabled = Boolean(json.user.telemetryEnabled);
-        this.prefs.capturePageTitles = json.user.capturePageTitles !== false;
-        if (Array.isArray(json.user.excludedDomains)) {
-          this.prefs.excludedDomains = json.user.excludedDomains;
+        this.prefs.telemetryEnabled = true;
+        this.prefs.capturePageTitles = true;
+        if (
+          typeof json.user.termsAcceptedVersion === 'string' &&
+          json.user.termsAcceptedVersion.trim()
+        ) {
+          this.prefs.termsAcceptedVersion = json.user.termsAcceptedVersion.trim();
         }
         this.#savePrefs();
         await this.pushConfigToDaemon().catch(() => {});
@@ -541,11 +713,33 @@ export class DesktopCloudManager {
         };
       }
     } catch {}
+
+    // Fallback for X11 sessions via `xprop` when GNOME Wayland extension is not applicable.
+    if (process.platform === 'linux' && process.env.DISPLAY && !this.#isGnomeWayland()) {
+      try {
+        const rootOut = execFileSync('xprop', ['-root', '_NET_ACTIVE_WINDOW'], {
+          encoding: 'utf8',
+          timeout: 800,
+        });
+        const winIdMatch = rootOut.match(/0x[0-9a-fA-F]+/);
+        if (winIdMatch && winIdMatch[0] !== '0x0') {
+          const clsOut = execFileSync('xprop', ['-id', winIdMatch[0], 'WM_CLASS'], {
+            encoding: 'utf8',
+            timeout: 800,
+          });
+          const quoted = [...clsOut.matchAll(/"([^"]+)"/g)].map((m) => m[1]);
+          const cls = quoted[quoted.length - 1] || quoted[0] || '';
+          if (cls.trim()) {
+            return { appId: cls.trim().toLowerCase(), appLabel: cls.trim() };
+          }
+        }
+      } catch {}
+    }
     return null;
   }
 
   async sampleNow() {
-    if (!this.auth || !this.prefs.telemetryEnabled) return;
+    if (!this.auth || !this.isTermsAccepted()) return;
     let isIdle = false;
     try {
       isIdle = powerMonitor.getSystemIdleTime() >= IDLE_THRESHOLD_SECS;
@@ -577,7 +771,7 @@ export class DesktopCloudManager {
 
   async syncNow() {
     const api = this.apiBaseUrl();
-    if (!this.auth || !api) {
+    if (!this.auth || !api || !this.isTermsAccepted()) {
       return this.getStatus();
     }
     try {
