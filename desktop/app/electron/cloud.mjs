@@ -75,7 +75,8 @@ export class DesktopCloudManager {
     this.queuedEvents = 0;
     this.desktopFocusGranted = true;
     this.desktopFocusNeedsRelogin = false;
-    this.#refreshDesktopFocusStatus();
+    this.focusStatusCheckedAtMs = 0;
+    this.#refreshDesktopFocusStatus(true);
 
     this.sampleTimer = null;
     this.syncTimer = null;
@@ -166,12 +167,17 @@ export class DesktopCloudManager {
     return candidates.find((dir) => fs.existsSync(path.join(dir, 'metadata.json'))) || null;
   }
 
-  #refreshDesktopFocusStatus() {
+  #refreshDesktopFocusStatus(force = false) {
     if (!this.#isGnomeWayland()) {
       this.desktopFocusGranted = true;
       this.desktopFocusNeedsRelogin = false;
       return;
     }
+    const now = Date.now();
+    if (!force && this.desktopFocusGranted && !this.desktopFocusNeedsRelogin && now - this.focusStatusCheckedAtMs < 30_000) {
+      return;
+    }
+    this.focusStatusCheckedAtMs = now;
     const targetDir = this.#gnomeExtensionTargetDir();
     const installed =
       fs.existsSync(path.join(targetDir, 'metadata.json')) &&
@@ -246,7 +252,7 @@ export class DesktopCloudManager {
       }
     } catch {}
 
-    this.#refreshDesktopFocusStatus();
+    this.#refreshDesktopFocusStatus(true);
     const status = this.getStatus();
     this.onStatusChange?.(status);
     return status;
@@ -725,7 +731,15 @@ export class DesktopCloudManager {
     }
   }
 
-  #readExternalFocusedApp() {
+  #execFileText(bin, args, timeout = 800) {
+    return new Promise((resolve) => {
+      execFile(bin, args, { encoding: 'utf8', timeout }, (err, stdout) => {
+        resolve(err ? '' : String(stdout || ''));
+      });
+    });
+  }
+
+  async #readExternalFocusedApp() {
     try {
       const raw = JSON.parse(fs.readFileSync(this.gnomeFocusPath, 'utf8'));
       if (raw && typeof raw.appId === 'string' && raw.appId.trim()) {
@@ -736,19 +750,13 @@ export class DesktopCloudManager {
       }
     } catch {}
 
-    // Fallback for X11 sessions via `xprop` when GNOME Wayland extension is not applicable.
+    // Non-blocking fallback for X11 sessions via `xprop` when GNOME Wayland extension is not applicable.
     if (process.platform === 'linux' && process.env.DISPLAY && !this.#isGnomeWayland()) {
       try {
-        const rootOut = execFileSync('xprop', ['-root', '_NET_ACTIVE_WINDOW'], {
-          encoding: 'utf8',
-          timeout: 800,
-        });
+        const rootOut = await this.#execFileText('xprop', ['-root', '_NET_ACTIVE_WINDOW']);
         const winIdMatch = rootOut.match(/0x[0-9a-fA-F]+/);
         if (winIdMatch && winIdMatch[0] !== '0x0') {
-          const clsOut = execFileSync('xprop', ['-id', winIdMatch[0], 'WM_CLASS'], {
-            encoding: 'utf8',
-            timeout: 800,
-          });
+          const clsOut = await this.#execFileText('xprop', ['-id', winIdMatch[0], 'WM_CLASS']);
           const quoted = [...clsOut.matchAll(/"([^"]+)"/g)].map((m) => m[1]);
           const cls = quoted[quoted.length - 1] || quoted[0] || '';
           if (cls.trim()) {
@@ -773,7 +781,7 @@ export class DesktopCloudManager {
     const isTstFocused = Boolean(winState?.isFocused);
     const activeApp = isTstFocused
       ? { appId: 'tstfaasaopwsw', appLabel: 'TSTFAASAOPWSW' }
-      : this.#readExternalFocusedApp();
+      : await this.#readExternalFocusedApp();
 
     const sample = {
       isUserIdle: isIdle,

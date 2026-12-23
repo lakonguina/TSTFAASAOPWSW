@@ -241,6 +241,7 @@ export class StoreController {
   activityFilter = '';
   hoveredDailyIndex: number | null = null;
   hoveredHourlyIndex: number | null = null;
+  private activityLoadSeq = 0;
 
   // Modal dialog & ephemeral feedback
   dialog: ModalDialogState = {kind: 'none'};
@@ -988,24 +989,45 @@ export class StoreController {
       this.notify();
       return;
     }
+    const seq = ++this.activityLoadSeq;
+    const params = {
+      days: this.activityDays,
+      platform: this.activityPlatform,
+      state: this.activityState,
+    };
     this.activityLoading = true;
     this.activityError = '';
     this.hoveredDailyIndex = null;
     this.hoveredHourlyIndex = null;
     this.notify();
     try {
-      this.activityOverview = await this.bridge.cloudGetStatsOverview({
-        days: this.activityDays,
-        platform: this.activityPlatform,
-        state: this.activityState,
-        flush: Boolean(options?.flush),
+      // Stale-while-revalidate: fetch existing BigQuery stats immediately (~0.5s) before any slow flush.
+      const quick = await this.bridge.cloudGetStatsOverview({
+        ...params,
+        flush: false,
       });
+      if (seq !== this.activityLoadSeq) return;
+      this.activityOverview = quick;
+      if (!options?.flush) {
+        return;
+      }
+      this.notify();
+      // Background flush + refresh so freshly recorded segments appear without blocking initial render.
+      const fresh = await this.bridge.cloudGetStatsOverview({
+        ...params,
+        flush: true,
+      });
+      if (seq !== this.activityLoadSeq) return;
+      this.activityOverview = fresh;
     } catch (err) {
+      if (seq !== this.activityLoadSeq) return;
       this.activityError =
         err instanceof Error ? err.message : 'Failed to load activity stats';
     } finally {
-      this.activityLoading = false;
-      this.notify();
+      if (seq === this.activityLoadSeq) {
+        this.activityLoading = false;
+        this.notify();
+      }
     }
   }
 
