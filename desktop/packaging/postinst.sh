@@ -1,5 +1,5 @@
 #!/bin/bash
-# Post-installation script for the TSTFAASAOPWSW Debian package.
+# Post-installation script for the Dorabora Debian package.
 # Sets up the Electron launcher symlink, Chromium sandbox / AppArmor profile,
 # and registers + starts the privileged systemd enforcement daemon.
 
@@ -39,17 +39,17 @@ if apparmor_status --enabled > /dev/null 2>&1; then
   fi
 fi
 
-if [ -e /usr/bin/tst_daemon ]; then
-  chmod 0755 /usr/bin/tst_daemon || true
+if [ -e /usr/bin/dorabora_daemon ]; then
+  chmod 0755 /usr/bin/dorabora_daemon || true
 fi
-if [ -e '/opt/${sanitizedProductName}/resources/tst_daemon' ]; then
-  chmod 0755 '/opt/${sanitizedProductName}/resources/tst_daemon' || true
+if [ -e '/opt/${sanitizedProductName}/resources/dorabora_daemon' ]; then
+  chmod 0755 '/opt/${sanitizedProductName}/resources/dorabora_daemon' || true
 fi
 
 if [ -d /run/systemd/system ] && command -v systemctl >/dev/null 2>&1; then
   systemctl daemon-reload || true
-  systemctl enable tstfaasaopwsw-daemon.service || true
-  systemctl restart tstfaasaopwsw-daemon.service || true
+  systemctl enable dorabora-daemon.service || true
+  systemctl restart dorabora-daemon.service || true
 fi
 
 exit 0

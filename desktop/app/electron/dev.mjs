@@ -1,6 +1,6 @@
 /**
  * 1-command local DEV launcher (`pnpm --dir desktop/app dev`):
- * 1. Compiles `tst_daemon` (debug)
+ * 1. Compiles `dorabora_daemon` (debug)
  * 2. Starts Vite HMR dev server on the shared `ui/` package (`http://127.0.0.1:5173`)
  * 3. Launches Electron in isolated DEV sandbox mode (`≤30s` max reflection delay)
  */
@@ -15,7 +15,7 @@ const appDir = path.resolve(__dirname, '..');
 const repoRoot = path.resolve(appDir, '../..');
 const uiDir = path.resolve(repoRoot, 'ui');
 
-const cargo = spawnSync('cargo', ['build', '-p', 'tst_daemon'], {
+const cargo = spawnSync('cargo', ['build', '-p', 'dorabora_daemon'], {
   cwd: repoRoot,
   stdio: 'inherit',
 });
@@ -59,7 +59,7 @@ const electron = spawn(electronBin, ['.', '--ozone-platform-hint=auto'], {
   env: {
     ...process.env,
     ELECTRON_OZONE_PLATFORM_HINT: 'auto',
-    TST_DEV_URL: 'http://127.0.0.1:5173',
+    DORABORA_DEV_URL: 'http://127.0.0.1:5173',
   },
   stdio: 'inherit',
 });

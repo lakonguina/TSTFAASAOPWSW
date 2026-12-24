@@ -26,7 +26,7 @@ export type SearchEngineId =
 /** Browser startup behavior preference. */
 export type StartupMode = 'restore' | 'newtab';
 
-/** Internal `tst://` browser pages (analogous to `chrome://`). */
+/** Internal `dorabora://` browser pages (analogous to `chrome://`). */
 export type InternalPageKind =
   | 'newtab'
   | 'blocking'
@@ -36,7 +36,7 @@ export type InternalPageKind =
   | 'downloads'
   | 'settings';
 
-/** Dedicated subpage sections inside `tst://settings`. */
+/** Dedicated subpage sections inside `dorabora://settings`. */
 export type SettingsSection =
   | 'account'
   | 'search'
@@ -80,7 +80,7 @@ export interface ServiceDef {
   readonly domain: string | null;
 }
 
-/** Hideable cosmetic element backed by a bundled CSS/JS rule in `tst_core`. */
+/** Hideable cosmetic element backed by a bundled CSS/JS rule in `dorabora_core`. */
 export interface ElementRule {
   readonly site: string;
   readonly name: string;
@@ -148,7 +148,7 @@ export interface TickOutcome {
   readonly url_now_blocked: boolean;
 }
 
-/** Immutable snapshot of core state serialized by `tst_core` (snake_case). */
+/** Immutable snapshot of core state serialized by `dorabora_core` (snake_case). */
 export interface Snapshot {
   readonly delay_minutes: number;
   readonly pending_delay: readonly [number, number] | null;

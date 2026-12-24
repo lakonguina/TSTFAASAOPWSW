@@ -1,5 +1,5 @@
 [package]
-name = "tst_core"
+name = "dorabora_core"
 version.workspace = true
 edition.workspace = true
 

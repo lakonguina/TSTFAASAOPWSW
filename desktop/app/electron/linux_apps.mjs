@@ -228,10 +228,10 @@ function tokenizeDesktopExec(execRaw) {
 function parseExecBasename(execRaw) {
   const tokens = tokenizeDesktopExec(execRaw);
   const ignored = new Set([
-    'tst-desktop',
-    'tst_daemon',
-    'tstfaasaopwsw',
-    'tstfaasaopwsw-desktop',
+    'dorabora',
+    'dorabora_daemon',
+    'dorabora',
+    'dorabora-desktop',
     'electron',
     'env',
     'sh',

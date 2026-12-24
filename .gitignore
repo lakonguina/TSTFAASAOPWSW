@@ -14,7 +14,7 @@
 /core-ffi/generated/
 /app/src/main/jniLibs/
 /app/src/main/assets/ui/
-/app/src/main/java/com/tstfaasaopwsw/core/tst_core_ffi.kt
+/app/src/main/java/com/dorabora/core/dorabora_core_ffi.kt
 /ui/node_modules/
 /ui/dist/
 /ui/.vite/

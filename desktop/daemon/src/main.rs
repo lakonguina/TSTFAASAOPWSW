@@ -1,6 +1,6 @@
-//! TSTFAASAOPWSW Linux daemon entry point.
+//! Dorabora Linux daemon entry point.
 //!
-//! Runs a Unix socket IPC server backed by `tst_core::Store`, a local UDP DNS filter,
+//! Runs a Unix socket IPC server backed by `dorabora_core::Store`, a local UDP DNS filter,
 //! an authenticated exempt proxy for the embedded browser, Linux app usage metering,
 //! and 24-hour blocklist auto-refresh.
 
@@ -11,52 +11,52 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
-use tst_core::Store;
-use tst_daemon::blocklists::refresh_due_blocklists;
-use tst_daemon::dns::start_dns_filter;
-use tst_daemon::enforcer::LinuxEnforcer;
-use tst_daemon::proxy::start_browser_proxy;
-use tst_daemon::updater::{
+use dorabora_core::Store;
+use dorabora_daemon::blocklists::refresh_due_blocklists;
+use dorabora_daemon::dns::start_dns_filter;
+use dorabora_daemon::enforcer::LinuxEnforcer;
+use dorabora_daemon::proxy::start_browser_proxy;
+use dorabora_daemon::updater::{
     check_and_apply_deb_update, installed_deb_version, UPDATE_CHECK_INTERVAL_SECS,
 };
-use tst_daemon::usage::meter_running_apps;
-use tst_daemon::{bind_socket, handle_connection, DaemonState, DEV_MAX_DELAY_SECS};
+use dorabora_daemon::usage::meter_running_apps;
+use dorabora_daemon::{bind_socket, handle_connection, DaemonState, DEV_MAX_DELAY_SECS};
 
 const TICK_INTERVAL_SECS: u64 = 5;
 const REFRESH_CHECK_EVERY_TICKS: u64 = 60; // check 24h refresh due every ~5 min
 const UPDATE_CHECK_EVERY_TICKS: u64 = UPDATE_CHECK_INTERVAL_SECS / TICK_INTERVAL_SECS; // every 6h
 
 fn default_state_path() -> PathBuf {
-    if let Ok(p) = env::var("TST_STATE_PATH") {
+    if let Ok(p) = env::var("DORABORA_STATE_PATH") {
         return PathBuf::from(p);
     }
     if env::var("USER").as_deref() == Ok("root") || env::var("HOME").as_deref() == Ok("/root") {
-        return PathBuf::from("/var/lib/tstfaasaopwsw/state.json");
+        return PathBuf::from("/var/lib/dorabora/state.json");
     }
     if let Ok(home) = env::var("HOME") {
-        return PathBuf::from(home).join(".local/share/tstfaasaopwsw/state.json");
+        return PathBuf::from(home).join(".local/share/dorabora/state.json");
     }
-    PathBuf::from("/var/lib/tstfaasaopwsw/state.json")
+    PathBuf::from("/var/lib/dorabora/state.json")
 }
 
 fn default_socket_path() -> PathBuf {
-    if let Ok(p) = env::var("TST_SOCKET_PATH") {
+    if let Ok(p) = env::var("DORABORA_SOCKET_PATH") {
         return PathBuf::from(p);
     }
     if env::var("USER").as_deref() == Ok("root") || env::var("HOME").as_deref() == Ok("/root") {
-        return PathBuf::from("/run/tstfaasaopwsw/daemon.sock");
+        return PathBuf::from("/run/dorabora/daemon.sock");
     }
     if let Ok(runtime) = env::var("XDG_RUNTIME_DIR") {
-        return PathBuf::from(runtime).join("tstfaasaopwsw.sock");
+        return PathBuf::from(runtime).join("dorabora.sock");
     }
-    PathBuf::from("/run/tstfaasaopwsw/daemon.sock")
+    PathBuf::from("/run/dorabora/daemon.sock")
 }
 
 fn main() -> std::io::Result<()> {
-    let dev_sandbox = env::var("TST_DEV_SANDBOX")
+    let dev_sandbox = env::var("DORABORA_DEV_SANDBOX")
         .map(|v| v == "1")
         .unwrap_or(false);
-    let sentry_dsn = env::var("TST_SENTRY_DSN")
+    let sentry_dsn = env::var("DORABORA_SENTRY_DSN")
         .ok()
         .filter(|s| !s.trim().is_empty())
         .or_else(|| {
@@ -68,19 +68,21 @@ fn main() -> std::io::Result<()> {
         });
     let _sentry_guard = sentry_dsn.map(|dsn| {
         let mut opts = sentry::ClientOptions::default();
-        opts.release = Some(format!("tst-daemon@{}", env!("CARGO_PKG_VERSION")).into());
+        opts.release = Some(format!("dorabora-daemon@{}", env!("CARGO_PKG_VERSION")).into());
         opts.environment = Some(if dev_sandbox { "dev" } else { "production" }.into());
         opts.attach_stacktrace = true;
         sentry::init((dsn, opts))
     });
     let state_path = default_state_path();
     let socket_path = default_socket_path();
-    let dry_run = env::var("TST_DRY_RUN").map(|v| v == "1").unwrap_or(true);
-    let parent_pid = env::var("TST_PARENT_PID")
+    let dry_run = env::var("DORABORA_DRY_RUN")
+        .map(|v| v == "1")
+        .unwrap_or(true);
+    let parent_pid = env::var("DORABORA_PARENT_PID")
         .ok()
         .and_then(|s| s.parse::<u32>().ok());
-    let hosts_path = env::var("TST_HOSTS_PATH").ok().map(PathBuf::from);
-    let nft_enabled = env::var("TST_NFT_ENABLED")
+    let hosts_path = env::var("DORABORA_HOSTS_PATH").ok().map(PathBuf::from);
+    let nft_enabled = env::var("DORABORA_NFT_ENABLED")
         .map(|v| v == "1")
         .unwrap_or(false);
 
@@ -96,16 +98,16 @@ fn main() -> std::io::Result<()> {
 
     let mut enforcer = LinuxEnforcer::new(dry_run, hosts_path);
 
-    if let Ok(dns_addr_str) = env::var("TST_DNS_LISTEN") {
+    if let Ok(dns_addr_str) = env::var("DORABORA_DNS_LISTEN") {
         if let Ok(dns_addr) = dns_addr_str.parse::<SocketAddr>() {
-            let upstream: SocketAddr = env::var("TST_DNS_UPSTREAM")
+            let upstream: SocketAddr = env::var("DORABORA_DNS_UPSTREAM")
                 .ok()
                 .and_then(|s| s.parse().ok())
                 .unwrap_or_else(|| "1.1.1.1:53".parse().expect("valid default upstream DNS"));
             match start_dns_filter(dns_addr, upstream) {
                 Ok(handle) => {
                     eprintln!(
-                        "tst_daemon DNS filter listening on {} (upstream: {}, nft: {})",
+                        "dorabora_daemon DNS filter listening on {} (upstream: {}, nft: {})",
                         handle.listen_addr(),
                         upstream,
                         nft_enabled && !dry_run
@@ -124,7 +126,7 @@ fn main() -> std::io::Result<()> {
     ));
 
     // Start exempt authenticated HTTP/CONNECT proxy for the embedded browser when configured.
-    let _proxy_guard = env::var("TST_PROXY_LISTEN")
+    let _proxy_guard = env::var("DORABORA_PROXY_LISTEN")
         .ok()
         .and_then(|s| s.parse::<SocketAddr>().ok())
         .and_then(|addr| match start_browser_proxy(addr, Arc::clone(&state)) {
@@ -133,7 +135,7 @@ fn main() -> std::io::Result<()> {
                     guard.set_proxy_url(Some(handle.proxy_url()));
                 }
                 eprintln!(
-                    "tst_daemon browser proxy listening on {}",
+                    "dorabora_daemon browser proxy listening on {}",
                     handle.listen_addr()
                 );
                 Some(handle)
@@ -163,7 +165,7 @@ fn main() -> std::io::Result<()> {
             if !dry_run {
                 let cur = installed_deb_version(env!("CARGO_PKG_VERSION"));
                 let outcome = check_and_apply_deb_update(&cur, &update_dir, dry_run);
-                eprintln!("tst_daemon auto-update check: {}", outcome.summary());
+                eprintln!("dorabora_daemon auto-update check: {}", outcome.summary());
             }
         });
     }
@@ -182,7 +184,7 @@ fn main() -> std::io::Result<()> {
             if let Some(ppid) = parent_pid {
                 if !PathBuf::from(format!("/proc/{ppid}")).exists() {
                     if let Ok(mut guard) = bg_state.lock() {
-                        guard.telemetry.flush_all(tst_core::time::now_ms());
+                        guard.telemetry.flush_all(dorabora_core::time::now_ms());
                         let _ = guard.telemetry.save_queue(&guard.telemetry_queue_path);
                         if guard.usage_dirty {
                             let _ = guard.store.save_to_file(&guard.state_path);
@@ -200,7 +202,9 @@ fn main() -> std::io::Result<()> {
                 } else {
                     meter_running_apps(&mut guard.store, TICK_INTERVAL_SECS as i32)
                 };
-                let (_, matured_actions) = guard.store.mature_with_events(tst_core::time::now_ms());
+                let (_, matured_actions) = guard
+                    .store
+                    .mature_with_events(dorabora_core::time::now_ms());
                 let matured = !matured_actions.is_empty();
                 if matured {
                     guard.record_matured_rule_changes(&matured_actions);
@@ -226,7 +230,7 @@ fn main() -> std::io::Result<()> {
                 thread::spawn(move || {
                     let cur = installed_deb_version(env!("CARGO_PKG_VERSION"));
                     let outcome = check_and_apply_deb_update(&cur, &dir, dry_run);
-                    eprintln!("tst_daemon auto-update check: {}", outcome.summary());
+                    eprintln!("dorabora_daemon auto-update check: {}", outcome.summary());
                 });
             }
         }
@@ -242,12 +246,12 @@ fn main() -> std::io::Result<()> {
             thread::sleep(Duration::from_secs(1));
             bg_tick = bg_tick.wrapping_add(1);
             let cached_locked = if bg_tick == 1 || bg_tick.is_multiple_of(10) {
-                tst_daemon::context::probe_loginctl_locked()
+                dorabora_daemon::context::probe_loginctl_locked()
             } else {
                 None
             };
             let cached_bt = if bg_tick == 1 || bg_tick.is_multiple_of(30) {
-                Some(tst_daemon::context::probe_connected_bluetooth_devices())
+                Some(dorabora_daemon::context::probe_connected_bluetooth_devices())
             } else {
                 None
             };
@@ -259,7 +263,7 @@ fn main() -> std::io::Result<()> {
 
     let listener = bind_socket(&socket_path)?;
     eprintln!(
-        "tst_daemon listening on {} (state: {}, dry_run: {})",
+        "dorabora_daemon listening on {} (state: {}, dry_run: {})",
         socket_path.display(),
         state_path.display(),
         dry_run

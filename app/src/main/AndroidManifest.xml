@@ -27,9 +27,11 @@
 
     <application
         android:allowBackup="false"
+        android:icon="@mipmap/ic_launcher"
+        android:roundIcon="@mipmap/ic_launcher_round"
         android:label="@string/app_name"
         android:supportsRtl="true"
-        android:theme="@style/Theme.Forcelist">
+        android:theme="@style/Theme.Dorabora">
 
         <!-- Sentry is initialized programmatically in FirebaseCloud.initObservability()
              only when BuildConfig.SENTRY_DSN is configured (safe for open-source forks). -->
@@ -88,7 +90,7 @@
             android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
-                <action android:name="com.tstfaasaopwsw.TICK" />
+                <action android:name="com.dorabora.TICK" />
             </intent-filter>
         </receiver>
 
@@ -115,7 +117,7 @@
         </service>
 
         <service
-            android:name=".TstNotificationListener"
+            android:name=".DoraboraNotificationListener"
             android:label="@string/app_name"
             android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE"
             android:exported="true">

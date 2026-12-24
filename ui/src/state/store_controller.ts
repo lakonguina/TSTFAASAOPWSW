@@ -68,7 +68,7 @@ import {
   unwrapViewSource,
 } from '../utils/url.ts';
 
-/** Interface exposed by `<tst-app>` to drive inline Electron `<webview>` tags. */
+/** Interface exposed by `<dorabora-app>` to drive inline Electron `<webview>` tags. */
 export interface InlineWebviewDriver {
   navigate(tabId: string, url: string): void;
   navAction(tabId: string, action: 'back' | 'forward' | 'reload' | 'stop'): void;
@@ -97,13 +97,13 @@ export const CHROME_DEVICE_PRESETS: readonly DevicePreset[] = [
 
 export type StateListener = () => void;
 
-const STORAGE_THEME_SEED = 'tst.themeSeed';
-const STORAGE_COLOR_MODE = 'tst.colorMode';
-const STORAGE_SEARCH_ENGINE = 'tst.searchEngine';
-const STORAGE_STARTUP_MODE = 'tst.startupMode';
-const STORAGE_BOOKMARKS_BAR = 'tst.bookmarksBar';
-const STORAGE_ASK_DOWNLOAD_PATH = 'tst.askDownloadPath';
-const STORAGE_DEVTOOLS_WIDTH = 'tst.devtoolsWidth';
+const STORAGE_THEME_SEED = 'dorabora.themeSeed';
+const STORAGE_COLOR_MODE = 'dorabora.colorMode';
+const STORAGE_SEARCH_ENGINE = 'dorabora.searchEngine';
+const STORAGE_STARTUP_MODE = 'dorabora.startupMode';
+const STORAGE_BOOKMARKS_BAR = 'dorabora.bookmarksBar';
+const STORAGE_ASK_DOWNLOAD_PATH = 'dorabora.askDownloadPath';
+const STORAGE_DEVTOOLS_WIDTH = 'dorabora.devtoolsWidth';
 
 const VALID_SEEDS: ReadonlySet<string> = new Set([
   'sage',
@@ -136,7 +136,7 @@ export class StoreController {
     devSystemDaemon: false,
     enforcementActive: true,
     enforcementSummary: '',
-    webviewPartition: 'persist:tst-chromium',
+    webviewPartition: 'persist:dorabora-chromium',
   };
 
   meta: CoreMeta = {
@@ -163,7 +163,7 @@ export class StoreController {
   deviceZoom: 'fit' | number = 'fit';
 
   // Material You Appearance & Browser preferences
-  themeSeed: ThemeSeed = 'sage';
+  themeSeed: ThemeSeed = 'terracotta';
   colorMode: ColorMode = 'system';
   searchEngine: SearchEngineId = 'google';
   startupMode: StartupMode = 'restore';
@@ -193,7 +193,7 @@ export class StoreController {
   omniboxSelectedIndex = 0;
   private suggestionSeq = 0;
 
-  // Chrome Popovers & Full-Screen Internal Pages (`tst://blocking`, `tst://bookmarks`, etc.)
+  // Chrome Popovers & Full-Screen Internal Pages (`dorabora://blocking`, `dorabora://bookmarks`, etc.)
   sitePopoverOpen = false;
   appMenuOpen = false;
   bookmarkFolderFilter = '';
@@ -217,7 +217,7 @@ export class StoreController {
   findMatchInfo: {readonly active: number; readonly total: number} | null =
     null;
 
-  // Chrome `tst://settings` state
+  // Chrome `dorabora://settings` state
   settingsSection: SettingsSection = 'account';
   settingsSubpage: SettingsSection | null = null;
   updateStatus = '';
@@ -767,7 +767,7 @@ export class StoreController {
       this.syncAndroidActiveTab();
     }
 
-    window.__tstHandleSystemBack = () => this.handleSystemBack();
+    window.__doraboraHandleSystemBack = () => this.handleSystemBack();
     this.applyThemeAttributes();
 
     this.secondTickTimer = window.setInterval(() => {
@@ -2222,32 +2222,32 @@ export class StoreController {
       {
         label: 'Blocking',
         url: BLOCKING_URL,
-        keywords: ['blocking', 'lists', 'block', 'tst://blocking'],
+        keywords: ['blocking', 'lists', 'block', 'dorabora://blocking'],
       },
       {
         label: 'Activity',
         url: ACTIVITY_URL,
-        keywords: ['activity', 'stats', 'screen time', 'tst://activity', 'chrome://activity'],
+        keywords: ['activity', 'stats', 'screen time', 'dorabora://activity', 'chrome://activity'],
       },
       {
         label: 'Bookmarks',
         url: BOOKMARKS_URL,
-        keywords: ['bookmarks', 'tst://bookmarks', 'chrome://bookmarks'],
+        keywords: ['bookmarks', 'dorabora://bookmarks', 'chrome://bookmarks'],
       },
       {
         label: 'History',
         url: HISTORY_URL,
-        keywords: ['history', 'tst://history', 'chrome://history'],
+        keywords: ['history', 'dorabora://history', 'chrome://history'],
       },
       {
         label: 'Downloads',
         url: DOWNLOADS_URL,
-        keywords: ['downloads', 'tst://downloads', 'chrome://downloads'],
+        keywords: ['downloads', 'dorabora://downloads', 'chrome://downloads'],
       },
       {
         label: 'Settings',
         url: SETTINGS_URL,
-        keywords: ['settings', 'tst://settings', 'chrome://settings'],
+        keywords: ['settings', 'dorabora://settings', 'chrome://settings'],
       },
     ];
     for (const route of internalRoutes) {

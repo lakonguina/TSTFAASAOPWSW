@@ -1,4 +1,4 @@
-//! Platform-agnostic core for TSTFAASAOPWSW.
+//! Platform-agnostic core for Dorabora.
 //!
 //! Holds all intent state, one-way reflection delay commitment logic, schedules, quotas,
 //! rule lists, imported blocklist parsing/matching, and declarative reconcile planning.

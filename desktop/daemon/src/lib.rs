@@ -19,12 +19,12 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, UNIX_EPOCH};
 
-use tst_core::telemetry::{
+use dorabora_core::telemetry::{
     block_hit_event, rule_change_from_matured, rule_change_from_rpc, ActivityKind,
     ActivityPlatform, ActivitySample, ActivityTracker, AppSample, InstantEventInput,
     TelemetryConfig,
 };
-use tst_core::{
+use dorabora_core::{
     blocklist_presets, element_catalog, time, CoreRpcRequest, CoreRpcResponse, PendingAction,
     Store, DELAY_CHOICES_MINUTES,
 };
@@ -353,7 +353,7 @@ impl DaemonState {
                     DELAY_CHOICES_MINUTES.to_vec()
                 };
                 DaemonControlResponse::DesktopMeta {
-                    core_version: tst_core::CORE_VERSION.to_string(),
+                    core_version: dorabora_core::CORE_VERSION.to_string(),
                     element_catalog: element_catalog(),
                     delay_choices,
                     blocklist_presets: blocklist_presets(),

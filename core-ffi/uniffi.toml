@@ -1,3 +1,3 @@
 [bindings.kotlin]
-package_name = "com.tstfaasaopwsw.core"
-cdylib_name = "tst_core_ffi"
+package_name = "com.dorabora.core"
+cdylib_name = "dorabora_core_ffi"

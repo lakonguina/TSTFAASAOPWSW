@@ -29,7 +29,7 @@ Print or display `qr.png` for step 4.
 
 ## Fields
 
-- `PROVISIONING_DEVICE_ADMIN_COMPONENT_NAME` — `com.tstfaasaopwsw/.AdminReceiver`.
+- `PROVISIONING_DEVICE_ADMIN_COMPONENT_NAME` — `com.dorabora/.AdminReceiver`.
 - `PROVISIONING_DEVICE_ADMIN_SIGNATURE_CHECKSUM` — base64url (no padding) SHA-256 of the
   **release signing certificate**. The wizard refuses the APK unless its signature matches.
 - `PROVISIONING_DEVICE_ADMIN_PACKAGE_DOWNLOAD_LOCATION` — the latest signed release APK

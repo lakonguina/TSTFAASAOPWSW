@@ -2,7 +2,7 @@
  * @fileoverview Platform-agnostic HostBridge decoupling the Lit Chrome WebUI
  * from Electron IPC (Desktop) and Android `@JavascriptInterface` (Mobile).
  *
- * All 30 `tst_core` domain operations are implemented once in `BaseHostBridge`
+ * All 30 `dorabora_core` domain operations are implemented once in `BaseHostBridge`
  * against the canonical Rust JSON RPC schema (`CoreRpcRequest`), eliminating
  * per-platform boilerplate.
  */
@@ -310,14 +310,14 @@ interface AndroidJsInterface {
 
 declare global {
   interface Window {
-    readonly tstBridge?: ElectronPreloadBridge;
-    readonly tstAndroid?: AndroidJsInterface;
-    __tstOnHostEvent?: (eventName: string, payload: unknown) => void;
-    __tstHandleSystemBack?: () => boolean;
+    readonly doraboraBridge?: ElectronPreloadBridge;
+    readonly doraboraAndroid?: AndroidJsInterface;
+    __doraboraOnHostEvent?: (eventName: string, payload: unknown) => void;
+    __doraboraHandleSystemBack?: () => boolean;
   }
 }
 
-/** Shared implementation of all canonical `tst_core` JSON RPC operations. */
+/** Shared implementation of all canonical `dorabora_core` JSON RPC operations. */
 abstract class BaseHostBridge implements HostBridge {
   protected abstract dispatchCoreRpc(
     req: Record<string, unknown>,
@@ -706,7 +706,7 @@ abstract class BaseHostBridge implements HostBridge {
   abstract subscribe(handlers: HostEventHandlers): () => void;
 }
 
-/** Electron Desktop implementation backed by `preload.cjs` + `tst_daemon`. */
+/** Electron Desktop implementation backed by `preload.cjs` + `dorabora_daemon`. */
 class ElectronHostBridge extends BaseHostBridge {
   private readonly bridge: ElectronPreloadBridge;
 
@@ -1411,7 +1411,7 @@ class AndroidHostBridge extends BaseHostBridge {
   }
 
   override subscribe(handlers: HostEventHandlers): () => void {
-    window.__tstOnHostEvent = (eventName: string, payload: unknown) => {
+    window.__doraboraOnHostEvent = (eventName: string, payload: unknown) => {
       const p = payload as Record<string, unknown>;
       if (eventName === 'tab-event') {
         handlers.onTabEvent(payload as NativeTabEvent);
@@ -1466,18 +1466,18 @@ class AndroidHostBridge extends BaseHostBridge {
       }
     };
     return () => {
-      window.__tstOnHostEvent = undefined;
+      window.__doraboraOnHostEvent = undefined;
     };
   }
 }
 
 /** Resolves the active host bridge singleton for the current runtime. */
 export function createHostBridge(): HostBridge {
-  if (window.tstBridge) {
-    return new ElectronHostBridge(window.tstBridge);
+  if (window.doraboraBridge) {
+    return new ElectronHostBridge(window.doraboraBridge);
   }
-  if (window.tstAndroid) {
-    return new AndroidHostBridge(window.tstAndroid);
+  if (window.doraboraAndroid) {
+    return new AndroidHostBridge(window.doraboraAndroid);
   }
-  throw new Error('No native TST host bridge detected (Electron or Android).');
+  throw new Error('No native Dorabora host bridge detected (Electron or Android).');
 }

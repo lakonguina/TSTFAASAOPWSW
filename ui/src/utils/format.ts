@@ -156,7 +156,7 @@ export function displayListName(list: {
   return list.name;
 }
 
-/** Computes the exact wait time in minutes governing `facet` (`tst_core` parity). */
+/** Computes the exact wait time in minutes governing `facet` (`dorabora_core` parity). */
 export function effectiveDelayForFacet(facet: string, snap: Snapshot): number {
   const listId = facet.startsWith('list:')
     ? facet.slice(5)

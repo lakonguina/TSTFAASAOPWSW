@@ -1,4 +1,4 @@
-# TSTFAASAOPWSW
+# Dorabora
 
 *The Software To Fight Algorithms As Strong As Optimus Prime Without Sheer Willpower.*
 
@@ -23,14 +23,14 @@ built on a single shared Rust domain engine and a single shared Google `Lit` + M
   - **Site Controls (`tune` icon in Omnibox)** for 1-click site/path blocking & feed hiding.
   - **Chrome Side Panel** (right drawer on PC / sliding bottom sheet on Android) for live
     *Blocking* (`Lists`, `Websites`, `Apps`), *Bookmarks*, *History*, and *Downloads* alongside the open page.
-  - **`tst://newtab` & `tst://settings`** (`chrome://settings` layout) for global commitment,
+  - **`dorabora://newtab` & `dorabora://settings`** (`chrome://settings` layout) for global commitment,
     Material You *Appearance* (*Sage* default), installed applications, DNS firewall lockdown, and auto-updates.
 - **`rules/` & `cosmetics.json`** — Shared CSP-immune `document_start` CSS/JS rules hiding
   feeds, Shorts, Reels, comments, thumbnails, and sidebars.
 - **Thin Native Enforcement Hosts (Zero UI logic)**:
   - **`app/` (Android)** — Device Owner (`DevicePolicyManager` app freeze + default browser
     lock) + Always-On local DNS `VpnService` + native 120Hz Chromium `WebView` tab pool.
-  - **`desktop/` (Linux PC)** — Privileged `systemd` daemon (`tst_daemon`: `nftables` DNS
+  - **`desktop/` (Linux PC)** — Privileged `systemd` daemon (`dorabora_daemon`: `nftables` DNS
     redirect + `/etc/hosts` + process enforcer) + Electron Chromium `<webview>` host, packaged
     for 1-click `.deb` / `.AppImage` installation.
 
@@ -60,6 +60,6 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 ```
 
 Device Owner on a freshly reset phone (no Google account):
-`adb shell dpm set-device-owner com.tstfaasaopwsw/.AdminReceiver`
+`adb shell dpm set-device-owner com.dorabora/.AdminReceiver`
 Escape hatch:
-`adb shell dpm remove-active-admin com.tstfaasaopwsw/.AdminReceiver`
+`adb shell dpm remove-active-admin com.dorabora/.AdminReceiver`

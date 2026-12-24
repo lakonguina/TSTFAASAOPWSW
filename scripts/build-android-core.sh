@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Builds the shared Rust core (`tst_core_ffi`) for Android ABIs and regenerates
+# Builds the shared Rust core (`dorabora_core_ffi`) for Android ABIs and regenerates
 # the UniFFI Kotlin bindings in `app/src/main/java/`.
 #
 # Environment toggles:
@@ -28,11 +28,11 @@ main() {
   cd "${root_dir}"
 
   echo "==> Building host library for UniFFI metadata..."
-  cargo build -p tst_core_ffi
+  cargo build -p dorabora_core_ffi
 
-  echo "==> Generating Kotlin bindings in ${kotlin_out_dir}/com/tstfaasaopwsw/core..."
-  cargo run -p tst_core_ffi --bin uniffi-bindgen -- generate \
-    --library "${root_dir}/target/debug/libtst_core_ffi.so" \
+  echo "==> Generating Kotlin bindings in ${kotlin_out_dir}/com/dorabora/core..."
+  cargo run -p dorabora_core_ffi --bin uniffi-bindgen -- generate \
+    --library "${root_dir}/target/debug/libdorabora_core_ffi.so" \
     --language kotlin \
     --config "${root_dir}/core-ffi/uniffi.toml" \
     --out-dir "${kotlin_out_dir}"
@@ -53,7 +53,7 @@ main() {
     cargo ndk \
       "${ndk_args[@]}" \
       -o "${jni_libs_dir}" \
-      build -p tst_core_ffi --release
+      build -p dorabora_core_ffi --release
   fi
 
   if [[ "${SKIP_UI_BUILD:-0}" != "1" ]] && command -v pnpm >/dev/null 2>&1; then

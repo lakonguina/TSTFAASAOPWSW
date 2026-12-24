@@ -1,7 +1,7 @@
 //! Platform-agnostic JSON RPC dispatcher for `Store`.
 //!
-//! Provides a single canonical JSON wire format shared by Android (`tst_core_ffi::CoreStore`)
-//! and Desktop (`tst_daemon`), guaranteeing byte-identical `Snapshot` and command semantics
+//! Provides a single canonical JSON wire format shared by Android (`dorabora_core_ffi::CoreStore`)
+//! and Desktop (`dorabora_daemon`), guaranteeing byte-identical `Snapshot` and command semantics
 //! across every host platform.
 
 use serde::{Deserialize, Serialize};

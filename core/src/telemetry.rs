@@ -371,8 +371,8 @@ impl ActivityTracker {
 
         // 1. Single active focus invariant (only when user is not idle):
         // At any instant on one device, a human has AT MOST ONE active focus target.
-        // If a trackable web tab is active inside TSTF, attribute 100% of that active time
-        // to the website (`kind = web`) instead of double-counting it as `app: tstfaasaopwsw`.
+        // If a trackable web tab is active inside Dorabora, attribute 100% of that active time
+        // to the website (`kind = web`) instead of double-counting it as `app: dorabora`.
         if !sample.is_user_idle {
             let active_web = sample
                 .active_tab
@@ -730,7 +730,7 @@ impl ActivityTracker {
 ///
 /// Privacy invariants:
 /// - Incognito tabs are NEVER recorded.
-/// - Only `http://` and `https://` URLs are recorded (never `tst://`, `file://`, `about:`, `data:`).
+/// - Only `http://` and `https://` URLs are recorded (never `dorabora://`, `file://`, `about:`, `data:`).
 /// - Localhost, loopback IPs, `.local` hosts, and user-excluded domains are NEVER recorded.
 /// - All query parameters (`?...`) and URL fragments (`#...`) are stripped to prevent secret leakage.
 pub fn sanitize_web_target(
@@ -900,7 +900,7 @@ fn sanitize_extra_value(extra: &Value) -> Value {
 }
 
 /// Extracts a canonical `rule_change` instant event from a domain [`CoreRpcRequest`],
-/// shared identically between Linux (`tst_daemon`) and Android (`CoreStore`).
+/// shared identically between Linux (`dorabora_daemon`) and Android (`CoreStore`).
 pub fn rule_change_from_rpc(req: &CoreRpcRequest, timezone: &str) -> Option<InstantEventInput> {
     let (action, target, host, app_id, mut rule_meta) = match req {
         CoreRpcRequest::BlockApp { app_id } => (
@@ -1281,8 +1281,8 @@ mod tests {
 
         let ok = sanitize_web_target(
             &TabSample {
-                url: "https://GitHub.com/lakonguina/TSTFAASAOPWSW?token=secret123#readme".into(),
-                title: Some("  TSTFAASAOPWSW Repo  ".into()),
+                url: "https://GitHub.com/lakonguina/dorabora?token=secret123#readme".into(),
+                title: Some("  Dorabora Repo  ".into()),
                 incognito: false,
                 referrer_host: Some("https://www.google.com/search?q=secret".into()),
                 audible: false,
@@ -1291,8 +1291,8 @@ mod tests {
         )
         .expect("public https URL should sanitize");
         assert_eq!(ok.host, "github.com");
-        assert_eq!(ok.path, "/lakonguina/TSTFAASAOPWSW");
-        assert_eq!(ok.page_title.as_deref(), Some("TSTFAASAOPWSW Repo"));
+        assert_eq!(ok.path, "/lakonguina/dorabora");
+        assert_eq!(ok.page_title.as_deref(), Some("Dorabora Repo"));
         assert_eq!(ok.referrer_host.as_deref(), Some("www.google.com"));
 
         // Incognito, localhost, private IP, internal schemes, and excluded domains are dropped.
@@ -1331,7 +1331,7 @@ mod tests {
         .is_none());
         assert!(sanitize_web_target(
             &TabSample {
-                url: "tst://settings".into(),
+                url: "dorabora://settings".into(),
                 ..Default::default()
             },
             &cfg
@@ -1380,13 +1380,13 @@ mod tests {
             is_user_idle: false,
             timezone: "Europe/Paris".into(),
             active_app: Some(AppSample {
-                app_id: "tstfaasaopwsw".into(),
-                app_label: Some("TSTFAASAOPWSW".into()),
+                app_id: "dorabora".into(),
+                app_label: Some("Dorabora".into()),
             }),
             open_apps: vec![
                 AppSample {
-                    app_id: "tstfaasaopwsw".into(),
-                    app_label: Some("TSTFAASAOPWSW".into()),
+                    app_id: "dorabora".into(),
+                    app_label: Some("Dorabora".into()),
                 },
                 AppSample {
                     app_id: "code".into(),
@@ -1394,15 +1394,15 @@ mod tests {
                 },
             ],
             active_tab: Some(TabSample {
-                url: "https://github.com/lakonguina/TSTFAASAOPWSW".into(),
-                title: Some("TSTFAASAOPWSW".into()),
+                url: "https://github.com/lakonguina/dorabora".into(),
+                title: Some("Dorabora".into()),
                 referrer_host: Some("direct".into()),
                 ..Default::default()
             }),
             open_tabs: vec![
                 TabSample {
-                    url: "https://github.com/lakonguina/TSTFAASAOPWSW".into(),
-                    title: Some("TSTFAASAOPWSW".into()),
+                    url: "https://github.com/lakonguina/dorabora".into(),
+                    title: Some("Dorabora".into()),
                     ..Default::default()
                 },
                 TabSample {
@@ -1537,12 +1537,12 @@ mod tests {
             is_user_idle: false,
             timezone: "Europe/Paris".into(),
             active_app: Some(AppSample {
-                app_id: "tstfaasaopwsw".into(),
-                app_label: Some("TSTFAASAOPWSW".into()),
+                app_id: "dorabora".into(),
+                app_label: Some("Dorabora".into()),
             }),
             open_apps: vec![AppSample {
-                app_id: "tstfaasaopwsw".into(),
-                app_label: Some("TSTFAASAOPWSW".into()),
+                app_id: "dorabora".into(),
+                app_label: Some("Dorabora".into()),
             }],
             active_tab: Some(TabSample {
                 url: "https://youtube.com/watch?v=abc".into(),
@@ -1554,7 +1554,7 @@ mod tests {
         };
         let internal_sample = ActivitySample {
             active_tab: Some(TabSample {
-                url: "tst://settings".into(),
+                url: "dorabora://settings".into(),
                 title: Some("Settings".into()),
                 ..Default::default()
             }),

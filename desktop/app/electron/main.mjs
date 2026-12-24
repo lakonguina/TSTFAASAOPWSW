@@ -1,5 +1,5 @@
 /**
- * @fileoverview Electron (Chromium) main process for TSTFAASAOPWSW.
+ * @fileoverview Electron (Chromium) main process for Dorabora.
  *
  * Thin, modular desktop host:
  * - Enforces `requestSingleInstanceLock` so external links (default Linux browser)
@@ -8,8 +8,8 @@
  *   synchronous `document_start` cosmetic preload, `view-source:`-aware URL
  *   blocking, SSL bypass memory, screen sharing `getDisplayMedia`, multilingual
  *   FR/EN spellcheck, DevTools `Inspect`, `Print`, `Save page`, and site data clear).
- * - Routes all domain operations through a single canonical `tst:rpc` IPC channel
- *   backed by `DaemonConnectionManager` (`tst_daemon`).
+ * - Routes all domain operations through a single canonical `dorabora:rpc` IPC channel
+ *   backed by `DaemonConnectionManager` (`dorabora_daemon`).
  */
 
 import { execFile } from 'node:child_process';
@@ -48,7 +48,7 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 function resolveDesktopSentryDsn() {
-  const envDsn = (process.env.TST_SENTRY_DSN || process.env.SENTRY_DSN || '').trim();
+  const envDsn = (process.env.DORABORA_SENTRY_DSN || process.env.SENTRY_DSN || '').trim();
   if (envDsn) return envDsn;
   try {
     const cfg = JSON.parse(
@@ -62,22 +62,22 @@ function resolveDesktopSentryDsn() {
 
 const desktopSentryDsn = resolveDesktopSentryDsn();
 if (desktopSentryDsn) {
-  const isDevEnv = Boolean(process.env.TST_DEV_URL);
+  const isDevEnv = Boolean(process.env.DORABORA_DEV_URL);
   Sentry.init({
     dsn: desktopSentryDsn,
-    release: `tstfaasaopwsw-desktop@${app.getVersion()}`,
+    release: `dorabora-desktop@${app.getVersion()}`,
     environment: isDevEnv ? 'dev' : 'production',
     tracesSampleRate: isDevEnv ? 1.0 : 0.1,
   });
 }
 
-const isDev = !app.isPackaged && process.env.TST_FORCE_PROD !== '1';
+const isDev = !app.isPackaged && process.env.DORABORA_FORCE_PROD !== '1';
 const APP_VERSION = app.getVersion();
 const WEBVIEW_PARTITION = isDev
-  ? 'persist:tst-chromium-dev'
-  : 'persist:tst-chromium';
+  ? 'persist:dorabora-chromium-dev'
+  : 'persist:dorabora-chromium';
 /** Ephemeral RAM-only partition for Incognito tabs (blocking remains enforced). */
-const INCOGNITO_PARTITION = 'tst-incognito';
+const INCOGNITO_PARTITION = 'dorabora-incognito';
 const CHROME_FULL_VERSION = process.versions.chrome || '134.0.0.0';
 const CHROME_MAJOR = CHROME_FULL_VERSION.split('.')[0] || '134';
 const CLEAN_CHROME_UA = `Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${CHROME_FULL_VERSION} Safari/537.36`;
@@ -113,7 +113,7 @@ if (isDev) {
     os.homedir(),
     '.local',
     'share',
-    'tstfaasaopwsw',
+    'dorabora',
     'chromium-dev',
   );
   fs.mkdirSync(devUserData, { recursive: true });
@@ -399,14 +399,14 @@ function ownerWindowFor(contents) {
 function sendToWindow(win, name, payload) {
   const target = win && !win.isDestroyed() ? win : ownerWindowFor(null);
   if (target && !target.isDestroyed()) {
-    target.webContents.send(`tst-event:${name}`, payload);
+    target.webContents.send(`dorabora-event:${name}`, payload);
   }
 }
 
 function broadcastUiEvent(name, payload) {
   for (const win of browserWindows) {
     if (!win.isDestroyed()) {
-      win.webContents.send(`tst-event:${name}`, payload);
+      win.webContents.send(`dorabora-event:${name}`, payload);
     }
   }
 }
@@ -425,7 +425,7 @@ async function createBrowserWindow({
     minWidth: 520,
     minHeight: 420,
     frame: false,
-    title: isDev ? 'TSTFAASAOPWSW [DEV]' : 'TSTFAASAOPWSW',
+    title: isDev ? 'Dorabora [DEV]' : 'Dorabora',
     icon: path.resolve(__dirname, '../build/icon.png'),
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),
@@ -467,7 +467,7 @@ async function createBrowserWindow({
         if (wa.height > 0 && b.height > wa.height) {
           win.unmaximize();
           win.setBounds(wa);
-          win.__tstWorkAreaMaximized = true;
+          win.__doraboraWorkAreaMaximized = true;
         }
       } catch {}
     });
@@ -498,8 +498,8 @@ async function createBrowserWindow({
   );
 
   const baseUrl =
-    isDev && process.env.TST_DEV_URL
-      ? process.env.TST_DEV_URL
+    isDev && process.env.DORABORA_DEV_URL
+      ? process.env.DORABORA_DEV_URL
       : 'app://bundle/index.html';
   const entry = new URL(baseUrl);
   if (freshWindow) {
@@ -764,7 +764,7 @@ async function configureBrowserSession() {
     }),
   ]);
 
-  // If tst_daemon was mid-restart at Electron launch, retry once after 1.5s so controlled
+  // If dorabora_daemon was mid-restart at Electron launch, retry once after 1.5s so controlled
   // domains (e.g. youtube.com in /etc/hosts) always route cleanly through the exempt proxy.
   if (!proxyUrl && !isDev) {
     setTimeout(() => {
@@ -1133,7 +1133,7 @@ function attachGuestWebContentsHandlers() {
           frame: true,
           autoHideMenuBar: true,
           parent: isExplicitPopup ? (hostWin ?? undefined) : undefined,
-          title: 'TSTFAASAOPWSW',
+          title: 'Dorabora',
           icon: path.resolve(__dirname, '../build/icon.png'),
           webPreferences: {
             preload: path.join(__dirname, 'tab_preload.cjs'),
@@ -1401,7 +1401,7 @@ async function buildHostInfo() {
   ]);
   const summary =
     mode === 'daemon'
-      ? 'Systemd tst_daemon active · nftables DNS filter + app blocker enforced.'
+      ? 'Systemd dorabora_daemon active · nftables DNS filter + app blocker enforced.'
       : isDev
         ? 'Local DEV sandbox active · isolated dev-state.json (max 30s delay).'
         : 'Standalone local sidecar active · install .deb package for root DNS firewall.';
@@ -1419,12 +1419,12 @@ async function buildHostInfo() {
 }
 
 function registerIpcHandlers() {
-  ipcMain.on('tst:sync-cosmetic-script', (event) => {
+  ipcMain.on('dorabora:sync-cosmetic-script', (event) => {
     event.returnValue = daemon.cachedCosmeticScript;
   });
 
   // Single unified Core RPC channel replacing 30 repetitive per-op IPC handlers.
-  ipcMain.handle('tst:rpc', async (_e, { req, updatesCosmetics = false }) => {
+  ipcMain.handle('dorabora:rpc', async (_e, { req, updatesCosmetics = false }) => {
     if (req?.op === 'check_url' && typeof req.url === 'string') {
       return {
         status: 'url_check',
@@ -1452,14 +1452,14 @@ function registerIpcHandlers() {
     return resp;
   });
 
-  ipcMain.handle('tst:get_host_info', () => buildHostInfo());
+  ipcMain.handle('dorabora:get_host_info', () => buildHostInfo());
 
-  ipcMain.handle('tst:get_installed_apps', async () => {
+  ipcMain.handle('dorabora:get_installed_apps', async () => {
     const meta = await daemon.dispatch({ op: 'get_desktop_meta' });
     return buildMergedInstalledApps(meta.installed_apps || []);
   });
 
-  ipcMain.handle('tst:import_blocklist_url', async (_e, { name, url }) => {
+  ipcMain.handle('dorabora:import_blocklist_url', async (_e, { name, url }) => {
     const trimmed = String(url ?? '').trim();
     if (!trimmed.startsWith('https://') && !trimmed.startsWith('http://')) {
       throw new Error('URL must start with http:// or https://');
@@ -1474,7 +1474,7 @@ function registerIpcHandlers() {
     return resp.snapshot;
   });
 
-  ipcMain.handle('tst:fetch_suggestions', async (_e, { query }) => {
+  ipcMain.handle('dorabora:fetch_suggestions', async (_e, { query }) => {
     const q = String(query ?? '').trim();
     if (q.length < 2) return [];
     try {
@@ -1493,7 +1493,7 @@ function registerIpcHandlers() {
     new Promise((resolve) => {
       execFile(
         'dpkg-query',
-        ['-W', '-f=${Version}', 'tstfaasaopwsw'],
+        ['-W', '-f=${Version}', 'dorabora'],
         { timeout: 2000 },
         (err, stdout) => {
           if (err) {
@@ -1570,7 +1570,7 @@ function registerIpcHandlers() {
     120_000,
   );
 
-  ipcMain.handle('tst:check_for_updates', async () => {
+  ipcMain.handle('dorabora:check_for_updates', async () => {
     const { mode } = await daemon.resolveActiveSocket(false);
     const op = mode === 'daemon' ? 'check_update' : 'check_standalone_update';
     const resp = await daemon.dispatch({ op }, 25_000);
@@ -1598,7 +1598,7 @@ function registerIpcHandlers() {
     return `Update check failed: ${o.message || 'unknown error'}`;
   });
 
-  ipcMain.handle('tst:restart_app', async () => {
+  ipcMain.handle('dorabora:restart_app', async () => {
     await Promise.resolve(cloudManager?.shutdown()).catch(() => {});
     daemon.shutdown();
     const relaunchOpts = process.env.APPIMAGE
@@ -1608,19 +1608,19 @@ function registerIpcHandlers() {
     app.exit(0);
   });
 
-  ipcMain.handle('tst:open_downloads_folder', async () => {
+  ipcMain.handle('dorabora:open_downloads_folder', async () => {
     const dir = downloadsDir();
     fs.mkdirSync(dir, { recursive: true });
     await shell.openPath(dir);
   });
 
-  ipcMain.handle('tst:copy_text', (_e, { text }) => {
+  ipcMain.handle('dorabora:copy_text', (_e, { text }) => {
     clipboard.writeText(String(text ?? ''));
   });
 
-  ipcMain.handle('tst:read_clipboard_text', () => clipboard.readText());
+  ipcMain.handle('dorabora:read_clipboard_text', () => clipboard.readText());
 
-  ipcMain.handle('tst:clear_site_data', async (_e, { url, incognito = false }) => {
+  ipcMain.handle('dorabora:clear_site_data', async (_e, { url, incognito = false }) => {
     const inner = unwrapViewSource(url);
     const origin = new URL(inner).origin;
     const targetPartition = incognito ? INCOGNITO_PARTITION : WEBVIEW_PARTITION;
@@ -1637,7 +1637,7 @@ function registerIpcHandlers() {
     }
   });
 
-  ipcMain.handle('tst:clear_incognito_data', async () => {
+  ipcMain.handle('dorabora:clear_incognito_data', async () => {
     incognitoPermissionOverrides.clear();
     const incSession = session.fromPartition(INCOGNITO_PARTITION);
     await Promise.all([
@@ -1647,7 +1647,7 @@ function registerIpcHandlers() {
     ]);
   });
 
-  ipcMain.handle('tst:resolve_permission', (_e, { id, decision }) => {
+  ipcMain.handle('dorabora:resolve_permission', (_e, { id, decision }) => {
     const pending = pendingPermissionRequests.get(String(id ?? ''));
     if (!pending) return false;
     clearTimeout(pending.timer);
@@ -1674,12 +1674,12 @@ function registerIpcHandlers() {
     return true;
   });
 
-  ipcMain.handle('tst:get_site_permissions', () =>
+  ipcMain.handle('dorabora:get_site_permissions', () =>
     serializeSitePermissionsSnapshot(),
   );
 
   ipcMain.handle(
-    'tst:set_site_permission',
+    'dorabora:set_site_permission',
     (_e, { origin, permission, setting } = {}) => {
       const cleanOrigin = String(origin || '').trim();
       const perm = normalizePermissionKey(permission);
@@ -1698,7 +1698,7 @@ function registerIpcHandlers() {
   );
 
   ipcMain.handle(
-    'tst:set_default_permission',
+    'dorabora:set_default_permission',
     (_e, { permission, setting } = {}) => {
       const perm = normalizePermissionKey(permission);
       const state = ensureSitePermissionsLoaded();
@@ -1710,7 +1710,7 @@ function registerIpcHandlers() {
     },
   );
 
-  ipcMain.handle('tst:reset_site_permissions', (_e, { origin } = {}) => {
+  ipcMain.handle('dorabora:reset_site_permissions', (_e, { origin } = {}) => {
     const state = ensureSitePermissionsLoaded();
     const cleanOrigin = origin ? String(origin).trim() : '';
     if (cleanOrigin) {
@@ -1727,14 +1727,14 @@ function registerIpcHandlers() {
     return serializeSitePermissionsSnapshot();
   });
 
-  ipcMain.handle('tst:allow_insecure_host', (_e, { host }) => {
+  ipcMain.handle('dorabora:allow_insecure_host', (_e, { host }) => {
     if (host) {
       allowedInsecureHosts.add(String(host));
     }
   });
 
   ipcMain.handle(
-    'tst:set_browser_prefs',
+    'dorabora:set_browser_prefs',
     (_e, { askDownloadPath, searchEngine } = {}) => {
       if (typeof askDownloadPath === 'boolean') {
         askWhereToSave = askDownloadPath;
@@ -1746,7 +1746,7 @@ function registerIpcHandlers() {
   );
 
   ipcMain.handle(
-    'tst:download_control',
+    'dorabora:download_control',
     (_e, { id, action, savePath } = {}) => {
       if (action === 'show' && typeof savePath === 'string' && savePath) {
         if (fs.existsSync(savePath)) {
@@ -1773,7 +1773,7 @@ function registerIpcHandlers() {
     },
   );
 
-  ipcMain.handle('tst:guest_action', async (event, { guestId, action }) => {
+  ipcMain.handle('dorabora:guest_action', async (event, { guestId, action }) => {
     if (action === 'close-devtools') {
       const idNum = Number(guestId);
       if (idNum && dockedDevToolsByGuestId.has(idNum)) {
@@ -1809,7 +1809,7 @@ function registerIpcHandlers() {
   });
 
   // Zero-latency fire-and-forget bounds update during 120Hz mouse splitter drag.
-  ipcMain.on('tst:devtools_fast_resize', (event, { activeGuestId, bounds } = {}) => {
+  ipcMain.on('dorabora:devtools_fast_resize', (event, { activeGuestId, bounds } = {}) => {
     if (!bounds || bounds.width < 40 || bounds.height < 40) return;
     const entry = dockedDevToolsByGuestId.get(Number(activeGuestId));
     if (!entry || entry.hostWin !== ownerWindowFor(event.sender)) return;
@@ -1825,7 +1825,7 @@ function registerIpcHandlers() {
   });
 
   ipcMain.handle(
-    'tst:set_device_emulation',
+    'dorabora:set_device_emulation',
     (_event, { guestId, enabled, mobile } = {}) => {
       const guest = guestContentsById.get(Number(guestId));
       if (!guest || guest.isDestroyed()) return;
@@ -1841,7 +1841,7 @@ function registerIpcHandlers() {
   );
 
   ipcMain.handle(
-    'tst:sync_devtools_layout',
+    'dorabora:sync_devtools_layout',
     async (event, { activeGuestId, bounds, occluded } = {}) => {
       const hostWin = ownerWindowFor(event.sender);
       if (!hostWin || hostWin.isDestroyed()) return null;
@@ -1904,7 +1904,7 @@ function registerIpcHandlers() {
   );
 
   ipcMain.handle(
-    'tst:open_new_window',
+    'dorabora:open_new_window',
     async (_event, { url, screenX, screenY } = {}) => {
       await createBrowserWindow({
         initialUrl: url || null,
@@ -1918,14 +1918,14 @@ function registerIpcHandlers() {
   const windowByToken = new Map();
   const forceCloseWindowSafe = (win) => {
     if (!win || win.isDestroyed()) return;
-    win.__tstClosing = true;
+    win.__doraboraClosing = true;
     try {
       win.close();
     } catch {}
     // On Linux X11/Wayland, a `win.close()` invoked while a native DnD loop unwinds can be
     // silently ignored; ensure the emptied single-tab window is actually destroyed.
     setTimeout(() => {
-      if (win && !win.isDestroyed() && win.__tstClosing) {
+      if (win && !win.isDestroyed() && win.__doraboraClosing) {
         try {
           win.destroy();
         } catch {}
@@ -1933,7 +1933,7 @@ function registerIpcHandlers() {
     }, 140);
   };
   const normalizeDragUrl = (u) => String(u || '').trim().replace(/\/+$/, '');
-  ipcMain.on('tst:tab_drag_start', (event, payload = {}) => {
+  ipcMain.on('dorabora:tab_drag_start', (event, payload = {}) => {
     if (payload && payload.sourceWindowToken && payload.tabId) {
       const sourceWin = ownerWindowFor(event.sender);
       const token = String(payload.sourceWindowToken);
@@ -1958,7 +1958,7 @@ function registerIpcHandlers() {
       };
     }
   });
-  ipcMain.handle('tst:claim_dragged_tab', (event, { url } = {}) => {
+  ipcMain.handle('dorabora:claim_dragged_tab', (event, { url } = {}) => {
     if (!activeDraggedTab || Date.now() - activeDraggedTab.tsMs > 20_000) {
       activeDraggedTab = null;
       return null;
@@ -1980,7 +1980,7 @@ function registerIpcHandlers() {
     return found;
   });
   ipcMain.handle(
-    'tst:complete_tab_transfer',
+    'dorabora:complete_tab_transfer',
     (_event, { sourceWindowToken, tabId } = {}) => {
       const token = String(sourceWindowToken || '');
       const wasLastTabInSource =
@@ -2000,10 +2000,10 @@ function registerIpcHandlers() {
       }
     },
   );
-  ipcMain.handle('tst:window_minimize', (event) =>
+  ipcMain.handle('dorabora:window_minimize', (event) =>
     ownerWindowFor(event.sender)?.minimize(),
   );
-  ipcMain.handle('tst:window_toggle_maximize', (event) => {
+  ipcMain.handle('dorabora:window_toggle_maximize', (event) => {
     const win = ownerWindowFor(event.sender);
     if (!win) return false;
     // If window is in OS fullscreen (F11 / HTML5 video), exit fullscreen first so Linux top bar returns.
@@ -2012,20 +2012,20 @@ function registerIpcHandlers() {
       sendToWindow(win, 'browser:fullscreen', { fullscreen: false });
       return false;
     }
-    if (win.isMaximized() || win.__tstWorkAreaMaximized) {
-      win.__tstWorkAreaMaximized = false;
+    if (win.isMaximized() || win.__doraboraWorkAreaMaximized) {
+      win.__doraboraWorkAreaMaximized = false;
       if (win.isMaximized()) {
         win.unmaximize();
-      } else if (win.__tstNormalBounds) {
-        win.setBounds(win.__tstNormalBounds);
+      } else if (win.__doraboraNormalBounds) {
+        win.setBounds(win.__doraboraNormalBounds);
       }
       return false;
     }
-    win.__tstNormalBounds = win.getBounds();
+    win.__doraboraNormalBounds = win.getBounds();
     win.maximize();
     return true;
   });
-  ipcMain.handle('tst:window_toggle_fullscreen', (event) => {
+  ipcMain.handle('dorabora:window_toggle_fullscreen', (event) => {
     const win = ownerWindowFor(event.sender);
     if (!win) return false;
     const next = !win.isFullScreen();
@@ -2033,7 +2033,7 @@ function registerIpcHandlers() {
     sendToWindow(win, 'browser:fullscreen', { fullscreen: next });
     return next;
   });
-  ipcMain.handle('tst:window_close', (event) => {
+  ipcMain.handle('dorabora:window_close', (event) => {
     const win = ownerWindowFor(event.sender);
     if (win && !win.isDestroyed()) {
       forceCloseWindowSafe(win);
@@ -2041,49 +2041,49 @@ function registerIpcHandlers() {
   });
 
   // Cloud Account (Google Sign-In), Cross-Device Activity Telemetry & System Browser Status
-  ipcMain.handle('tst:cloud_get_status', () => cloudManager?.getStatus() ?? null);
-  ipcMain.handle('tst:cloud_sign_in_google', async (event) => {
+  ipcMain.handle('dorabora:cloud_get_status', () => cloudManager?.getStatus() ?? null);
+  ipcMain.handle('dorabora:cloud_sign_in_google', async (event) => {
     if (!cloudManager) throw new Error('Cloud manager not ready');
     return cloudManager.signInWithGoogle(ownerWindowFor(event.sender));
   });
-  ipcMain.handle('tst:cloud_sign_out', async () => {
+  ipcMain.handle('dorabora:cloud_sign_out', async () => {
     if (!cloudManager) return null;
     return cloudManager.signOut();
   });
-  ipcMain.handle('tst:cloud_update_prefs', async (_e, patch = {}) => {
+  ipcMain.handle('dorabora:cloud_update_prefs', async (_e, patch = {}) => {
     if (!cloudManager) return null;
     return cloudManager.updatePrefs(patch);
   });
-  ipcMain.handle('tst:cloud_sync_now', async () => {
+  ipcMain.handle('dorabora:cloud_sync_now', async () => {
     if (!cloudManager) return null;
     return cloudManager.syncNow();
   });
-  ipcMain.handle('tst:cloud_get_stats_overview', async (_e, params = {}) => {
+  ipcMain.handle('dorabora:cloud_get_stats_overview', async (_e, params = {}) => {
     if (!cloudManager) throw new Error('Cloud manager not ready');
     return cloudManager.getStatsOverview(params);
   });
-  ipcMain.handle('tst:cloud_accept_terms', async (_e, { version } = {}) => {
+  ipcMain.handle('dorabora:cloud_accept_terms', async (_e, { version } = {}) => {
     if (!cloudManager) throw new Error('Cloud manager not ready');
     return cloudManager.acceptTerms(version);
   });
-  ipcMain.handle('tst:cloud_enable_desktop_focus', async () => {
+  ipcMain.handle('dorabora:cloud_enable_desktop_focus', async () => {
     if (!cloudManager) throw new Error('Cloud manager not ready');
     return cloudManager.enableDesktopFocusTracking();
   });
-  ipcMain.handle('tst:set_default_browser', async () => {
+  ipcMain.handle('dorabora:set_default_browser', async () => {
     if (!cloudManager) return false;
     return cloudManager.setAsDefaultBrowser();
   });
-  ipcMain.on('tst:report_open_tabs', (event, payload) => {
+  ipcMain.on('dorabora:report_open_tabs', (event, payload) => {
     cloudManager?.updateOpenTabs(payload, event.sender.id);
   });
 
   if (isDev) {
-    ipcMain.handle('tst:dev_set_system_daemon', async (_e, { enabled }) => {
+    ipcMain.handle('dorabora:dev_set_system_daemon', async (_e, { enabled }) => {
       await daemon.setDevSystemDaemon(enabled);
       return buildHostInfo();
     });
-    ipcMain.handle('tst:dev_fast_forward_pending', async () => {
+    ipcMain.handle('dorabora:dev_fast_forward_pending', async () => {
       if (daemon.devUseSystemDaemon) {
         throw new Error('Switch to Local DEV sandbox to skip pending timers');
       }
@@ -2092,7 +2092,7 @@ function registerIpcHandlers() {
       broadcastUiEvent('browser:cosmetics-updated', undefined);
       return resp.snapshot;
     });
-    ipcMain.handle('tst:dev_reset_state', async () => {
+    ipcMain.handle('dorabora:dev_reset_state', async () => {
       if (daemon.devUseSystemDaemon) {
         throw new Error('Switch to Local DEV sandbox to reset DEV state');
       }
@@ -2151,7 +2151,7 @@ if (gotSingleInstanceLock) {
     await daemon.refreshCosmeticScriptCache();
     await configureBrowserSession();
 
-    // Instantiate cloudManager BEFORE opening the first BrowserWindow so `tst:cloud_get_status`
+    // Instantiate cloudManager BEFORE opening the first BrowserWindow so `dorabora:cloud_get_status`
     // is immediately available during renderer init (never returns null).
     cloudManager = new DesktopCloudManager({
       daemon,

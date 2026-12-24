@@ -1,6 +1,6 @@
-//! UniFFI bindings exposing `tst_core` to Android (Kotlin) and future mobile targets.
+//! UniFFI bindings exposing `dorabora_core` to Android (Kotlin) and future mobile targets.
 //!
-//! Generates the `com.tstfaasaopwsw.core` Kotlin package directly from Rust types without
+//! Generates the `com.dorabora.core` Kotlin package directly from Rust types without
 //! maintaining a separate `.udl` file.
 
 use std::collections::{HashMap, HashSet};
@@ -8,11 +8,11 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Mutex};
 
-use tst_core::telemetry::{
+use dorabora_core::telemetry::{
     rule_change_from_matured, rule_change_from_rpc, ActivityPlatform, ActivitySample,
     ActivityTracker, InstantEventInput, TelemetryConfig,
 };
-use tst_core::{
+use dorabora_core::{
     blocklist_presets as core_presets, default_services as core_services,
     element_catalog as core_elements, format_delay as core_format_delay,
     parse_blocklist as core_parse_blocklist, suffix_match as core_suffix_match, time, url_rules,
@@ -351,7 +351,7 @@ pub fn default_services() -> Vec<FfiServiceDef> {
 
 #[uniffi::export]
 pub fn core_version() -> String {
-    tst_core::CORE_VERSION.to_string()
+    dorabora_core::CORE_VERSION.to_string()
 }
 
 #[uniffi::export]
@@ -369,7 +369,7 @@ pub fn rule_change_event_from_rpc_json(request_json: String, timezone: String) -
 }
 
 // =============================================================================
-// Thread-safe CoreStore object backed by tst_core::Store
+// Thread-safe CoreStore object backed by dorabora_core::Store
 // =============================================================================
 
 #[derive(uniffi::Object)]

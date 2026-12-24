@@ -1,8 +1,8 @@
 //! Automatic self-updater from GitHub Releases (`releases/latest`), mirroring Android's `Updater`.
 //!
-//! - **Debian package mode (`tst_daemon` as root)**: checks `releases/latest`, downloads a newer
+//! - **Debian package mode (`dorabora_daemon` as root)**: checks `releases/latest`, downloads a newer
 //!   `_amd64.deb`, validates it with `dpkg-deb --info`, and installs it silently in an independent
-//!   transient systemd unit (`systemd-run`) so restarting `tstfaasaopwsw-daemon` mid-upgrade never
+//!   transient systemd unit (`systemd-run`) so restarting `dorabora-daemon` mid-upgrade never
 //!   interrupts `dpkg`.
 //! - **Portable `.AppImage` mode**: when `$APPIMAGE` is set, downloads a newer `.AppImage` next to
 //!   the running binary, marks it executable (`0755`), and atomically renames it into place.
@@ -17,8 +17,8 @@ use std::sync::{Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use dorabora_core::GITHUB_REPO;
 use serde::{Deserialize, Serialize};
-use tst_core::GITHUB_REPO;
 
 static UPDATE_IN_FLIGHT: AtomicBool = AtomicBool::new(false);
 
@@ -121,7 +121,7 @@ pub fn parse_semver(raw: &str) -> Option<(u32, u32, u32)> {
     Some((major, minor, patch))
 }
 
-/// Extracts semver from desktop release asset names like `TSTFAASAOPWSW_0.3.2_amd64.deb`.
+/// Extracts semver from desktop release asset names like `Dorabora_0.3.2_amd64.deb`.
 pub fn extract_asset_semver(asset_name: &str) -> Option<(u32, u32, u32)> {
     for token in asset_name.split('_') {
         if token.chars().next().is_some_and(|c| c.is_ascii_digit()) {
@@ -154,7 +154,7 @@ fn fetch_recent_releases() -> Result<Vec<GithubRelease>, String> {
                 "-H",
                 "Accept: application/vnd.github+json",
                 "-H",
-                "User-Agent: TSTFAASAOPWSW-Updater",
+                "User-Agent: Dorabora-Updater",
                 &url,
             ])
             .output()
@@ -226,7 +226,7 @@ fn download_file(url: &str, dest: &Path) -> Result<(), String> {
                 "--max-time",
                 "180",
                 "-H",
-                "User-Agent: TSTFAASAOPWSW-Updater",
+                "User-Agent: Dorabora-Updater",
                 "-o",
                 dest_str,
                 url,
@@ -241,11 +241,11 @@ fn download_file(url: &str, dest: &Path) -> Result<(), String> {
     Err("download interrupted".into())
 }
 
-/// Returns the installed Debian package version (`tstfaasaopwsw`) when present,
+/// Returns the installed Debian package version (`dorabora`) when present,
 /// falling back to the daemon's compiled version.
 pub fn installed_deb_version(fallback: &str) -> String {
     if let Ok(out) = Command::new("dpkg-query")
-        .args(["-W", "-f=${Version}", "tstfaasaopwsw"])
+        .args(["-W", "-f=${Version}", "dorabora"])
         .output()
     {
         if out.status.success() {
@@ -340,7 +340,7 @@ pub fn check_and_apply_deb_update(
         let _guard = InFlightGuard;
         let res = download_and_install_deb(&download_url, &work_dir_owned);
         if let Err(err) = res {
-            eprintln!("tst_daemon background .deb update v{target_clone} failed: {err}");
+            eprintln!("dorabora_daemon background .deb update v{target_clone} failed: {err}");
             if let Ok(mut st) = async_update_state().lock() {
                 st.last_error = Some(err);
             }
@@ -408,8 +408,8 @@ fn download_and_install_deb(download_url: &str, work_dir: &Path) -> Result<(), S
         .to_string();
 
     // Unique transient systemd unit name so prior units never block installation, and restarting
-    // `tstfaasaopwsw-daemon` inside postinst never interrupts dpkg mid-transaction.
-    let unit_arg = format!("--unit=tstfaasaopwsw-self-update-{stamp}");
+    // `dorabora-daemon` inside postinst never interrupts dpkg mid-transaction.
+    let unit_arg = format!("--unit=dorabora-self-update-{stamp}");
     let launched =
         if Path::new("/usr/bin/systemd-run").exists() || Path::new("/bin/systemd-run").exists() {
             Command::new("systemd-run")
@@ -507,11 +507,11 @@ mod tests {
         assert_eq!(parse_semver("v1.2.3"), Some((1, 2, 3)));
         assert_eq!(parse_semver("desktop-v0.4.1"), Some((0, 4, 1)));
         assert_eq!(
-            extract_asset_semver("TSTFAASAOPWSW_0.3.1_amd64.deb"),
+            extract_asset_semver("Dorabora_0.3.1_amd64.deb"),
             Some((0, 3, 1))
         );
         assert_eq!(
-            extract_asset_semver("TSTFAASAOPWSW_1.0.0_amd64.AppImage"),
+            extract_asset_semver("Dorabora_1.0.0_amd64.AppImage"),
             Some((1, 0, 0))
         );
         assert!(parse_semver("0.3.1") > parse_semver("0.3.0"));
@@ -534,7 +534,7 @@ mod tests {
                 draft: false,
                 prerelease: true,
                 assets: vec![GithubAsset {
-                    name: "TSTFAASAOPWSW_0.4.0_amd64.deb".into(),
+                    name: "Dorabora_0.4.0_amd64.deb".into(),
                     browser_download_url: "https://example.com/rc.deb".into(),
                 }],
             },
@@ -543,7 +543,7 @@ mod tests {
                 draft: false,
                 prerelease: false,
                 assets: vec![GithubAsset {
-                    name: "TSTFAASAOPWSW_0.3.2_amd64.deb".into(),
+                    name: "Dorabora_0.3.2_amd64.deb".into(),
                     browser_download_url: "https://example.com/0.3.2.deb".into(),
                 }],
             },

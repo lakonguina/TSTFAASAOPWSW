@@ -1,12 +1,12 @@
-//! JSON-line IPC protocol between desktop clients (Electron UI / CLI) and `tst_daemon`.
+//! JSON-line IPC protocol between desktop clients (Electron UI / CLI) and `dorabora_daemon`.
 //!
-//! Delegates all 30+ domain commands directly to [`tst_core::CoreRpcRequest`] so
-//! `tst_daemon` and `tst_core_ffi` share one canonical implementation without
+//! Delegates all 30+ domain commands directly to [`dorabora_core::CoreRpcRequest`] so
+//! `dorabora_daemon` and `dorabora_core_ffi` share one canonical implementation without
 //! variant duplication.
 
+use dorabora_core::telemetry::{ActivityEvent, ActivitySample, InstantEventInput, TelemetryConfig};
+use dorabora_core::{BlocklistPreset, CoreRpcRequest, CoreRpcResponse, ElementRule, ReconcilePlan};
 use serde::{Deserialize, Serialize};
-use tst_core::telemetry::{ActivityEvent, ActivitySample, InstantEventInput, TelemetryConfig};
-use tst_core::{BlocklistPreset, CoreRpcRequest, CoreRpcResponse, ElementRule, ReconcilePlan};
 
 use crate::apps::InstalledApp;
 use crate::updater::UpdateOutcome;
@@ -46,7 +46,7 @@ pub enum DaemonControlRequest {
     FlushTelemetry,
 }
 
-/// Wire request accepted on `/run/tstfaasaopwsw/daemon.sock`.
+/// Wire request accepted on `/run/dorabora/daemon.sock`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum Request {
@@ -84,7 +84,7 @@ pub enum DaemonControlResponse {
     },
 }
 
-/// Wire response emitted by `tst_daemon`.
+/// Wire response emitted by `dorabora_daemon`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum Response {

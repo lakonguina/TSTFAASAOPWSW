@@ -23,19 +23,19 @@ val keystoreProps = Properties().apply {
 val hasReleaseKeystore = keystoreProps.getProperty("storeFile") != null
 
 android {
-    namespace = "com.tstfaasaopwsw"
+    namespace = "com.dorabora"
     compileSdk = 37
 
     defaultConfig {
-        applicationId = "com.tstfaasaopwsw"
+        applicationId = "com.dorabora"
         minSdk = 24
         targetSdk = 34
-        // En CI : ./gradlew assembleRelease -PversionCode=32 (dérivé du tag vN).
-        versionCode = (project.findProperty("versionCode") as String?)?.toIntOrNull() ?: 32
-        versionName = ((project.findProperty("versionCode") as String?)?.toIntOrNull() ?: 32).toString()
+        // En CI : ./gradlew assembleRelease -PversionCode=33 (dérivé du tag vN).
+        versionCode = (project.findProperty("versionCode") as String?)?.toIntOrNull() ?: 33
+        versionName = ((project.findProperty("versionCode") as String?)?.toIntOrNull() ?: 33).toString()
         buildConfigField("String", "SENTRY_DSN", "\"${sentryDsn.replace("\"", "\\\"")}\"")
 
-        // Bibliothèques natives Rust (tst_core_ffi) : arm64 pour le téléphone réel,
+        // Bibliothèques natives Rust (dorabora_core_ffi) : arm64 pour le téléphone réel,
         // x86_64 ajouté en debug uniquement pour l'émulateur.
         ndk { abiFilters += "arm64-v8a" }
     }

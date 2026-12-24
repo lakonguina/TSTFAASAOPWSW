@@ -44,9 +44,9 @@ import {
 test('normalizeOmniboxInput maps internal pages, domains, and search queries', () => {
   assert.equal(normalizeOmniboxInput(''), NEW_TAB_URL);
   assert.equal(normalizeOmniboxInput('chrome://settings'), SETTINGS_URL);
-  assert.equal(normalizeOmniboxInput('tst://settings'), SETTINGS_URL);
-  assert.equal(normalizeOmniboxInput('tst://blocking'), BLOCKING_URL);
-  assert.equal(normalizeOmniboxInput('tst://activity'), ACTIVITY_URL);
+  assert.equal(normalizeOmniboxInput('dorabora://settings'), SETTINGS_URL);
+  assert.equal(normalizeOmniboxInput('dorabora://blocking'), BLOCKING_URL);
+  assert.equal(normalizeOmniboxInput('dorabora://activity'), ACTIVITY_URL);
   assert.equal(normalizeOmniboxInput('chrome://activity'), ACTIVITY_URL);
   assert.equal(normalizeOmniboxInput('chrome://bookmarks'), BOOKMARKS_URL);
   assert.equal(normalizeOmniboxInput('chrome://history'), HISTORY_URL);
@@ -81,7 +81,7 @@ test('normalizeOmniboxInput maps internal pages, domains, and search queries', (
   );
 });
 
-test('hostOf, pathOf, and matchesDomain align with tst_core semantics', () => {
+test('hostOf, pathOf, and matchesDomain align with dorabora_core semantics', () => {
   assert.equal(hostOf('https://www.YouTube.com/shorts/abc?x=1'), 'youtube.com');
   assert.equal(pathOf('https://www.youtube.com/shorts/'), '/shorts');
   assert.equal(pathOf('https://www.youtube.com/'), '');

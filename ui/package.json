@@ -1,5 +1,5 @@
 {
-  "name": "@tst/ui",
+  "name": "@dorabora/ui",
   "private": true,
   "version": "0.6.0",
   "description": "Unified Google Chrome Material 3 WebUI (Lit + TypeScript) shared by Desktop (Electron) and Android (WebView)",

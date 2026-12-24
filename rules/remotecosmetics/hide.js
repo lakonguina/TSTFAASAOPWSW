@@ -7,7 +7,7 @@
   'use strict';
 
   const SRC =
-      'https://raw.githubusercontent.com/lakonguina/TSTFAASAOPWSW/main/cosmetics.json';
+      'https://raw.githubusercontent.com/lakonguina/dorabora/main/cosmetics.json';
   const CACHE_KEY = '__forcelist_cosmetics_v1';
 
   let activeRules = null;

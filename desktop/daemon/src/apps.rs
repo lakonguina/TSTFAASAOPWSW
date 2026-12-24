@@ -19,10 +19,9 @@ pub struct InstalledApp {
 }
 
 const IGNORED_BINARIES: &[&str] = &[
-    "tst-desktop",
-    "tst_daemon",
-    "tstfaasaopwsw",
-    "tstfaasaopwsw-desktop",
+    "dorabora",
+    "dorabora_daemon",
+    "dorabora-desktop",
     "electron",
     "sh",
     "bash",

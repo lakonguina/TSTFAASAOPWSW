@@ -22,7 +22,7 @@ use std::sync::{Arc, OnceLock, RwLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use tst_core::suffix_match;
+use dorabora_core::suffix_match;
 
 const DEFAULT_FALLBACK_UPSTREAM: &str = "8.8.8.8:53";
 const DEFAULT_PRIMARY_UPSTREAM: &str = "1.1.1.1:53";
@@ -270,7 +270,9 @@ fn spawn_udp_worker(
                 break;
             }
             if step.is_err() {
-                eprintln!("warning: tst_daemon DNS UDP loop recovered from panic on {rebind_addr}");
+                eprintln!(
+                    "warning: dorabora_daemon DNS UDP loop recovered from panic on {rebind_addr}"
+                );
             }
             drop(sock);
             if let Some(ref flag) = healthy_flag {
@@ -320,7 +322,7 @@ fn run_udp_loop(socket: &Arc<UdpSocket>, shared: &DnsWorkerShared) {
 
         let query = buf[..len].to_vec();
         let parsed_qname = parse_question(&query);
-        if parsed_qname.as_deref() == Some("healthcheck.tstfaasaopwsw.invalid") {
+        if parsed_qname.as_deref() == Some("healthcheck.dorabora.invalid") {
             if let Some(reply) = build_nxdomain(&query) {
                 let _ = socket.send_to(&reply, peer);
             }

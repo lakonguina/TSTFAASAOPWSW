@@ -1,5 +1,5 @@
 /**
- * @fileoverview Persistent Unix-socket RPC client and isolated `tst_daemon`
+ * @fileoverview Persistent Unix-socket RPC client and isolated `dorabora_daemon`
  * sidecar lifecycle manager for Desktop Linux.
  */
 
@@ -15,7 +15,7 @@ import { fileURLToPath } from 'node:url';
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-export const SYSTEM_SOCKET = '/run/tstfaasaopwsw/daemon.sock';
+export const SYSTEM_SOCKET = '/run/dorabora/daemon.sock';
 
 class PersistentUnixClient {
   constructor() {
@@ -210,23 +210,23 @@ export function probeSocketOnce(socketPath, reqObj = { op: 'ping' }, timeoutMs =
 }
 
 export function systemCandidateSockets() {
-  if (process.env.TST_SOCKET_PATH) {
-    return [process.env.TST_SOCKET_PATH];
+  if (process.env.DORABORA_SOCKET_PATH) {
+    return [process.env.DORABORA_SOCKET_PATH];
   }
   const out = [SYSTEM_SOCKET];
   if (process.env.XDG_RUNTIME_DIR) {
-    out.push(path.join(process.env.XDG_RUNTIME_DIR, 'tstfaasaopwsw.sock'));
+    out.push(path.join(process.env.XDG_RUNTIME_DIR, 'dorabora.sock'));
   }
   return out;
 }
 
 function resolveDaemonBinary() {
   const candidates = [
-    process.env.TST_DAEMON_BIN,
-    path.resolve(__dirname, '../../../target/debug/tst_daemon'),
-    path.resolve(__dirname, '../../../target/release/tst_daemon'),
-    path.join(process.resourcesPath || '', 'tst_daemon'),
-    '/usr/bin/tst_daemon',
+    process.env.DORABORA_DAEMON_BIN,
+    path.resolve(__dirname, '../../../target/debug/dorabora_daemon'),
+    path.resolve(__dirname, '../../../target/release/dorabora_daemon'),
+    path.join(process.resourcesPath || '', 'dorabora_daemon'),
+    '/usr/bin/dorabora_daemon',
   ].filter(Boolean);
   for (const candidate of candidates) {
     if (fs.existsSync(candidate)) {
@@ -236,14 +236,14 @@ function resolveDaemonBinary() {
   return null;
 }
 
-/** Manages connection to either system `tst_daemon` or a local sidecar. */
+/** Manages connection to either system `dorabora_daemon` or a local sidecar. */
 export class DaemonConnectionManager {
   constructor({ isDev }) {
     this.isDev = isDev;
     this.devUseSystemDaemon =
       isDev &&
-      (process.env.TST_USE_SYSTEM_DAEMON === '1' ||
-        Boolean(process.env.TST_SOCKET_PATH));
+      (process.env.DORABORA_USE_SYSTEM_DAEMON === '1' ||
+        Boolean(process.env.DORABORA_SOCKET_PATH));
     this.client = new PersistentUnixClient();
     this.localProc = null;
     this.localSocketPath = null;
@@ -267,10 +267,10 @@ export class DaemonConnectionManager {
   async #startLocalSidecarOnce() {
     const bin = resolveDaemonBinary();
     if (!bin) {
-      throw new Error('tst_daemon binary not found');
+      throw new Error('dorabora_daemon binary not found');
     }
 
-    const stateDir = path.join(os.homedir(), '.local', 'share', 'tstfaasaopwsw');
+    const stateDir = path.join(os.homedir(), '.local', 'share', 'dorabora');
     fs.mkdirSync(stateDir, { recursive: true });
     const stateFile = path.join(
       stateDir,
@@ -280,8 +280,8 @@ export class DaemonConnectionManager {
     const sock = path.join(
       runtimeDir,
       this.isDev
-        ? `tstfaasaopwsw-dev-${process.pid}.sock`
-        : `tstfaasaopwsw-local-${process.pid}.sock`,
+        ? `dorabora-dev-${process.pid}.sock`
+        : `dorabora-local-${process.pid}.sock`,
     );
     try {
       fs.unlinkSync(sock);
@@ -290,11 +290,11 @@ export class DaemonConnectionManager {
     this.localProc = spawn(bin, [], {
       env: {
         ...process.env,
-        TST_STATE_PATH: stateFile,
-        TST_SOCKET_PATH: sock,
-        TST_DRY_RUN: '1',
-        TST_DEV_SANDBOX: this.isDev ? '1' : '0',
-        TST_PARENT_PID: String(process.pid),
+        DORABORA_STATE_PATH: stateFile,
+        DORABORA_SOCKET_PATH: sock,
+        DORABORA_DRY_RUN: '1',
+        DORABORA_DEV_SANDBOX: this.isDev ? '1' : '0',
+        DORABORA_PARENT_PID: String(process.pid),
       },
       stdio: ['ignore', 'ignore', 'pipe'],
     });
@@ -311,7 +311,7 @@ export class DaemonConnectionManager {
       }
       await new Promise((r) => setTimeout(r, 40));
     }
-    throw new Error('local tst_daemon sidecar failed to start');
+    throw new Error('local dorabora_daemon sidecar failed to start');
   }
 
   async resolveActiveSocket(forceProbe = false) {

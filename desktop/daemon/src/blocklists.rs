@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 use std::process::Command;
 use std::sync::{Arc, Mutex};
 
-use tst_core::{parse_blocklist, time};
+use dorabora_core::{parse_blocklist, time};
 
 use crate::DaemonState;
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Builds the unified Chrome Material 3 WebUI (`@tst/ui`, Lit + TypeScript)
+# Builds the unified Chrome Material 3 WebUI (`@dorabora/ui`, Lit + TypeScript)
 # and syncs the production bundle into both the Desktop Electron host and
 # the Android WebView assets directory.
 
@@ -14,7 +14,7 @@ main() {
 
   cd "${root_dir}"
 
-  echo "==> Running @tst/ui unit tests and production build..."
+  echo "==> Running @dorabora/ui unit tests and production build..."
   pnpm --dir "${root_dir}/ui" test
   pnpm --dir "${root_dir}/ui" run build
 

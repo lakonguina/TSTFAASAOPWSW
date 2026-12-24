@@ -9,7 +9,7 @@ use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
-use tst_core::ReconcilePlan;
+use dorabora_core::ReconcilePlan;
 
 use crate::dns::{parse_question, DnsFilterHandle};
 use crate::usage::collect_pid_names;
@@ -29,15 +29,15 @@ pub struct EnforceReport {
     pub dry_run: bool,
 }
 
-const HOSTS_BEGIN: &str = "# BEGIN TSTFAASAOPWSW MANAGED BLOCK";
-const HOSTS_END: &str = "# END TSTFAASAOPWSW MANAGED BLOCK";
-const NFT_TABLE: &str = "tstfaasaopwsw";
+const HOSTS_BEGIN: &str = "# BEGIN DORABORA MANAGED BLOCK";
+const HOSTS_END: &str = "# END DORABORA MANAGED BLOCK";
+const NFT_TABLE: &str = "dorabora";
 
 /// Linux enforcement adapter:
 /// - Scans `/proc` (`comm` + `exe` basename) for blocked app executables and sends `SIGTERM`.
 /// - Updates the local UDP/TCP DNS filter (`DnsFilterHandle`) with all controlled + imported domains.
-/// - Manages an `nftables` redirect rule (`inet tstfaasaopwsw`) sending non-root DNS traffic to our
-///   filtering DNS while leaving root (`tst_daemon` + its authenticated browser proxy) exempt.
+/// - Manages an `nftables` redirect rule (`inet dorabora`) sending non-root DNS traffic to our
+///   filtering DNS while leaving root (`dorabora_daemon` + its authenticated browser proxy) exempt.
 /// - **Fail-open health watchdog**: verifies the local DNS port is live before installing or keeping
 ///   `nftables` rules; if the DNS socket is ever unreachable, `nftables` is removed immediately so
 ///   host networking is never disrupted.
@@ -80,11 +80,7 @@ impl LinuxEnforcer {
             .filter(|s| {
                 !matches!(
                     s.as_str(),
-                    "" | "tst-desktop"
-                        | "tst_daemon"
-                        | "tstfaasaopwsw"
-                        | "tstfaasaopwsw-desktop"
-                        | "electron"
+                    "" | "dorabora" | "dorabora_daemon" | "dorabora-desktop" | "electron"
                 )
             })
             .collect();
@@ -158,7 +154,7 @@ impl LinuxEnforcer {
             kept.push('\n');
         }
         // Atomic write via sibling temp file (0644) to avoid transient empty `/etc/hosts` reads.
-        let tmp_path = path.with_file_name(".tst-hosts.tmp");
+        let tmp_path = path.with_file_name(".dorabora-hosts.tmp");
         if fs::write(&tmp_path, &kept).is_ok() {
             let _ = fs::set_permissions(&tmp_path, fs::Permissions::from_mode(0o644));
             if fs::rename(&tmp_path, path).is_ok() {
@@ -170,7 +166,7 @@ impl LinuxEnforcer {
         Ok(domains.len())
     }
 
-    /// Performs a sub-millisecond in-memory loopback probe (`healthcheck.tstfaasaopwsw.invalid`,
+    /// Performs a sub-millisecond in-memory loopback probe (`healthcheck.dorabora.invalid`,
     /// zero external network traffic) to prove the UDP DNS listener is bound and actively replying
     /// before `nftables` redirects system DNS traffic to it.
     fn probe_local_dns_alive(dns: &DnsFilterHandle) -> bool {
@@ -181,18 +177,17 @@ impl LinuxEnforcer {
             return dns.is_healthy();
         };
         let _ = probe.set_read_timeout(Some(Duration::from_millis(120)));
-        // Minimal DNS A query for `healthcheck.tstfaasaopwsw.invalid` (tx_id = 0x7374).
+        // Minimal DNS A query for `healthcheck.dorabora.invalid` (tx_id = 0x7374).
         let pkt: &[u8] = &[
             0x73, 0x74, 0x01, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, //
             11, b'h', b'e', b'a', b'l', b't', b'h', b'c', b'h', b'e', b'c', b'k', //
-            13, b't', b's', b't', b'f', b'a', b'a', b's', b'a', b'o', b'p', b'w', b's',
-            b'w', //
+            8, b'd', b'o', b'r', b'a', b'b', b'o', b'r', b'a', //
             7, b'i', b'n', b'v', b'a', b'l', b'i', b'd', 0, //
             0x00, 0x01, 0x00, 0x01,
         ];
         debug_assert_eq!(
             parse_question(pkt).as_deref(),
-            Some("healthcheck.tstfaasaopwsw.invalid")
+            Some("healthcheck.dorabora.invalid")
         );
         if probe.connect(dns.listen_addr()).is_err() || probe.send(pkt).is_err() {
             return false;

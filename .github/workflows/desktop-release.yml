@@ -90,7 +90,7 @@ jobs:
         working-directory: desktop/app
         run: pnpm install --frozen-lockfile
 
-      - name: Build Electron (Chromium) .deb and .AppImage (bundles tst_daemon + systemd unit)
+      - name: Build Electron (Chromium) .deb and .AppImage (bundles dorabora_daemon + systemd unit)
         working-directory: desktop/app
         env:
           SENTRY_DSN_DESKTOP: ${{ secrets.SENTRY_DSN_DESKTOP }}
@@ -107,7 +107,7 @@ jobs:
       - name: Upload Linux packages as workflow artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: tstfaasaopwsw-linux-x86_64
+          name: dorabora-linux-x86_64
           path: |
             desktop/app/release/*.deb
             desktop/app/release/*.AppImage

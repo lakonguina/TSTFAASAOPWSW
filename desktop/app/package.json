@@ -1,18 +1,18 @@
 {
-  "name": "tstfaasaopwsw",
-  "productName": "TSTFAASAOPWSW",
-  "desktopName": "tst-desktop.desktop",
+  "name": "dorabora",
+  "productName": "Dorabora",
+  "desktopName": "dorabora.desktop",
   "private": true,
-  "version": "0.7.10",
+  "version": "0.8.0",
   "description": "Self-commitment browser and app/domain blocker powered by Chromium and Rust",
-  "homepage": "https://github.com/lakonguina/TSTFAASAOPWSW",
+  "homepage": "https://github.com/lakonguina/dorabora",
   "author": "lakonguina <laury.akonguina@icloud.com>",
   "main": "electron/main.mjs",
   "type": "module",
   "scripts": {
     "dev": "node electron/dev.mjs",
     "build": "pnpm --dir ../../ui run build && rm -rf dist && cp -r ../../ui/dist dist",
-    "build:daemon": "cargo build --release --manifest-path ../../Cargo.toml -p tst_daemon && chmod 0755 ../../target/release/tst_daemon",
+    "build:daemon": "cargo build --release --manifest-path ../../Cargo.toml -p dorabora_daemon && chmod 0755 ../../target/release/dorabora_daemon",
     "dist": "pnpm run build:daemon && pnpm run build && electron-builder --linux deb AppImage",
     "dist:deb": "pnpm run build:daemon && pnpm run build && electron-builder --linux deb"
   },
@@ -32,8 +32,8 @@
     ]
   },
   "build": {
-    "appId": "com.tstfaasaopwsw.desktop",
-    "productName": "TSTFAASAOPWSW",
+    "appId": "com.dorabora.desktop",
+    "productName": "Dorabora",
     "directories": {
       "output": "release"
     },
@@ -45,8 +45,8 @@
     ],
     "extraResources": [
       {
-        "from": "../../target/release/tst_daemon",
-        "to": "tst_daemon"
+        "from": "../../target/release/dorabora_daemon",
+        "to": "dorabora_daemon"
       },
       {
         "from": "../packaging/gnome-focus-extension",
@@ -60,11 +60,11 @@
         "entry": {
           "GenericName": "Web Browser",
           "Keywords": "Web;Browser;Internet;Chromium;",
-          "StartupWMClass": "tst-desktop",
+          "StartupWMClass": "dorabora",
           "StartupNotify": "true"
         }
       },
-      "executableName": "tst-desktop",
+      "executableName": "dorabora",
       "executableArgs": [
         "--ozone-platform-hint=auto"
       ],
@@ -75,20 +75,20 @@
         "text/html",
         "application/xhtml+xml"
       ],
-      "artifactName": "TSTFAASAOPWSW_${version}_amd64.${ext}",
+      "artifactName": "Dorabora_${version}_amd64.${ext}",
       "target": [
         "deb",
         "AppImage"
       ]
     },
     "deb": {
-      "packageName": "tstfaasaopwsw",
+      "packageName": "dorabora",
       "priority": "optional",
       "afterInstall": "../packaging/postinst.sh",
       "fpm": [
         "--before-remove=../packaging/prerm.sh",
-        "../../target/release/tst_daemon=/usr/bin/tst_daemon",
-        "../packaging/tstfaasaopwsw-daemon.service=/lib/systemd/system/tstfaasaopwsw-daemon.service"
+        "../../target/release/dorabora_daemon=/usr/bin/dorabora_daemon",
+        "../packaging/dorabora-daemon.service=/lib/systemd/system/dorabora-daemon.service"
       ]
     }
   }

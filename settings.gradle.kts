@@ -12,5 +12,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "ForceList"
+rootProject.name = "Dorabora"
 include(":app")

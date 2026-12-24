@@ -14,17 +14,17 @@ import { app, powerMonitor, safeStorage, shell } from 'electron';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REQUIRED_TERMS_VERSION = '2026-12-23';
-const GNOME_EXT_UUID = 'tst-focus-bridge@tstfaasaopwsw.dev';
+const GNOME_EXT_UUID = 'dorabora-focus-bridge@dorabora.app';
 
 const DEFAULT_FIREBASE_API_KEY =
-  process.env.TST_FIREBASE_API_KEY || 'AIzaSyCl9t39O4izNle7ffinwX0kZ23PEpQmXFA';
+  process.env.DORABORA_FIREBASE_API_KEY || 'AIzaSyCWe3EfNG9FKFwX6HoGTN1lsL6v3wei340';
 const DEFAULT_CLOUD_API_URL = (
-  process.env.TST_CLOUD_API_URL ||
-  'https://europe-west1-tstfaasaopwsw.cloudfunctions.net/api'
+  process.env.DORABORA_CLOUD_API_URL ||
+  'https://europe-west1-dorabora.cloudfunctions.net/api'
 )
   .trim()
   .replace(/\/+$/, '');
-const AUTH_HOSTING_ORIGIN = 'https://tstfaasaopwsw.firebaseapp.com';
+const AUTH_HOSTING_ORIGIN = 'https://dorabora.firebaseapp.com';
 const AUTH_HOSTING_URL = `${AUTH_HOSTING_ORIGIN}/auth.html`;
 const EXTERNAL_BROWSER_CANDIDATES = [
   'google-chrome',
@@ -46,7 +46,7 @@ export class DesktopCloudManager {
     daemon,
     getWindowState,
     appVersion,
-    webviewPartition = 'persist:tst-chromium',
+    webviewPartition = 'persist:dorabora-chromium',
     onStatusChange = null,
   }) {
     this.daemon = daemon;
@@ -61,7 +61,7 @@ export class DesktopCloudManager {
     this.deviceIdPath = path.join(this.stateDir, 'device-id.txt');
     this.gnomeFocusPath = path.join(
       process.env.XDG_CACHE_HOME || path.join(os.homedir(), '.cache'),
-      'tstfaasaopwsw',
+      'dorabora',
       'active-window.json',
     );
 
@@ -382,7 +382,7 @@ export class DesktopCloudManager {
     await new Promise((resolve) => {
       execFile(
         'xdg-settings',
-        ['set', 'default-web-browser', 'tst-desktop.desktop'],
+        ['set', 'default-web-browser', 'dorabora.desktop'],
         { timeout: 3000 },
         () => resolve(),
       );
@@ -601,7 +601,7 @@ export class DesktopCloudManager {
   }
 
   /**
-   * 1-click Google Sign-In via Firebase Hosting (`tstfaasaopwsw.firebaseapp.com/auth.html`)
+   * 1-click Google Sign-In via Firebase Hosting (`dorabora.firebaseapp.com/auth.html`)
    * opened in the system browser (RFC 8252) with CSRF-protected loopback callback and
    * encrypted `safeStorage` token persistence.
    */
@@ -644,7 +644,7 @@ export class DesktopCloudManager {
       const server = http.createServer((req, res) => {
         const origin = req.headers.origin || '';
         const allowedOrigin =
-          origin === AUTH_HOSTING_ORIGIN || origin === 'https://tstfaasaopwsw.web.app';
+          origin === AUTH_HOSTING_ORIGIN || origin === 'https://dorabora.web.app';
         const corsHeaders = {
           'access-control-allow-origin': allowedOrigin ? origin : AUTH_HOSTING_ORIGIN,
           'access-control-allow-methods': 'POST, OPTIONS',
@@ -917,17 +917,17 @@ export class DesktopCloudManager {
         }
 
         const winState = this.getWindowState();
-        const isTstFocused = Boolean(winState?.isFocused);
-        const activeApp = isTstFocused
-          ? { appId: 'tstfaasaopwsw', appLabel: 'TSTFAASAOPWSW' }
+        const isDoraboraFocused = Boolean(winState?.isFocused);
+        const activeApp = isDoraboraFocused
+          ? { appId: 'dorabora', appLabel: 'Dorabora' }
           : await this.#readExternalFocusedApp();
 
         const sample = {
           isUserIdle: isIdle,
           timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC',
           activeApp,
-          openApps: [{ appId: 'tstfaasaopwsw', appLabel: 'TSTFAASAOPWSW' }],
-          activeTab: isTstFocused ? this.latestTabs.activeTab : null,
+          openApps: [{ appId: 'dorabora', appLabel: 'Dorabora' }],
+          activeTab: isDoraboraFocused ? this.latestTabs.activeTab : null,
           openTabs: this.latestTabs.openTabs,
         };
 
@@ -1029,7 +1029,7 @@ export class DesktopCloudManager {
 
   /**
    * Fetches the authenticated user's cross-device BigQuery activity overview directly
-   * for the built-in `tst://activity` page (no external browser sign-in required).
+   * for the built-in `dorabora://activity` page (no external browser sign-in required).
    */
   async getStatsOverview({ days = 7, platform = 'all', state = 'active', flush = false } = {}) {
     const api = this.apiBaseUrl();

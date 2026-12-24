@@ -1,10 +1,10 @@
 //! Full parity test suite mirroring all 9 Android JUnit suites + reconcile & JSON persistence.
 
-use std::collections::{BTreeMap, HashSet};
-use tst_core::{
+use dorabora_core::{
     parse_blocklist, schedule_payload, suffix_match, time, url_rules, PendingKind, PendingQueue,
     ScheduleKeys, Store, Window, DEFAULT_LIST_ID,
 };
+use std::collections::{BTreeMap, HashSet};
 
 // =============================================================================
 // 1. StoreCommitmentTest
@@ -405,11 +405,11 @@ fn removing_allowed_hours_keeps_daily_quota_and_respects_delay() {
 fn self_app_binaries_cannot_be_blocked() {
     let mut s = Store::new();
     for own in [
-        "tst-desktop",
-        "tst_daemon",
-        "tstfaasaopwsw",
-        "com.tstfaasaopwsw",
-        "com.tstfaasaopwsw.desktop",
+        "dorabora",
+        "dorabora-desktop",
+        "dorabora_daemon",
+        "com.dorabora",
+        "com.dorabora.desktop",
     ] {
         s.block_app(own);
     }
@@ -451,7 +451,7 @@ fn cosmetic_script_bundles_active_rules_and_remote_cosmetics() {
 
     s.enable_element("youtube.com|Shorts");
     let script = s.cosmetic_script();
-    assert!(script.contains("tst-rule-ytshorts"));
+    assert!(script.contains("dorabora-rule-ytshorts"));
     assert!(script.contains("youtube.com"));
     assert!(!script.contains("remote cosmetics"));
 
@@ -857,7 +857,7 @@ fn user_rule_deferred_delete_purges_rule_on_maturation() {
 
 #[test]
 fn json_file_persistence_roundtrip() {
-    let dir = std::env::temp_dir().join(format!("tst_core_test_{}", time::now_ms()));
+    let dir = std::env::temp_dir().join(format!("dorabora_core_test_{}", time::now_ms()));
     let path = dir.join("state.json");
     let mut s = Store::new();
     s.request_delay(30);

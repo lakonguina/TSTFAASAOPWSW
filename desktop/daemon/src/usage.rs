@@ -8,7 +8,7 @@ use std::collections::HashSet;
 use std::fs;
 use std::path::Path;
 
-use tst_core::{time, ScheduleKeys, Store};
+use dorabora_core::{time, ScheduleKeys, Store};
 
 /// Returns lowercased process names (`comm` and `/proc/<pid>/exe` basename) currently running.
 pub fn running_process_names() -> HashSet<String> {

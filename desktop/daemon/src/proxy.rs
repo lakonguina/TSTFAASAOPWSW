@@ -1,6 +1,6 @@
-//! Authenticated loopback HTTP/CONNECT proxy for the TSTFAASAOPWSW embedded browser.
+//! Authenticated loopback HTTP/CONNECT proxy for the Dorabora embedded browser.
 //!
-//! Because `tst_daemon` runs as `root` (exempt from the `nftables` non-root DNS redirect),
+//! Because `dorabora_daemon` runs as `root` (exempt from the `nftables` non-root DNS redirect),
 //! routing the embedded browser through this proxy lets it open feed-controlled sites (e.g.
 //! `x.com` with only its feed hidden) while every other browser/app on the PC gets NXDOMAIN.
 //! Whole-site blocks and imported blocklists are still hard-blocked here too.
@@ -17,7 +17,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
-use tst_core::time;
+use dorabora_core::time;
 
 use crate::dns::resolve_host_upstream;
 use crate::DaemonState;
@@ -77,7 +77,7 @@ pub fn start_browser_proxy(
                     thread::sleep(ACCEPT_POLL);
                 }
                 Err(e) => {
-                    eprintln!("tst_daemon browser proxy accept error (retrying): {e}");
+                    eprintln!("dorabora_daemon browser proxy accept error (retrying): {e}");
                     thread::sleep(ACCEPT_POLL);
                 }
             }
@@ -163,7 +163,7 @@ fn handle_client(mut client: TcpStream, state: &Arc<Mutex<DaemonState>>) -> io::
 
     if blocked {
         let _ = client.write_all(
-            b"HTTP/1.1 403 Forbidden\r\nContent-Type: text/plain\r\nContent-Length: 24\r\n\r\nBlocked by TSTFAASAOPWSW",
+            b"HTTP/1.1 403 Forbidden\r\nContent-Type: text/plain\r\nContent-Length: 19\r\n\r\nBlocked by Dorabora",
         );
         return Ok(());
     }

@@ -2,13 +2,13 @@ import GLib from 'gi://GLib';
 import Gio from 'gi://Gio';
 import { Extension } from 'resource:///org/gnome/shell/extensions/extension.js';
 
-export default class TstFocusBridgeExtension extends Extension {
+export default class DoraboraFocusBridgeExtension extends Extension {
   #signalId = 0;
   #outDir = '';
   #outFile = '';
 
   enable() {
-    this.#outDir = GLib.build_filenamev([GLib.get_user_cache_dir(), 'tstfaasaopwsw']);
+    this.#outDir = GLib.build_filenamev([GLib.get_user_cache_dir(), 'dorabora']);
     this.#outFile = GLib.build_filenamev([this.#outDir, 'active-window.json']);
     GLib.mkdir_with_parents(this.#outDir, 0o700);
     this.#signalId = global.display.connect('notify::focus-window', () => this.#writeFocused());

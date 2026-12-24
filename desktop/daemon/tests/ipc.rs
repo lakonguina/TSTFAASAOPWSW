@@ -6,13 +6,13 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
-use tst_core::{time, CoreRpcRequest, CoreRpcResponse, ScheduleKeys, Store, Window};
-use tst_daemon::dns::{parse_question, start_dns_filter};
-use tst_daemon::enforcer::{LinuxEnforcer, PlatformEnforcer};
-use tst_daemon::protocol::{DaemonControlRequest, DaemonControlResponse, Request, Response};
-use tst_daemon::proxy::start_browser_proxy;
-use tst_daemon::usage::meter_apps_with_snapshot;
-use tst_daemon::{bind_socket, handle_connection, DaemonState};
+use dorabora_core::{time, CoreRpcRequest, CoreRpcResponse, ScheduleKeys, Store, Window};
+use dorabora_daemon::dns::{parse_question, start_dns_filter};
+use dorabora_daemon::enforcer::{LinuxEnforcer, PlatformEnforcer};
+use dorabora_daemon::protocol::{DaemonControlRequest, DaemonControlResponse, Request, Response};
+use dorabora_daemon::proxy::start_browser_proxy;
+use dorabora_daemon::usage::meter_apps_with_snapshot;
+use dorabora_daemon::{bind_socket, handle_connection, DaemonState};
 
 fn send_req(stream: &mut UnixStream, req: &Request) -> Response {
     let mut line = serde_json::to_string(req).unwrap();
@@ -51,7 +51,7 @@ fn build_dns_query(tx_id: u16, domain: &str) -> Vec<u8> {
 
 #[test]
 fn unix_socket_ipc_roundtrip_and_hosts_enforcement() {
-    let dir = std::env::temp_dir().join(format!("tst_daemon_test_{}", time::now_ms()));
+    let dir = std::env::temp_dir().join(format!("dorabora_daemon_test_{}", time::now_ms()));
     std::fs::create_dir_all(&dir).unwrap();
     let state_path = dir.join("state.json");
     let sock_path = dir.join("daemon.sock");
@@ -221,7 +221,7 @@ fn browser_proxy_hard_blocks_only() {
 
     let state = Arc::new(Mutex::new(DaemonState::new(
         store,
-        std::env::temp_dir().join("tst_proxy_test_state.json"),
+        std::env::temp_dir().join("dorabora_proxy_test_state.json"),
         Box::new(LinuxEnforcer::new(true, None)),
     )));
 
@@ -299,7 +299,8 @@ fn builtin_nitter_seed_is_one_shot() {
 
 #[test]
 fn desktop_meta_cosmetic_script_and_dev_sandbox_gating() {
-    let state_path = std::env::temp_dir().join(format!("tst_meta_test_{}.json", time::now_ms()));
+    let state_path =
+        std::env::temp_dir().join(format!("dorabora_meta_test_{}.json", time::now_ms()));
 
     // 1. Production state rejects DevFastForwardPending and DevResetState.
     let mut prod = DaemonState::new(
@@ -326,8 +327,8 @@ fn desktop_meta_cosmetic_script_and_dev_sandbox_gating() {
     }));
     match prod.handle(Request::Core(CoreRpcRequest::GetCosmeticScript)) {
         Response::Core(CoreRpcResponse::CosmeticScript { script }) => {
-            assert!(script.contains("__tstCosmeticsApplied"));
-            assert!(script.contains("tst-rule-feedx"));
+            assert!(script.contains("__doraboraCosmeticsApplied"));
+            assert!(script.contains("dorabora-rule-feedx"));
         }
         other => panic!("expected CosmeticScript, got {other:?}"),
     }

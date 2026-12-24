@@ -505,11 +505,16 @@ impl Store {
         let lower = pkg.trim().to_ascii_lowercase();
         if matches!(
             lower.as_str(),
-            "" | "tst-desktop"
+            "" | "dorabora"
+                | "dorabora-desktop"
+                | "dorabora_daemon"
+                | "electron"
+                | "com.dorabora"
+                | "com.dorabora.desktop"
+                | "tst-desktop"
                 | "tst_daemon"
                 | "tstfaasaopwsw"
                 | "tstfaasaopwsw-desktop"
-                | "electron"
                 | "com.tstfaasaopwsw"
                 | "com.tstfaasaopwsw.desktop"
         ) {

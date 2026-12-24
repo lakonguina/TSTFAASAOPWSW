@@ -63,15 +63,15 @@ pub fn build_cosmetic_script(
 
     let mut out = String::from(
         "(function(){\n\
-         if (window.__tstCosmeticsApplied) return;\n\
-         window.__tstCosmeticsApplied = true;\n\
-         const __tstHost = (location.hostname || '').toLowerCase().replace(/\\.+$/, '');\n\
-         function __tstMatch(site) {\n\
-           if (__tstHost === site || __tstHost.endsWith('.' + site)) return true;\n\
-           if (site === 'x.com' && (__tstHost === 'twitter.com' || __tstHost.endsWith('.twitter.com'))) return true;\n\
+         if (window.__doraboraCosmeticsApplied) return;\n\
+         window.__doraboraCosmeticsApplied = true;\n\
+         const __doraboraHost = (location.hostname || '').toLowerCase().replace(/\\.+$/, '');\n\
+         function __doraboraMatch(site) {\n\
+           if (__doraboraHost === site || __doraboraHost.endsWith('.' + site)) return true;\n\
+           if (site === 'x.com' && (__doraboraHost === 'twitter.com' || __doraboraHost.endsWith('.twitter.com'))) return true;\n\
            return false;\n\
          }\n\
-         function __tstInjectCss(id, css) {\n\
+         function __doraboraInjectCss(id, css) {\n\
            try {\n\
              if (typeof CSSStyleSheet !== 'undefined' && 'adoptedStyleSheets' in document) {\n\
                const sheet = new CSSStyleSheet();\n\
@@ -105,14 +105,14 @@ pub fn build_cosmetic_script(
         let site_json = serde_json::to_string(&rule.site).unwrap_or_else(|_| "\"\"".into());
         if let Some(css) = css_opt {
             let css_json = serde_json::to_string(css).unwrap_or_else(|_| "\"\"".into());
-            let style_id = serde_json::to_string(&format!("tst-rule-{}", rule.ext_id))
-                .unwrap_or_else(|_| "\"tst-rule\"".into());
+            let style_id = serde_json::to_string(&format!("dorabora-rule-{}", rule.ext_id))
+                .unwrap_or_else(|_| "\"dorabora-rule\"".into());
             out.push_str(&format!(
-                "if (__tstMatch({site_json})) {{ __tstInjectCss({style_id}, {css_json}); }}\n"
+                "if (__doraboraMatch({site_json})) {{ __doraboraInjectCss({style_id}, {css_json}); }}\n"
             ));
         }
         if let Some(js) = js_opt {
-            out.push_str(&format!("if (__tstMatch({site_json})) {{\n{js}\n}}\n"));
+            out.push_str(&format!("if (__doraboraMatch({site_json})) {{\n{js}\n}}\n"));
         }
     }
 

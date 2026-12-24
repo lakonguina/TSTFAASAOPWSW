@@ -1,0 +1,28 @@
+[Unit]
+Description=Dorabora self-commitment enforcement daemon
+After=network.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/dorabora_daemon
+ExecStopPost=-/usr/sbin/nft delete table inet dorabora
+Restart=always
+RestartSec=3
+
+# Root-owned state directory (0700) so the desktop user cannot edit state.json directly,
+# while the IPC socket in /run/dorabora/daemon.sock accepts intent commands.
+StateDirectory=dorabora
+StateDirectoryMode=0700
+RuntimeDirectory=dorabora
+RuntimeDirectoryMode=0755
+
+Environment=DORABORA_STATE_PATH=/var/lib/dorabora/state.json
+Environment=DORABORA_SOCKET_PATH=/run/dorabora/daemon.sock
+Environment=DORABORA_DRY_RUN=0
+Environment=DORABORA_DNS_LISTEN=127.0.0.1:5354
+Environment=DORABORA_DNS_UPSTREAM=1.1.1.1:53
+Environment=DORABORA_PROXY_LISTEN=127.0.0.1:5355
+Environment=DORABORA_NFT_ENABLED=1
+
+[Install]
+WantedBy=multi-user.target

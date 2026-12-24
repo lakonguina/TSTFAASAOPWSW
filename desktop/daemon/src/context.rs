@@ -7,6 +7,7 @@
 //!   background telemetry thread via `run_command_with_timeout()` with `Stdio::null()` stdin
 //!   and a hard wall-clock kill deadline, then push cached results into `LinuxContextCollector`.
 
+use dorabora_core::telemetry::AppSample;
 use serde_json::{json, Map, Value};
 use std::fs;
 use std::io::Read;
@@ -14,7 +15,6 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
-use tst_core::telemetry::AppSample;
 
 const CMD_TIMEOUT: Duration = Duration::from_millis(1_500);
 
@@ -337,7 +337,7 @@ mod tests {
 
     #[test]
     fn reads_focus_bridge_json_cleanly() {
-        let tmp = std::env::temp_dir().join("tst_focus_bridge_test.json");
+        let tmp = std::env::temp_dir().join("dorabora_focus_bridge_test.json");
         fs::write(
             &tmp,
             r#"{"appId":"Code","appLabel":"Visual Studio Code","tsMs":123}"#,

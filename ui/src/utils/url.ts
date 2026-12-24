@@ -1,6 +1,6 @@
 /**
- * @fileoverview Pure URL parsing, normalization, and internal `tst://` routing
- * helpers aligned with `tst_core::url_rules` and Google Chrome omnibox UX.
+ * @fileoverview Pure URL parsing, normalization, and internal `dorabora://` routing
+ * helpers aligned with `dorabora_core::url_rules` and Google Chrome omnibox UX.
  */
 
 import type {
@@ -9,13 +9,13 @@ import type {
   SitePermissionDef,
 } from '../model/types.ts';
 
-export const NEW_TAB_URL = 'tst://newtab';
-export const BLOCKING_URL = 'tst://blocking';
-export const ACTIVITY_URL = 'tst://activity';
-export const BOOKMARKS_URL = 'tst://bookmarks';
-export const HISTORY_URL = 'tst://history';
-export const DOWNLOADS_URL = 'tst://downloads';
-export const SETTINGS_URL = 'tst://settings';
+export const NEW_TAB_URL = 'dorabora://newtab';
+export const BLOCKING_URL = 'dorabora://blocking';
+export const ACTIVITY_URL = 'dorabora://activity';
+export const BOOKMARKS_URL = 'dorabora://bookmarks';
+export const HISTORY_URL = 'dorabora://history';
+export const DOWNLOADS_URL = 'dorabora://downloads';
+export const SETTINGS_URL = 'dorabora://settings';
 export const GOOGLE_SEARCH_PREFIX = 'https://www.google.com/search?q=';
 
 /** Supported Omnibox search engine definitions. */
@@ -81,7 +81,7 @@ export function formatPermissionPromptQuestion(permission: string): string {
   }
 }
 
-/** Returns the internal page kind when `url` is a `tst://` URI, else `null`. */
+/** Returns the internal page kind when `url` is a `dorabora://` URI, else `null`. */
 export function parseInternalPage(url: string): InternalPageKind | null {
   const trimmed = url.trim().toLowerCase();
   if (!trimmed || trimmed === NEW_TAB_URL || trimmed === 'about:blank') {
@@ -131,12 +131,12 @@ export function isNavigableWebUrl(url: string): boolean {
   return /^https?:\/\//i.test(unwrapViewSource(trimmed));
 }
 
-/** Extracts the lowercased hostname without `www.` or port, matching `tst_core`. */
+/** Extracts the lowercased hostname without `www.` or port, matching `dorabora_core`. */
 export function hostOf(rawUrl: string): string {
   const trimmed = unwrapViewSource(rawUrl).toLowerCase();
   if (
     !trimmed ||
-    trimmed.startsWith('tst://') ||
+    trimmed.startsWith('dorabora://') ||
     trimmed.startsWith('about:') ||
     trimmed.startsWith('file://')
   ) {
@@ -153,7 +153,7 @@ export function hostOf(rawUrl: string): string {
   return host.startsWith('www.') ? host.slice(4) : host;
 }
 
-/** Extracts the normalized URL path (`""` for root `/`), matching `tst_core`. */
+/** Extracts the normalized URL path (`""` for root `/`), matching `dorabora_core`. */
 export function pathOf(rawUrl: string): string {
   const trimmed = unwrapViewSource(rawUrl);
   if (!isHttpUrl(trimmed)) {
@@ -199,7 +199,7 @@ export function looksLikeUrl(input: string): boolean {
   return /^[a-z0-9-]+(\.[a-z0-9-]+)+(:\d+)?(\/.*)?$/i.test(s);
 }
 
-/** Normalizes user omnibox text into a navigable URL or `tst://` address. */
+/** Normalizes user omnibox text into a navigable URL or `dorabora://` address. */
 export function normalizeOmniboxInput(
   raw: string,
   searchEngine: SearchEngineId = 'google',
@@ -254,7 +254,7 @@ export function normalizeOmniboxInput(
   ) {
     return SETTINGS_URL;
   }
-  if (lower === 'about:blank' || lower.startsWith('about:') || lower.startsWith('tst://')) {
+  if (lower === 'about:blank' || lower.startsWith('about:') || lower.startsWith('dorabora://')) {
     return NEW_TAB_URL;
   }
   if (/^view-source:/i.test(s)) {

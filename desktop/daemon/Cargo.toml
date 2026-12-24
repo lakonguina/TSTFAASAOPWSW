@@ -1,10 +1,10 @@
 [package]
-name = "tst_daemon"
-version = "0.7.10"
+name = "dorabora_daemon"
+version = "0.8.0"
 edition.workspace = true
 
 [dependencies]
 sentry = { version = "0.49", default-features = false, features = ["backtrace", "contexts", "panic", "ureq", "rustls"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-tst_core = { path = "../../core" }
+dorabora_core = { path = "../../core" }

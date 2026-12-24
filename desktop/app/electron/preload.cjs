@@ -1,17 +1,17 @@
 /**
- * Secure preload bridge for the primary TSTFAASAOPWSW UI renderer (`contextIsolation: true`).
+ * Secure preload bridge for the primary Dorabora UI renderer (`contextIsolation: true`).
  */
 const { contextBridge, ipcRenderer } = require('electron');
 
-contextBridge.exposeInMainWorld('tstBridge', {
+contextBridge.exposeInMainWorld('doraboraBridge', {
   invoke(command, args = {}) {
-    return ipcRenderer.invoke(`tst:${command}`, args);
+    return ipcRenderer.invoke(`dorabora:${command}`, args);
   },
   send(command, args = {}) {
-    ipcRenderer.send(`tst:${command}`, args);
+    ipcRenderer.send(`dorabora:${command}`, args);
   },
   on(eventName, callback) {
-    const channel = `tst-event:${eventName}`;
+    const channel = `dorabora-event:${eventName}`;
     const handler = (_event, payload) => callback(payload);
     ipcRenderer.on(channel, handler);
     return () => {

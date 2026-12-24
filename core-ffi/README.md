@@ -1,6 +1,6 @@
 # `core-ffi` — Bridge UniFFI Rust → Android (Kotlin)
 
-Expose l'intégralité du cœur métier Rust ([`core/`](../core)) au projet Android Kotlin (`com.tstfaasaopwsw.core`) sans maintenir de fichier `.udl` séparé.
+Expose l'intégralité du cœur métier Rust ([`core/`](../core)) au projet Android Kotlin (`com.dorabora.core`) sans maintenir de fichier `.udl` séparé.
 
 ## Ce qui est exposé à Kotlin
 
@@ -29,4 +29,4 @@ Expose l'intégralité du cœur métier Rust ([`core/`](../core)) au projet Andr
    ```bash
    ./scripts/build-android-core.sh
    ```
-   Cela génère `app/src/main/java/com/tstfaasaopwsw/core/tst_core_ffi.kt` et les `.so` dans `app/src/main/jniLibs/{arm64-v8a,x86_64}/libtst_core_ffi.so`.
+   Cela génère `app/src/main/java/com/dorabora/core/dorabora_core_ffi.kt` et les `.so` dans `app/src/main/jniLibs/{arm64-v8a,x86_64}/libdorabora_core_ffi.so`.

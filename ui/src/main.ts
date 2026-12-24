@@ -1,5 +1,5 @@
 /**
- * @fileoverview Entry point for the unified Chrome Material 3 WebUI (`@tst/ui`).
+ * @fileoverview Entry point for the unified Chrome Material 3 WebUI (`@dorabora/ui`).
  */
 
 import * as Sentry from '@sentry/browser';
@@ -20,4 +20,4 @@ if (sentryDsn) {
 }
 
 import './theme/chrome.css';
-import './components/tst-app.ts';
+import './components/dorabora-app.ts';
