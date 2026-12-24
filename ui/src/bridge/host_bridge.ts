@@ -79,6 +79,9 @@ export interface HostBridge {
   tickUsage(url: string, seconds: number): Promise<TickOutcome>;
 
   requestDelay(minutes: number): Promise<Snapshot>;
+  requestUninstall(): Promise<Snapshot>;
+  cancelUninstall(): Promise<Snapshot>;
+  completeUninstall(): Promise<boolean>;
   blockApp(appId: string): Promise<Snapshot>;
   unblockApp(appId: string): Promise<Snapshot>;
   blockWeb(pattern: string): Promise<Snapshot>;
@@ -305,6 +308,7 @@ interface AndroidJsInterface {
   openNotificationAccessSettings?(): void;
   requestLocationPermission?(): void;
   setDefaultBrowser?(): void;
+  completeUninstall?(): boolean;
   closeApp?(): void;
 }
 
@@ -367,6 +371,18 @@ abstract class BaseHostBridge implements HostBridge {
 
   requestDelay(minutes: number): Promise<Snapshot> {
     return this.rpcSnapshot({op: 'request_delay', minutes});
+  }
+
+  requestUninstall(): Promise<Snapshot> {
+    return this.rpcSnapshot({op: 'request_uninstall'});
+  }
+
+  cancelUninstall(): Promise<Snapshot> {
+    return this.rpcSnapshot({op: 'cancel_uninstall'});
+  }
+
+  completeUninstall(): Promise<boolean> {
+    return Promise.resolve(false);
   }
 
   blockApp(appId: string): Promise<Snapshot> {
@@ -1347,6 +1363,10 @@ class AndroidHostBridge extends BaseHostBridge {
   override setDefaultBrowser(): Promise<boolean> {
     this.android.setDefaultBrowser?.();
     return Promise.resolve(true);
+  }
+
+  override completeUninstall(): Promise<boolean> {
+    return Promise.resolve(Boolean(this.android.completeUninstall?.()));
   }
 
   override async cloudSignOut(): Promise<CloudAccountStatus | null> {

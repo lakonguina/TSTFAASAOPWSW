@@ -93,6 +93,9 @@ pub enum PendingKind {
     /// Raise or clear a daily minutes quota (`payload = "<key>\u{001E}<minutes_or_empty>"`)
     #[serde(rename = "QS")]
     RaiseQuota,
+    /// Authorize uninstalling Dorabora after the maximum active reflection delay
+    #[serde(rename = "UN")]
+    UninstallApp,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -154,6 +157,8 @@ pub struct StoreState {
     pub repaired: bool,
     #[serde(default)]
     pub nitter_seeded: bool,
+    #[serde(default)]
+    pub uninstall_authorized: bool,
 
     #[serde(default)]
     pub pending: Vec<PendingAction>,
@@ -222,6 +227,7 @@ impl Default for StoreState {
             remote_cosmetics_enabled: true,
             repaired: false,
             nitter_seeded: false,
+            uninstall_authorized: false,
             pending: Vec::new(),
             tighten_at: BTreeMap::new(),
             list_delays: BTreeMap::new(),
@@ -264,6 +270,9 @@ pub struct ReconcilePlan {
     /// Whether strict firewall lockdown (block DoT / fail-closed bypasses) is enabled.
     #[serde(default)]
     pub firewall_lockdown: bool,
+    /// Whether delay-gated uninstallation is currently unlocked.
+    #[serde(default)]
+    pub uninstall_authorized: bool,
     /// Next wall-clock instant (epoch ms) when effective state may flip.
     pub next_wake_ms: Option<i64>,
 }
@@ -286,6 +295,10 @@ pub struct Snapshot {
     pub pending_list_removals: BTreeMap<String, i64>,
     pub pending_list_delays: BTreeMap<String, i64>,
     pub pending_schedules: BTreeMap<String, i64>,
+    #[serde(default)]
+    pub pending_uninstall_at: Option<i64>,
+    #[serde(default)]
+    pub uninstall_authorized: bool,
     pub rule_lists: Vec<RuleList>,
     pub list_members: BTreeMap<String, Vec<String>>,
     pub list_delays: BTreeMap<String, i64>,

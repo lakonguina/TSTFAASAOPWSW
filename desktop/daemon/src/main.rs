@@ -96,7 +96,9 @@ fn main() -> std::io::Result<()> {
         let _ = store.save_to_file(&state_path);
     }
 
-    let mut enforcer = LinuxEnforcer::new(dry_run, hosts_path);
+    let uninstall_flag_path = state_path.parent().map(|d| d.join("uninstall_authorized"));
+    let mut enforcer =
+        LinuxEnforcer::new(dry_run, hosts_path).with_uninstall_flag(uninstall_flag_path);
 
     if let Ok(dns_addr_str) = env::var("DORABORA_DNS_LISTEN") {
         if let Ok(dns_addr) = dns_addr_str.parse::<SocketAddr>() {

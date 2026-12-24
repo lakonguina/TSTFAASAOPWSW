@@ -294,6 +294,82 @@ function renderSettingsHub(
           </button>
         </div>
       </div>
+
+      ${(() => {
+        const uninstallAuthorized = Boolean(snap.uninstall_authorized);
+        const pendingUninstallAt = snap.pending_uninstall_at ?? null;
+        const maxDelayMin = Math.max(
+          snap.delay_minutes,
+          ...Object.values(snap.list_delays),
+          0,
+        );
+        return html`
+          <div class="cr-row" style="flex-wrap:wrap;gap:12px">
+            <span class="cr-icon-tile surface" aria-hidden="true">
+              ${CHROME_ICONS.lock}
+            </span>
+            <div class="cr-row-body">
+              <div class="cr-row-title">Uninstall Dorabora</div>
+              <div class="cr-row-subtitle" style="white-space:normal">
+                ${uninstallAuthorized
+                  ? host.platform === 'android'
+                    ? 'Uninstall unlocked. Tap Complete uninstall to remove protection and uninstall Dorabora.'
+                    : 'Uninstall unlocked. Run: sudo apt remove dorabora (or delete the AppImage).'
+                  : pendingUninstallAt !== null
+                    ? html`Unlocks in
+                        <span class="cr-pending-chip">
+                          ${formatCountdown(pendingUninstallAt, store.nowMs)}
+                        </span>`
+                    : maxDelayMin > 0
+                      ? `Protected by your ${formatDelay(maxDelayMin, store.isDevSandbox)} wait timer.`
+                      : 'No wait timer active. Uninstall unlocks immediately.'}
+              </div>
+            </div>
+            <div style="display:flex;gap:8px;flex-shrink:0;flex-wrap:wrap">
+              ${uninstallAuthorized
+                ? html`
+                    ${host.platform === 'android'
+                      ? html`
+                          <button
+                            type="button"
+                            class="cr-btn cr-btn-danger"
+                            @click=${() => void store.completeUninstall()}
+                          >
+                            Complete uninstall
+                          </button>
+                        `
+                      : nothing}
+                    <button
+                      type="button"
+                      class="cr-btn cr-btn-outline"
+                      @click=${() => void store.cancelUninstall()}
+                    >
+                      Lock again
+                    </button>
+                  `
+                : pendingUninstallAt !== null
+                  ? html`
+                      <button
+                        type="button"
+                        class="cr-btn cr-btn-outline"
+                        @click=${() => void store.cancelUninstall()}
+                      >
+                        Cancel uninstall
+                      </button>
+                    `
+                  : html`
+                      <button
+                        type="button"
+                        class="cr-btn cr-btn-outline"
+                        @click=${() => void store.requestUninstall()}
+                      >
+                        Request uninstall
+                      </button>
+                    `}
+            </div>
+          </div>
+        `;
+      })()}
     </div>
   `;
 }

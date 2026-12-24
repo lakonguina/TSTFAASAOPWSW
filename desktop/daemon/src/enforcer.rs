@@ -46,6 +46,7 @@ pub struct LinuxEnforcer {
     pub hosts_path: Option<PathBuf>,
     pub dns_handle: Option<DnsFilterHandle>,
     pub nft_enabled: bool,
+    pub uninstall_flag_path: Option<PathBuf>,
     nft_installed: bool,
     nft_lockdown: bool,
     last_firewall_domains: Option<BTreeSet<String>>,
@@ -58,6 +59,7 @@ impl LinuxEnforcer {
             hosts_path,
             dns_handle: None,
             nft_enabled: false,
+            uninstall_flag_path: None,
             nft_installed: false,
             nft_lockdown: false,
             last_firewall_domains: None,
@@ -67,6 +69,11 @@ impl LinuxEnforcer {
     pub fn with_dns(mut self, dns_handle: DnsFilterHandle, nft_enabled: bool) -> Self {
         self.dns_handle = Some(dns_handle);
         self.nft_enabled = nft_enabled;
+        self
+    }
+
+    pub fn with_uninstall_flag(mut self, path: Option<PathBuf>) -> Self {
+        self.uninstall_flag_path = path;
         self
     }
 
@@ -264,6 +271,31 @@ impl Drop for LinuxEnforcer {
 
 impl PlatformEnforcer for LinuxEnforcer {
     fn apply(&mut self, plan: &ReconcilePlan) -> io::Result<EnforceReport> {
+        if let Some(ref flag_path) = self.uninstall_flag_path {
+            if plan.uninstall_authorized {
+                if !flag_path.exists() {
+                    if let Some(parent) = flag_path.parent() {
+                        let _ = fs::create_dir_all(parent);
+                    }
+                    let _ = fs::write(flag_path, "authorized\n");
+                }
+            } else if flag_path.exists() {
+                let _ = fs::remove_file(flag_path);
+            }
+        }
+
+        if plan.uninstall_authorized {
+            if self.nft_installed {
+                Self::clear_nft_redirect();
+                self.nft_installed = false;
+                self.nft_lockdown = false;
+            }
+            return Ok(EnforceReport {
+                dry_run: self.dry_run,
+                ..EnforceReport::default()
+            });
+        }
+
         let matched = Self::find_matching_pids(&plan.blocked_apps);
         let mut killed = Vec::new();
         let mut killed_apps = Vec::new();

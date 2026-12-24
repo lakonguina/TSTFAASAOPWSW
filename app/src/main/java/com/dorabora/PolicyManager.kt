@@ -188,4 +188,44 @@ object PolicyManager {
         }
         lines += "Default browser: enforced"
     }
+
+    /**
+     * Pluckeye-style delay-gated uninstall: ONLY releases Device Owner and launches the system
+     * uninstall dialog when `dorabora_core` confirms `uninstall_authorized == true` (after the
+     * full configured reflection delay has matured).
+     */
+    fun releaseDeviceOwnerForUninstall(context: Context): Boolean {
+        val store = Store.get(context)
+        val snapJson = runCatching {
+            org.json.JSONObject(store.core.dispatchRpc("""{"op":"get_snapshot"}""").responseJson)
+                .optJSONObject("snapshot")
+        }.getOrNull()
+        if (snapJson?.optBoolean("uninstall_authorized", false) != true) {
+            return false
+        }
+        val dpm = context.getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager
+        val admin = AdminReceiver.componentName(context)
+        val pkg = context.packageName
+        if (dpm.isDeviceOwnerApp(pkg)) {
+            OrphanRepair.run(dpm, admin, context.packageManager, emptySet(), pkg)
+            runCatching { dpm.setAlwaysOnVpnPackage(admin, null, false) }
+            runCatching { dpm.clearUserRestriction(admin, UserManager.DISALLOW_SAFE_BOOT) }
+            runCatching { dpm.clearPackagePersistentPreferredActivities(admin, pkg) }
+            runCatching { dpm.setUninstallBlocked(admin, pkg, false) }
+            @Suppress("DEPRECATION")
+            runCatching { dpm.clearDeviceOwnerApp(pkg) }
+        }
+        runCatching {
+            if (dpm.isAdminActive(admin)) {
+                dpm.removeActiveAdmin(admin)
+            }
+        }
+        runCatching {
+            val uninstallIntent = Intent(Intent.ACTION_DELETE, android.net.Uri.parse("package:$pkg")).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(uninstallIntent)
+        }
+        return true
+    }
 }

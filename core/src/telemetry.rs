@@ -1107,6 +1107,13 @@ pub fn rule_change_from_matured(action: &PendingAction, timezone: &str) -> Insta
                 json!({ "quotaMin": quota }),
             )
         }
+        PendingKind::UninstallApp => (
+            "matured_uninstall_app",
+            "dorabora".to_string(),
+            None,
+            None,
+            json!({}),
+        ),
     };
     let mut rule_obj = extra_rule;
     if let Some(obj) = rule_obj.as_object_mut() {

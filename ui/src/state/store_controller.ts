@@ -3140,6 +3140,29 @@ export class StoreController {
     this.closeDialog();
   }
 
+  async requestUninstall(): Promise<void> {
+    const snap = await this.bridge.requestUninstall();
+    this.applySnapshot(snap);
+    if (snap.uninstall_authorized) {
+      this.showToast('Uninstall unlocked');
+    } else {
+      this.showToast('Uninstall timer started');
+    }
+  }
+
+  async cancelUninstall(): Promise<void> {
+    const snap = await this.bridge.cancelUninstall();
+    this.applySnapshot(snap);
+    this.showToast('Uninstall cancelled');
+  }
+
+  async completeUninstall(): Promise<void> {
+    const ok = await this.bridge.completeUninstall();
+    if (!ok) {
+      this.showToast('Wait timer has not finished yet');
+    }
+  }
+
   async requestListDelay(listId: string, minutes: number | null): Promise<void> {
     const snap = await this.bridge.requestListDelay(listId, minutes);
     this.applySnapshot(snap);

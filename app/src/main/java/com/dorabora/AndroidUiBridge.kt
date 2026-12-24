@@ -395,6 +395,9 @@ internal class AndroidUiBridge(
     }
 
     @JavascriptInterface
+    fun completeUninstall(): Boolean = PolicyManager.releaseDeviceOwnerForUninstall(activity)
+
+    @JavascriptInterface
     fun closeApp() {
         mainHandler.post {
             activity.finish()

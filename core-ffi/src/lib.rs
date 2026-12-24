@@ -787,6 +787,7 @@ impl CoreStore {
             "LD" => PendingKind::LowerListDelay,
             "WS" => PendingKind::WidenWindow,
             "QS" => PendingKind::RaiseQuota,
+            "UN" => PendingKind::UninstallApp,
             _ => {
                 return Err(CoreError::Serialization {
                     detail: format!("unknown pending kind: {kind}"),

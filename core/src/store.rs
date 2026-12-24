@@ -594,6 +594,49 @@ impl Store {
         self.request_delay_at(new_min, time::now_ms());
     }
 
+    /// Maximum active reflection delay across global and all custom lists (Pluckeye invariant:
+    /// uninstalling cannot bypass a longer delay configured on any list).
+    pub fn effective_uninstall_delay_min(&self) -> i64 {
+        let max_list = self.state.list_delays.values().copied().max().unwrap_or(0);
+        self.state.delay_minutes.max(max_list).max(0)
+    }
+
+    pub fn pending_uninstall_at(&self) -> Option<i64> {
+        self.state
+            .pending
+            .iter()
+            .filter(|a| a.kind == PendingKind::UninstallApp)
+            .map(|a| a.effective_ms)
+            .min()
+    }
+
+    pub fn uninstall_authorized(&self) -> bool {
+        self.state.uninstall_authorized
+    }
+
+    pub fn request_uninstall(&mut self) {
+        self.request_uninstall_at(time::now_ms());
+    }
+
+    pub fn request_uninstall_at(&mut self, now_ms: i64) {
+        let wait_min = self.effective_uninstall_delay_min();
+        if wait_min <= 0 {
+            self.pending_mut().cancel_kind(PendingKind::UninstallApp);
+            self.state.uninstall_authorized = true;
+            return;
+        }
+        if self.state.uninstall_authorized || self.pending_uninstall_at().is_some() {
+            return;
+        }
+        let eff = now_ms.saturating_add(self.delay_unit_to_ms(wait_min));
+        self.pending_mut().add(PendingKind::UninstallApp, "", eff);
+    }
+
+    pub fn cancel_uninstall(&mut self) {
+        self.pending_mut().cancel_kind(PendingKind::UninstallApp);
+        self.state.uninstall_authorized = false;
+    }
+
     pub fn request_delay_at(&mut self, new_min: i64, now_ms: i64) {
         let new_min = self.clamp_delay_value(new_min);
         self.pending_mut().cancel_kind(PendingKind::LowerDelay);
@@ -1687,6 +1730,9 @@ impl Store {
                     let target = schedule_target_of(&action.payload).parse::<i32>().ok();
                     self.set_quota(&key, target);
                 }
+                PendingKind::UninstallApp => {
+                    self.state.uninstall_authorized = true;
+                }
             }
         }
     }
@@ -1733,6 +1779,7 @@ impl Store {
             enabled_elements,
             remote_cosmetics_enabled: self.state.remote_cosmetics_enabled,
             firewall_lockdown: self.state.firewall_lockdown,
+            uninstall_authorized: self.state.uninstall_authorized,
             next_wake_ms,
         }
     }
@@ -1844,6 +1891,8 @@ impl Store {
             pending_list_removals: self.pending_list_removals(),
             pending_list_delays,
             pending_schedules,
+            pending_uninstall_at: self.pending_uninstall_at(),
+            uninstall_authorized: self.state.uninstall_authorized,
             rule_lists,
             list_members,
             list_delays: self.state.list_delays.clone(),

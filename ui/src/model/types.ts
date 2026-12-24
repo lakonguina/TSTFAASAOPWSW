@@ -165,6 +165,8 @@ export interface Snapshot {
   readonly pending_list_removals: Readonly<Record<string, number>>;
   readonly pending_list_delays: Readonly<Record<string, number>>;
   readonly pending_schedules: Readonly<Record<string, number>>;
+  readonly pending_uninstall_at?: number | null;
+  readonly uninstall_authorized?: boolean;
   readonly rule_lists: readonly RuleList[];
   readonly list_members: Readonly<Record<string, readonly string[]>>;
   readonly list_delays: Readonly<Record<string, number>>;

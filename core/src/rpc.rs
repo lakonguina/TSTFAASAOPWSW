@@ -145,6 +145,8 @@ pub enum CoreRpcRequest {
         urls: Vec<String>,
         current: usize,
     },
+    RequestUninstall,
+    CancelUninstall,
 }
 
 /// Domain RPC response returned by [`Store::handle_rpc`].
@@ -506,6 +508,22 @@ impl Store {
             CoreRpcRequest::SaveTabs { urls, current } => {
                 self.save_tabs(urls, current);
                 mutated = true;
+                CoreRpcResponse::Snapshot {
+                    snapshot: Box::new(self.snapshot()),
+                }
+            }
+            CoreRpcRequest::RequestUninstall => {
+                self.request_uninstall();
+                mutated = true;
+                policy_changed = true;
+                CoreRpcResponse::Snapshot {
+                    snapshot: Box::new(self.snapshot()),
+                }
+            }
+            CoreRpcRequest::CancelUninstall => {
+                self.cancel_uninstall();
+                mutated = true;
+                policy_changed = true;
                 CoreRpcResponse::Snapshot {
                     snapshot: Box::new(self.snapshot()),
                 }
