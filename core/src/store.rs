@@ -409,9 +409,9 @@ impl Store {
 
     fn delay_unit_to_ms(&self, raw: i64) -> i64 {
         if let Some(cap) = self.dev_delay_seconds_cap {
-            raw.clamp(0, cap) * 1_000
+            raw.clamp(0, cap).saturating_mul(1_000)
         } else {
-            raw.max(0) * 60_000
+            raw.clamp(0, 525_600).saturating_mul(60_000)
         }
     }
 
@@ -419,12 +419,12 @@ impl Store {
         if let Some(cap) = self.dev_delay_seconds_cap {
             raw.clamp(0, cap)
         } else {
-            raw.max(0)
+            raw.clamp(0, 525_600)
         }
     }
 
     fn effective_general(&self, now_ms: i64) -> i64 {
-        now_ms + self.delay_unit_to_ms(self.state.delay_minutes)
+        now_ms.saturating_add(self.delay_unit_to_ms(self.state.delay_minutes))
     }
 
     pub fn list_delay_minutes(&self, list_id: &str) -> Option<i64> {
@@ -462,7 +462,7 @@ impl Store {
     }
 
     fn effective_instant_for(&self, key: &str, now_ms: i64) -> i64 {
-        now_ms + self.delay_unit_to_ms(self.effective_delay_for(key))
+        now_ms.saturating_add(self.delay_unit_to_ms(self.effective_delay_for(key)))
     }
 
     pub fn request_list_delay(&mut self, list_id: &str, minutes: Option<i64>) {
@@ -478,7 +478,7 @@ impl Store {
             self.set_list_delay(list_id, minutes);
         } else {
             let target_str = minutes.map(|m| m.to_string()).unwrap_or_default();
-            let eff = now_ms + self.delay_unit_to_ms(current);
+            let eff = now_ms.saturating_add(self.delay_unit_to_ms(current));
             self.pending_mut().add(
                 PendingKind::LowerListDelay,
                 schedule_payload(list_id, &target_str),
@@ -712,8 +712,11 @@ impl Store {
         let key = ScheduleKeys::web(pattern);
         if self.effective_delay_for(&key) <= 0 {
             self.remove_user_rule(pattern);
-        } else {
-            self.unblock_web_at(pattern, now_ms);
+        } else if self.pending_web_removal_at(pattern).is_none()
+            && (self.state.blocked_web.contains(pattern) || self.state.user_rules.contains(pattern))
+        {
+            let eff = self.effective_instant_for(&key, now_ms);
+            self.pending_mut().add(PendingKind::RemoveWeb, pattern, eff);
         }
     }
 
@@ -728,14 +731,19 @@ impl Store {
         let key = ScheduleKeys::web(pattern);
         self.set_window(&key, None);
         self.set_quota(&key, None);
-        self.unassign(&key);
+        self.state.rule_members.remove(&key);
     }
 
     pub fn rename_user_rule(&mut self, old: &str, new: &str) {
         if new == old {
             return;
         }
-        self.remove_user_rule(old);
+        let key = ScheduleKeys::web(old);
+        if self.effective_delay_for(&key) <= 0 {
+            self.remove_user_rule(old);
+        } else {
+            self.delete_user_rule_at(old, time::now_ms());
+        }
         self.add_user_rule(new);
     }
 
@@ -826,6 +834,14 @@ impl Store {
         if self.effective_delay_min(id) > 0 && (has_members || has_stricter_rules) {
             return;
         }
+        self.delete_list_unchecked(id);
+    }
+
+    fn delete_list_unchecked(&mut self, id: &str) {
+        if id == DEFAULT_LIST_ID {
+            return;
+        }
+        let list_key = ScheduleKeys::list(id);
         self.state.rule_members.retain(|_, v| v != id);
         self.state.rule_members.remove(&ScheduleKeys::import(id));
         self.clear_import_domains(id);
@@ -860,7 +876,7 @@ impl Store {
             ScheduleKeys::list(&parent_id)
         };
         if self.effective_delay_for(&key) <= 0 {
-            self.delete_list(id);
+            self.delete_list_unchecked(id);
         } else if self.pending_import_removal_at(id).is_none() {
             let eff = self.effective_instant_for(&key, now_ms);
             self.pending_mut()
@@ -876,7 +892,38 @@ impl Store {
             .unwrap_or_else(|| DEFAULT_LIST_ID.to_string())
     }
 
+    fn can_reassign_facet(&self, facet: &str, target_list: &str) -> bool {
+        let old_list = self.list_id_of(facet);
+        if old_list == target_list {
+            return true;
+        }
+        let old_delay = self.effective_delay_min(&old_list);
+        if old_delay <= 0 {
+            return true;
+        }
+        // Prevent escaping a stricter reflection delay, window, or quota via list reassignment.
+        if self.effective_delay_min(target_list) < old_delay {
+            return false;
+        }
+        let old_key = ScheduleKeys::list(&old_list);
+        let new_key = ScheduleKeys::list(target_list);
+        if self.state.windows.contains_key(&old_key) && !self.state.windows.contains_key(&new_key) {
+            return false;
+        }
+        if let Some(old_q) = self.quota_for(&old_key) {
+            match self.quota_for(&new_key) {
+                None => return false,
+                Some(new_q) if new_q > old_q => return false,
+                _ => {}
+            }
+        }
+        true
+    }
+
     pub fn assign_to_list(&mut self, facet: &str, list_id: &str) {
+        if !self.can_reassign_facet(facet, list_id) {
+            return;
+        }
         if list_id == DEFAULT_LIST_ID {
             self.state.rule_members.remove(facet);
         } else {
@@ -887,7 +934,7 @@ impl Store {
     }
 
     pub fn unassign(&mut self, facet: &str) {
-        self.state.rule_members.remove(facet);
+        self.assign_to_list(facet, DEFAULT_LIST_ID);
     }
 
     pub fn active_facets(&self) -> BTreeSet<String> {
@@ -1013,8 +1060,8 @@ impl Store {
     }
 
     pub fn is_domain_import_blocked_at(&mut self, host: &str, now_min: i32, today: i32) -> bool {
-        let lower = host.to_ascii_lowercase();
-        if self.state.windows.is_empty() {
+        let lower = host.trim().trim_end_matches('.').to_ascii_lowercase();
+        if self.state.windows.is_empty() && self.state.quotas.is_empty() {
             let all = self.all_imported_domains();
             return suffix_match(&lower, all);
         }
@@ -1027,16 +1074,16 @@ impl Store {
             .collect();
         for id in imported_ids {
             let facet = ScheduleKeys::import(&id);
-            let allowed_by_window = if let Some(w) = self.window_for(&facet) {
-                w.allows(now_min) && !self.quota_exhausted_for_day(&facet, today)
-            } else {
-                let parent_key = ScheduleKeys::list(&self.list_id_of(&facet));
-                if let Some(lw) = self.window_for(&parent_key) {
-                    lw.allows(now_min) && !self.quota_exhausted_for_day(&parent_key, today)
-                } else {
-                    false
-                }
-            };
+            let parent_id = self.list_id_of(&facet);
+            let parent_key = ScheduleKeys::list(&parent_id);
+            let parent_window = self.window_for(&parent_key);
+            let facet_window = self.window_for(&facet);
+            let has_any_window = facet_window.is_some() || parent_window.is_some();
+            let allowed_by_window = has_any_window
+                && facet_window.is_none_or(|w| w.allows(now_min))
+                && parent_window.is_none_or(|lw| lw.allows(now_min))
+                && !self.quota_exhausted_for_day(&facet, today)
+                && !self.list_quota_spent_for_day(&parent_id, today);
             if allowed_by_window {
                 continue;
             }
@@ -1086,8 +1133,9 @@ impl Store {
 
     pub fn add_usage_seconds_for_day(&mut self, key: &str, secs: i32, today: i32) {
         self.ensure_usage_day(today);
+        let clamped = secs.clamp(0, 86_400);
         let entry = self.state.usage_seconds.entry(key.to_string()).or_insert(0);
-        *entry += secs;
+        *entry = entry.saturating_add(clamped);
     }
 
     pub fn set_usage_seconds(&mut self, key: &str, secs: i32) {
@@ -1096,7 +1144,9 @@ impl Store {
 
     pub fn set_usage_seconds_for_day(&mut self, key: &str, secs: i32, today: i32) {
         self.ensure_usage_day(today);
-        self.state.usage_seconds.insert(key.to_string(), secs);
+        self.state
+            .usage_seconds
+            .insert(key.to_string(), secs.clamp(0, 86_400));
     }
 
     pub fn quota_exhausted(&self, key: &str) -> bool {
@@ -1107,7 +1157,8 @@ impl Store {
         let Some(q) = self.quota_for(key) else {
             return false;
         };
-        self.used_seconds_for_day(key, today) >= q * 60
+        let limit = q.clamp(0, 1_440).saturating_mul(60);
+        self.used_seconds_for_day(key, today) >= limit
     }
 
     pub fn quota_remaining_seconds(&self, key: &str) -> Option<i32> {
@@ -1116,7 +1167,12 @@ impl Store {
 
     pub fn quota_remaining_seconds_for_day(&self, key: &str, today: i32) -> Option<i32> {
         let q = self.quota_for(key)?;
-        Some((q * 60 - self.used_seconds_for_day(key, today)).max(0))
+        let limit = q.clamp(0, 1_440).saturating_mul(60);
+        Some(
+            limit
+                .saturating_sub(self.used_seconds_for_day(key, today))
+                .max(0),
+        )
     }
 
     pub fn list_used_seconds(&self, list_id: &str) -> i32 {
@@ -1127,8 +1183,9 @@ impl Store {
         self.members_of(list_id)
             .into_iter()
             .filter(|f| f.starts_with("web:") || f.starts_with("elem:") || f.starts_with("app:"))
-            .map(|f| self.used_seconds_for_day(&f, today))
-            .sum()
+            .fold(0i32, |acc, f| {
+                acc.saturating_add(self.used_seconds_for_day(&f, today))
+            })
     }
 
     pub fn list_quota_remaining_seconds(&self, list_id: &str) -> Option<i32> {
@@ -1137,14 +1194,20 @@ impl Store {
 
     pub fn list_quota_remaining_seconds_for_day(&self, list_id: &str, today: i32) -> Option<i32> {
         let q = self.quota_for(&ScheduleKeys::list(list_id))?;
-        Some((q * 60 - self.list_used_seconds_for_day(list_id, today)).max(0))
+        let limit = q.clamp(0, 1_440).saturating_mul(60);
+        Some(
+            limit
+                .saturating_sub(self.list_used_seconds_for_day(list_id, today))
+                .max(0),
+        )
     }
 
     fn list_quota_spent_for_day(&self, list_id: &str, today: i32) -> bool {
         let Some(q) = self.quota_for(&ScheduleKeys::list(list_id)) else {
             return false;
         };
-        self.list_used_seconds_for_day(list_id, today) >= q * 60
+        let limit = q.clamp(0, 1_440).saturating_mul(60);
+        self.list_used_seconds_for_day(list_id, today) >= limit
     }
 
     pub fn list_blocks_facet(&self, facet: &str, now_min: i32, quota_counts: bool) -> bool {
@@ -1228,8 +1291,10 @@ impl Store {
             list_before.insert(lid.clone(), self.list_used_seconds_for_day(lid, today));
         }
 
+        let secs = seconds.clamp(1, 3_600);
         let mut newly_hidden_elems = Vec::new();
         let mut changed = false;
+        let mut charged_quota_lists: BTreeSet<String> = BTreeSet::new();
 
         for key in candidate_keys {
             let matched = if let Some(pattern) = key.strip_prefix("web:") {
@@ -1243,17 +1308,26 @@ impl Store {
             if !matched {
                 continue;
             }
+            let has_direct_quota = self.quota_for(&key).is_some();
+            let list_id = self.list_id_of(&key);
+            let in_quota_list = self.quota_for(&ScheduleKeys::list(&list_id)).is_some();
+            // Avoid N× overcounting when multiple elements/web rules of the same shared-quota
+            // list match one URL simultaneously (e.g. YouTube Shorts + Feed + Comments in one list).
+            if !has_direct_quota && in_quota_list && !charged_quota_lists.insert(list_id) {
+                continue;
+            }
             if !changed {
                 self.ensure_usage_day(today);
                 changed = true;
             }
             let before = self.state.usage_seconds.get(&key).copied().unwrap_or(0);
-            let after = before + seconds;
+            let after = before.saturating_add(secs);
             self.state.usage_seconds.insert(key.clone(), after);
 
             if let Some(elem_id) = key.strip_prefix("elem:") {
                 if let Some(limit_min) = self.quota_for(&key) {
-                    if before < limit_min * 60 && after >= limit_min * 60 {
+                    let limit_sec = limit_min.clamp(0, 1_440).saturating_mul(60);
+                    if before < limit_sec && after >= limit_sec {
                         newly_hidden_elems.push(elem_id.to_string());
                     }
                 }
@@ -1263,8 +1337,9 @@ impl Store {
             for (lid, before_list) in list_before {
                 let lk = ScheduleKeys::list(&lid);
                 if let Some(limit_min) = self.quota_for(&lk) {
+                    let limit_sec = limit_min.clamp(0, 1_440).saturating_mul(60);
                     let after_list = self.list_used_seconds_for_day(&lid, today);
-                    if before_list < limit_min * 60 && after_list >= limit_min * 60 {
+                    if before_list < limit_sec && after_list >= limit_sec {
                         for member in self.members_of(&lid) {
                             if let Some(elem_id) = member.strip_prefix("elem:") {
                                 if !newly_hidden_elems.iter().any(|e| e == elem_id) {
@@ -1358,6 +1433,10 @@ impl Store {
             .state
             .enabled_elements
             .difference(&windowed)
+            .filter(|elem| {
+                let lid = self.list_id_of(&ScheduleKeys::elem(elem));
+                self.window_for(&ScheduleKeys::list(&lid)).is_none()
+            })
             .cloned()
             .collect();
         for elem in &windowed {
@@ -1586,7 +1665,7 @@ impl Store {
                     }
                 }
                 PendingKind::RemoveImportedList => {
-                    self.delete_list(&action.payload);
+                    self.delete_list_unchecked(&action.payload);
                 }
                 PendingKind::LowerListDelay => {
                     let list_id = schedule_key_of(&action.payload).to_string();
@@ -1658,20 +1737,30 @@ impl Store {
             .quotas
             .iter()
             .filter_map(|(key, &limit_min)| {
-                let limit_sec = (limit_min as i64) * 60;
-                let used = if key.starts_with("app:") {
-                    self.used_seconds_for_day(key, today) as i64
-                } else {
-                    let lid = key.strip_prefix("list:")?;
-                    if !self.members_of(lid).iter().any(|m| m.starts_with("app:")) {
-                        return None;
+                let limit_sec = (limit_min.clamp(0, 1_440) as i64).saturating_mul(60);
+                if key.starts_with("app:") {
+                    let used = self.used_seconds_for_day(key, today) as i64;
+                    if used >= limit_sec {
+                        Some(time::next_midnight_ms())
+                    } else {
+                        Some(now_ms.saturating_add((limit_sec - used).saturating_mul(1_000)))
                     }
-                    self.list_used_seconds_for_day(lid, today) as i64
-                };
-                if used >= limit_sec {
-                    Some(time::next_midnight_ms())
+                } else if let Some(lid) = key.strip_prefix("list:") {
+                    let used = self.list_used_seconds_for_day(lid, today) as i64;
+                    if used >= limit_sec {
+                        Some(time::next_midnight_ms())
+                    } else if self.members_of(lid).iter().any(|m| m.starts_with("app:")) {
+                        Some(now_ms.saturating_add((limit_sec - used).saturating_mul(1_000)))
+                    } else {
+                        None
+                    }
                 } else {
-                    Some(now_ms + (limit_sec - used) * 1_000)
+                    let used = self.used_seconds_for_day(key, today) as i64;
+                    if used >= limit_sec {
+                        Some(time::next_midnight_ms())
+                    } else {
+                        None
+                    }
                 }
             })
             .min()

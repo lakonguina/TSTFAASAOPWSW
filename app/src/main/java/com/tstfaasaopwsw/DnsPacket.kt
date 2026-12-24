@@ -19,12 +19,27 @@ object DnsPacket {
         return sb.toString().ifEmpty { null }
     }
 
-    /** NXDOMAIN reply: reuse the query, flip the flags. */
+    /** NXDOMAIN reply: keep header + first question, clear answer/authority/additional counts. */
     fun nxdomain(pkt: ByteArray, dnsStart: Int, len: Int): ByteArray {
-        val dns = pkt.copyOfRange(dnsStart, len)
-        dns[2] = (dns[2].toInt() or 0x80).toByte() // QR = 1 (reply)
-        dns[3] = 0x83.toByte()                      // RA = 1, RCODE = 3 (NXDOMAIN)
-        dns[6] = 0; dns[7] = 0                       // ANCOUNT = 0
+        var i = dnsStart + 12
+        while (i < len) {
+            val l = pkt[i].toInt() and 0xFF
+            if (l == 0) {
+                i += 1
+                break
+            }
+            if (l and 0xC0 != 0 || i + 1 + l > len) break
+            i += l + 1
+        }
+        val replyEnd = if (i + 4 <= len) i + 4 else len
+        val dns = pkt.copyOfRange(dnsStart, replyEnd.coerceAtLeast(dnsStart + 12).coerceAtMost(len))
+        if (dns.size >= 12) {
+            dns[2] = (dns[2].toInt() or 0x80).toByte() // QR = 1 (reply)
+            dns[3] = 0x83.toByte()                      // RA = 1, RCODE = 3 (NXDOMAIN)
+            dns[6] = 0; dns[7] = 0                       // ANCOUNT = 0
+            dns[8] = 0; dns[9] = 0                       // NSCOUNT = 0
+            dns[10] = 0; dns[11] = 0                     // ARCOUNT = 0
+        }
         return dns
     }
 

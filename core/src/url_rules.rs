@@ -5,27 +5,33 @@
 //! refuses `/settings` and its sub-pages, but not `/home`. A pattern with no path (bare
 //! domain) blocks the whole domain on both sides.
 
-/// Host of a pattern or URL: without scheme, path, query, fragment or port.
+/// Host of a pattern or URL: without scheme, userinfo, path, query, fragment, port, or trailing dots.
+/// Returns `""` if the host contains whitespace or control characters.
 pub fn host(s: &str) -> String {
     let lower = s.trim().to_ascii_lowercase();
     let after_scheme = match lower.split_once("://") {
         Some((_, rest)) => rest,
         None => lower.as_str(),
     };
-    let host_part = after_scheme
-        .split('/')
-        .next()
-        .unwrap_or("")
-        .split('?')
-        .next()
-        .unwrap_or("")
-        .split('#')
-        .next()
-        .unwrap_or("")
-        .split(':')
+    let authority = after_scheme
+        .split(['/', '\\', '?', '#'])
         .next()
         .unwrap_or("");
-    host_part.to_string()
+    let host_port = authority.rsplit('@').next().unwrap_or(authority);
+    let host_part = if host_port.starts_with('[') {
+        host_port
+            .split(']')
+            .next()
+            .unwrap_or("")
+            .trim_start_matches('[')
+    } else {
+        host_port.split(':').next().unwrap_or("")
+    };
+    let clean = host_part.trim().trim_end_matches('.');
+    if clean.is_empty() || clean.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return String::new();
+    }
+    clean.to_string()
 }
 
 /// Path of a pattern or URL: starts with `/`, or `""` if none.
@@ -51,7 +57,7 @@ pub fn path(s: &str) -> String {
 /// DNS: the queried domain is the pattern's host or one of its sub-domains.
 pub fn matches_domain(domain: &str, pattern: &str) -> bool {
     let h = host(pattern);
-    let d = domain.trim().to_ascii_lowercase();
+    let d = domain.trim().trim_end_matches('.').to_ascii_lowercase();
     if h.is_empty() || d.is_empty() {
         return false;
     }
@@ -66,8 +72,9 @@ pub fn matches_url(url: &str, pattern: &str) -> bool {
     if !matches_domain(&host(url), pattern) {
         return false;
     }
-    let rule_path = path(pattern);
-    if rule_path.is_empty() || rule_path == "/" {
+    let raw_rule_path = path(pattern);
+    let rule_path = raw_rule_path.trim_end_matches('/');
+    if rule_path.is_empty() {
         return true;
     }
     let url_path = path(url);
@@ -79,5 +86,5 @@ pub fn matches_url(url: &str, pattern: &str) -> bool {
     if url_path == rule_path {
         return true;
     }
-    url_path.starts_with(&rule_path) && url_path.as_bytes().get(rule_path.len()) == Some(&b'/')
+    url_path.starts_with(rule_path) && url_path.as_bytes().get(rule_path.len()) == Some(&b'/')
 }

@@ -168,8 +168,11 @@ function renderInteractiveBarChart(options: {
                           type="button"
                           class="cr-chart-bar-hit ${isActive ? 'is-active' : ''}"
                           aria-label=${aria}
-                          @pointerenter=${() =>
-                            store.setHoveredChartBar(chartId, idx)}
+                          @pointerenter=${(e: PointerEvent) => {
+                            if (e.pointerType === 'mouse') {
+                              store.setHoveredChartBar(chartId, idx);
+                            }
+                          }}
                           @focus=${() => store.setHoveredChartBar(chartId, idx)}
                           @blur=${() => {
                             if (activeIndex === idx) {

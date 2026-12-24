@@ -16,7 +16,7 @@ class TickReceiver : BroadcastReceiver() {
                 Updater.checkInBackground(app)
                 ImportedLists.refreshInBackground(app)
                 FirebaseCloud.recordSample(app, false, null, emptyList())
-                FirebaseCloud.syncNowAsync(app)
+                FirebaseCloud.syncOnExecutorBlocking(app)
             } finally {
                 pending.finish()
             }

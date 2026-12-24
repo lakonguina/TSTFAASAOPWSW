@@ -6,7 +6,10 @@ import android.os.ParcelFileDescriptor
 import java.io.FileDescriptor
 import java.io.FileInputStream
 import java.io.FileOutputStream
-import java.util.concurrent.Executors
+import java.util.concurrent.ArrayBlockingQueue
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Network firewall, domain level, for the WHOLE phone.
@@ -17,7 +20,7 @@ import java.util.concurrent.Executors
  */
 class FilterVpnService : VpnService() {
 
-    @Volatile private var running = false
+    @Volatile private var activeSession: AtomicBoolean? = null
     private var tun: ParcelFileDescriptor? = null
     private var worker: Thread? = null
 
@@ -26,8 +29,13 @@ class FilterVpnService : VpnService() {
             stop()
             return START_NOT_STICKY
         }
-        if (!running) start()
+        if (activeSession?.get() != true) start()
         return START_STICKY
+    }
+
+    override fun onRevoke() {
+        stop()
+        super.onRevoke()
     }
 
     private fun start() {
@@ -41,15 +49,17 @@ class FilterVpnService : VpnService() {
         runCatching { builder.addDisallowedApplication(packageName) }
         val pfd = builder.establish() ?: return
         tun = pfd
-        running = true
-        worker = Thread { loop(pfd.fileDescriptor) }.apply {
+        val sessionRunning = AtomicBoolean(true)
+        activeSession = sessionRunning
+        worker = Thread { loop(pfd.fileDescriptor, sessionRunning) }.apply {
             isDaemon = true
             start()
         }
     }
 
     private fun stop() {
-        running = false
+        activeSession?.set(false)
+        activeSession = null
         worker?.interrupt()
         worker = null
         runCatching { tun?.close() }
@@ -62,14 +72,21 @@ class FilterVpnService : VpnService() {
         super.onDestroy()
     }
 
-    private fun loop(fd: FileDescriptor) {
+    private fun loop(fd: FileDescriptor, sessionRunning: AtomicBoolean) {
         val store = Store.get(this)
         val input = FileInputStream(fd)
         val output = FileOutputStream(fd)
-        val pool = Executors.newFixedThreadPool(8)
+        val pool = ThreadPoolExecutor(
+            4,
+            8,
+            30L,
+            TimeUnit.SECONDS,
+            ArrayBlockingQueue(64),
+            ThreadPoolExecutor.DiscardOldestPolicy(),
+        )
         val buf = ByteArray(32_767)
         try {
-            while (running) {
+            while (sessionRunning.get()) {
                 val n = input.read(buf)
                 if (n <= 0) continue
                 runCatching {
@@ -79,7 +96,7 @@ class FilterVpnService : VpnService() {
         } catch (_: Exception) {
             // tun closed / thread interrupted: normal end.
         } finally {
-            running = false
+            sessionRunning.set(false)
             pool.shutdownNow()
         }
     }

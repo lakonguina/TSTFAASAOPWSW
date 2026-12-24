@@ -65,13 +65,37 @@ object DeviceContext {
         return ctx
     }
 
+    @Suppress("DEPRECATION")
     private fun collectNetwork(context: Context): JSONObject {
         val out = JSONObject()
         val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
         if (cm == null) {
             return out.put("type", "unknown")
         }
-        val caps = runCatching { cm.getNetworkCapabilities(cm.activeNetwork) }.getOrNull()
+        var caps = runCatching { cm.getNetworkCapabilities(cm.activeNetwork) }.getOrNull()
+        if (caps != null && caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) {
+            val underlying = runCatching {
+                cm.allNetworks.mapNotNull { net ->
+                    val c = cm.getNetworkCapabilities(net)
+                    if (
+                        c != null &&
+                        !c.hasTransport(NetworkCapabilities.TRANSPORT_VPN) &&
+                        c.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                    ) {
+                        c
+                    } else {
+                        null
+                    }
+                }.firstOrNull {
+                    it.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
+                        it.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) ||
+                        it.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)
+                }
+            }.getOrNull()
+            if (underlying != null) {
+                caps = underlying
+            }
+        }
         val netType = when {
             caps == null -> "offline"
             caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> "wifi"
@@ -80,7 +104,11 @@ object DeviceContext {
             else -> "unknown"
         }
         out.put("type", netType)
-        runCatching { out.put("metered", cm.isActiveNetworkMetered) }
+        if (caps != null) {
+            out.put("metered", !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED))
+        } else {
+            runCatching { out.put("metered", cm.isActiveNetworkMetered) }
+        }
         return out
     }
 

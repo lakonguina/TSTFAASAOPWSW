@@ -902,4 +902,20 @@ fn imported_blocklists_live_inside_user_lists_and_inherit_schedule_and_delay() {
     s.cancel_imported_list_removal(&imp_id);
     assert!(s.pending_import_removal_at(&imp_id).is_none());
     assert!(s.is_url_blocked("https://distract.io/", 14 * 60));
+
+    // When removal matures after delay, the imported list is actually deleted.
+    s.remove_imported_list_at(&imp_id, 1_000);
+    let due = s.pending_import_removal_at(&imp_id).unwrap();
+    s.mature_at(due);
+    assert!(!s.is_url_blocked("https://distract.io/", 14 * 60));
+    assert!(!s.members_of(&work_id).contains(&imp_facet));
+}
+
+#[test]
+fn trailing_dot_and_userinfo_urls_cannot_bypass_web_blocks() {
+    let mut s = Store::new();
+    s.block_web("x.com");
+    assert!(s.is_url_blocked("https://x.com./home", 12 * 60));
+    assert!(s.is_url_blocked("https://user:pass@x.com/home", 12 * 60));
+    assert!(s.is_url_blocked("https://sub.x.com./feed", 12 * 60));
 }

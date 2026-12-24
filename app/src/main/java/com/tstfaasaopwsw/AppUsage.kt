@@ -1,9 +1,11 @@
 package com.tstfaasaopwsw
 
 import android.app.AppOpsManager
+import android.app.usage.UsageEvents
 import android.app.usage.UsageStatsManager
 import android.content.Context
 import android.os.Build
+import android.os.PowerManager
 import android.os.Process
 import java.util.Calendar
 
@@ -26,13 +28,62 @@ object AppUsage {
         return mode == AppOpsManager.MODE_ALLOWED
     }
 
-    /** Foreground seconds today for [pkg]; 0 when the grant is missing or there is no data. */
+    /** Exact foreground seconds today for [pkg] clipped to `[00:00, now]`. */
     fun foregroundSecondsToday(context: Context, pkg: String): Long {
         if (!hasPermission(context)) return 0L
-        val usm = context.getSystemService(Context.USAGE_STATS_SERVICE) as UsageStatsManager
-        val stats = usm.queryUsageStats(UsageStatsManager.INTERVAL_DAILY, startOfDayMillis(), System.currentTimeMillis())
+        val usm = context.getSystemService(Context.USAGE_STATS_SERVICE) as? UsageStatsManager
             ?: return 0L
-        return stats.filter { it.packageName == pkg }.sumOf { it.totalTimeInForeground } / 1000L
+        val dayStart = startOfDayMillis()
+        val now = System.currentTimeMillis()
+        if (now <= dayStart) return 0L
+
+        val events = runCatching { usm.queryEvents(dayStart, now) }.getOrNull() ?: return 0L
+        val ev = UsageEvents.Event()
+        var activeSinceMs: Long? = null
+        var activeClassName: String? = null
+        var totalMs = 0L
+
+        while (events.hasNextEvent()) {
+            events.getNextEvent(ev)
+            val eventPkg = ev.packageName.orEmpty()
+            val ts = ev.timeStamp.coerceIn(dayStart, now)
+            when (ev.eventType) {
+                UsageEvents.Event.ACTIVITY_RESUMED -> {
+                    if (eventPkg == pkg) {
+                        if (activeSinceMs == null) activeSinceMs = ts
+                        activeClassName = ev.className
+                    } else if (activeSinceMs != null) {
+                        totalMs += (ts - activeSinceMs).coerceAtLeast(0L)
+                        activeSinceMs = null
+                        activeClassName = null
+                    }
+                }
+                UsageEvents.Event.ACTIVITY_PAUSED,
+                UsageEvents.Event.ACTIVITY_STOPPED -> {
+                    if (eventPkg == pkg && activeSinceMs != null) {
+                        val cls = ev.className
+                        if (cls.isNullOrEmpty() || activeClassName.isNullOrEmpty() || cls == activeClassName) {
+                            totalMs += (ts - activeSinceMs).coerceAtLeast(0L)
+                            activeSinceMs = null
+                            activeClassName = null
+                        }
+                    }
+                }
+                UsageEvents.Event.SCREEN_NON_INTERACTIVE,
+                UsageEvents.Event.KEYGUARD_SHOWN -> {
+                    if (activeSinceMs != null) {
+                        totalMs += (ts - activeSinceMs).coerceAtLeast(0L)
+                        activeSinceMs = null
+                        activeClassName = null
+                    }
+                }
+            }
+        }
+        val power = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
+        if (activeSinceMs != null && (power == null || power.isInteractive)) {
+            totalMs += (now - activeSinceMs).coerceAtLeast(0L)
+        }
+        return (totalMs / 1000L).coerceAtLeast(0L)
     }
 
     private fun startOfDayMillis(): Long {

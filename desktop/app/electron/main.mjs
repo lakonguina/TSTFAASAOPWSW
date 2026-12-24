@@ -30,6 +30,7 @@ import {
   screen,
   session,
   shell,
+  webContents,
   WebContentsView,
 } from 'electron';
 
@@ -165,7 +166,8 @@ const activeDownloads = new Map();
 const pendingPermissionRequests = new Map();
 /** Docked split-pane DevTools `WebContentsView` instances keyed by guest WebContents ID. */
 const dockedDevToolsByGuestId = new Map();
-let devtoolsLayoutSeq = 0;
+const devtoolsLayoutSeqByWin = new WeakMap();
+let pendingRestartPoller = null;
 let askWhereToSave = false;
 let activeSearchEngine = 'google';
 
@@ -577,7 +579,9 @@ async function configurePartitionSession(
         callback({ video: sources[0], audio: 'loopback' });
         return;
       }
-      const hostWin = ownerWindowFor(request.frame?.top);
+      const hostWin = ownerWindowFor(
+        request.frame ? webContents.fromFrame(request.frame) : null,
+      );
       let resolved = false;
       const pick = (source) => {
         if (resolved) return;
@@ -678,9 +682,17 @@ async function configurePartitionSession(
   partSession.on('will-download', (_event, item) => {
     const dir = downloadsDir();
     fs.mkdirSync(dir, { recursive: true });
-    const fileName = item.getFilename() || 'download';
+    const rawName = path.basename(item.getFilename() || 'download') || 'download';
+    let fileName = rawName;
     if (!askWhereToSave) {
-      item.setSavePath(path.join(dir, fileName));
+      const ext = path.extname(rawName);
+      const stem = ext ? rawName.slice(0, -ext.length) : rawName;
+      let candidate = path.join(dir, rawName);
+      for (let i = 1; i < 1000 && fs.existsSync(candidate); i++) {
+        fileName = `${stem} (${i})${ext}`;
+        candidate = path.join(dir, fileName);
+      }
+      item.setSavePath(candidate);
     }
     const urlStr = item.getURL();
     const dlId = `dl-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
@@ -1112,8 +1124,7 @@ function attachGuestWebContentsHandlers() {
 
     contents.on('did-create-window', (childWin, createDetails) => {
       const hostWin = ownerWindowFor(contents);
-      const features = String(createDetails.options?.webPreferences ? '' : '');
-      const isExplicitPopup = childWin.isVisible();
+      let keepAsPopup = childWin.isVisible();
       let promotedToTab = false;
 
       const isOAuthLikeUrl = (u) =>
@@ -1122,10 +1133,10 @@ function attachGuestWebContentsHandlers() {
         );
 
       const guardOrPromoteChildUrl = (navEvent, targetUrl) => {
-        if (!targetUrl || targetUrl.startsWith('about:')) return;
+        if (!targetUrl || targetUrl.startsWith('about:') || childWin.isDestroyed()) return;
         if (targetUrl.startsWith('mailto:') || targetUrl.startsWith('tel:')) {
           navEvent?.preventDefault();
-          void shell.openExternal(targetUrl);
+          void shell.openExternal(targetUrl).catch(() => {});
           if (!childWin.isDestroyed()) childWin.destroy();
           return;
         }
@@ -1135,10 +1146,10 @@ function attachGuestWebContentsHandlers() {
         }
         // Perform synchronous `preventDefault()` BEFORE any `await` when promoting a
         // hidden non-OAuth popup to a normal tab so Electron actually cancels the child load.
-        if (!isExplicitPopup && !promotedToTab && !isOAuthLikeUrl(targetUrl)) {
+        if (!keepAsPopup && !promotedToTab && !isOAuthLikeUrl(targetUrl)) {
           promotedToTab = true;
           navEvent?.preventDefault();
-          void checkUrlBlocked(targetUrl).then((blocked) => {
+          void checkUrlBlocked(targetUrl, true).then((blocked) => {
             if (!blocked) {
               sendToWindow(hostWin, 'browser:new-tab', { url: targetUrl });
             }
@@ -1146,12 +1157,13 @@ function attachGuestWebContentsHandlers() {
           });
           return;
         }
-        void checkUrlBlocked(targetUrl).then((blocked) => {
+        void checkUrlBlocked(targetUrl, true).then((blocked) => {
           if (blocked) {
             if (!childWin.isDestroyed()) childWin.destroy();
             return;
           }
-          if (!isExplicitPopup && !promotedToTab && isOAuthLikeUrl(targetUrl)) {
+          if (!keepAsPopup && !promotedToTab && isOAuthLikeUrl(targetUrl)) {
+            keepAsPopup = true;
             if (!childWin.isDestroyed()) {
               childWin.show();
               childWin.focus();
@@ -1176,9 +1188,11 @@ function attachGuestWebContentsHandlers() {
       const initialTarget = String(createDetails.url || '').trim();
       if (initialTarget && !initialTarget.startsWith('about:')) {
         setTimeout(() => {
-          void guardOrPromoteChildUrl(null, initialTarget);
+          if (!childWin.isDestroyed()) {
+            void guardOrPromoteChildUrl(null, initialTarget);
+          }
         }, 60);
-      } else if (!isExplicitPopup) {
+      } else if (!keepAsPopup) {
         // Safety cleanup if a hidden `about:blank` window is never navigated by the page.
         const orphanTimer = setTimeout(() => {
           if (!childWin.isDestroyed() && !childWin.isVisible()) {
@@ -1187,7 +1201,6 @@ function attachGuestWebContentsHandlers() {
         }, 15000);
         childWin.once('closed', () => clearTimeout(orphanTimer));
       }
-      void features;
     });
 
     // Authentic Google Chrome right-click context menu (Spellcheck, Links, Images, Page Source, Inspect).
@@ -1520,7 +1533,7 @@ function registerIpcHandlers() {
 
   // Proactively detect silent background .deb updates so the toolbar immediately offers Restart.
   const checkPendingRestartFromDisk = async () => {
-    if (IS_DEV) return;
+    if (isDev) return;
     const installedVer = await getInstalledDebVersion();
     if (installedVer && compareSemver(installedVer, APP_VERSION) > 0) {
       broadcastUiEvent('browser:update-status', {
@@ -1528,8 +1541,11 @@ function registerIpcHandlers() {
       });
     }
   };
-  setTimeout(() => void checkPendingRestartFromDisk(), 5000);
-  setInterval(() => void checkPendingRestartFromDisk(), 120_000);
+  setTimeout(() => void checkPendingRestartFromDisk().catch(() => {}), 5000);
+  pendingRestartPoller = setInterval(
+    () => void checkPendingRestartFromDisk().catch(() => {}),
+    120_000,
+  );
 
   ipcMain.handle('tst:check_for_updates', async () => {
     const { mode } = await daemon.resolveActiveSocket(false);
@@ -1581,18 +1597,21 @@ function registerIpcHandlers() {
 
   ipcMain.handle('tst:read_clipboard_text', () => clipboard.readText());
 
-  ipcMain.handle('tst:clear_site_data', async (_e, { url }) => {
+  ipcMain.handle('tst:clear_site_data', async (_e, { url, incognito = false }) => {
     const inner = unwrapViewSource(url);
     const origin = new URL(inner).origin;
-    const browserSession = session.fromPartition(WEBVIEW_PARTITION);
+    const targetPartition = incognito ? INCOGNITO_PARTITION : WEBVIEW_PARTITION;
+    const browserSession = session.fromPartition(targetPartition);
     await browserSession.clearStorageData({ origin });
-    const permStore = getPermissionsOverridesMap(false);
+    const permStore = getPermissionsOverridesMap(Boolean(incognito));
     for (const key of [...permStore.keys()]) {
       if (key.startsWith(`${origin}|`)) {
         permStore.delete(key);
       }
     }
-    persistSitePermissionsToDisk();
+    if (!incognito) {
+      persistSitePermissionsToDisk();
+    }
   });
 
   ipcMain.handle('tst:clear_incognito_data', async () => {
@@ -1802,12 +1821,14 @@ function registerIpcHandlers() {
     'tst:sync_devtools_layout',
     async (event, { activeGuestId, bounds, occluded } = {}) => {
       const hostWin = ownerWindowFor(event.sender);
-      if (!hostWin) return null;
-      const mySeq = ++devtoolsLayoutSeq;
+      if (!hostWin || hostWin.isDestroyed()) return null;
+      const mySeq = (devtoolsLayoutSeqByWin.get(hostWin) || 0) + 1;
+      devtoolsLayoutSeqByWin.set(hostWin, mySeq);
       let previewDataUrl = null;
 
       for (const entry of dockedDevToolsByGuestId.values()) {
         if (entry.hostWin !== hostWin) continue;
+        if (entry.dtView.webContents.isDestroyed()) continue;
         const isActive =
           entry.guestId === Number(activeGuestId) &&
           bounds &&
@@ -1831,7 +1852,11 @@ function registerIpcHandlers() {
           if (entry.dtView.getVisible()) {
             try {
               const snap = await entry.dtView.webContents.capturePage();
-              if (mySeq !== devtoolsLayoutSeq) {
+              if (
+                devtoolsLayoutSeqByWin.get(hostWin) !== mySeq ||
+                dockedDevToolsByGuestId.get(entry.guestId) !== entry ||
+                entry.dtView.webContents.isDestroyed()
+              ) {
                 return null;
               }
               if (!snap.isEmpty()) {
@@ -1839,7 +1864,11 @@ function registerIpcHandlers() {
                 previewDataUrl = resized.toDataURL();
               }
             } catch {}
-            if (mySeq === devtoolsLayoutSeq) {
+            if (
+              devtoolsLayoutSeqByWin.get(hostWin) === mySeq &&
+              dockedDevToolsByGuestId.get(entry.guestId) === entry &&
+              !entry.dtView.webContents.isDestroyed()
+            ) {
               entry.dtView.setVisible(false);
             }
           }
@@ -1971,8 +2000,8 @@ function registerIpcHandlers() {
     if (!cloudManager) return false;
     return cloudManager.setAsDefaultBrowser();
   });
-  ipcMain.on('tst:report_open_tabs', (_e, payload) => {
-    cloudManager?.updateOpenTabs(payload);
+  ipcMain.on('tst:report_open_tabs', (event, payload) => {
+    cloudManager?.updateOpenTabs(payload, event.sender.id);
   });
 
   if (isDev) {
@@ -2004,16 +2033,21 @@ function registerIpcHandlers() {
 function registerBundleProtocol() {
   const distDir = path.resolve(__dirname, '../dist');
   protocol.handle('app', (request) => {
-    const u = new URL(request.url);
-    let relPath = decodeURIComponent(u.pathname || '/');
+    let relPath = '/index.html';
+    try {
+      const u = new URL(request.url);
+      relPath = decodeURIComponent(u.pathname || '/');
+    } catch {
+      return new Response('Bad Request', { status: 400 });
+    }
     if (relPath === '/' || relPath === '') {
       relPath = '/index.html';
     }
     const safePath = path.normalize(path.join(distDir, relPath));
-    if (!safePath.startsWith(distDir)) {
+    if (safePath !== distDir && !safePath.startsWith(distDir + path.sep)) {
       return new Response('Forbidden', { status: 403 });
     }
-    return electronNet.fetch(`file://${safePath}`);
+    return electronNet.fetch(pathToFileURL(safePath).toString());
   });
 }
 
@@ -2050,11 +2084,14 @@ if (gotSingleInstanceLock) {
       appVersion: app.getVersion(),
       webviewPartition: WEBVIEW_PARTITION,
       onStatusChange: (status) => broadcastUiEvent('browser:cloud-status', status),
-      getWindowState: () => ({
-        isFocused: BrowserWindow.getAllWindows().some(
-          (w) => !w.isDestroyed() && w.isFocused(),
-        ),
-      }),
+      getWindowState: () => {
+        const focused = BrowserWindow.getFocusedWindow();
+        return {
+          isFocused: Boolean(focused && !focused.isDestroyed()),
+          focusedWebContentsId:
+            focused && !focused.isDestroyed() ? focused.webContents.id : null,
+        };
+      },
     });
     registerIpcHandlers();
     void cloudManager.start();
@@ -2065,12 +2102,25 @@ if (gotSingleInstanceLock) {
     if (!isDev) {
       const { mode } = await daemon.resolveActiveSocket(false);
       if (mode === 'local') {
-        void daemon.dispatch({ op: 'check_standalone_update' }).catch(() => {});
+        void daemon
+          .dispatch({ op: 'check_standalone_update' }, 25_000)
+          .then((resp) => {
+            if (resp?.outcome?.kind === 'app_image_updated') {
+              broadcastUiEvent('browser:update-status', {
+                status: `Updated to v${resp.outcome.target_version} — restart app to apply`,
+              });
+            }
+          })
+          .catch(() => {});
       }
     }
   });
 
   app.on('window-all-closed', () => {
+    if (pendingRestartPoller) {
+      clearInterval(pendingRestartPoller);
+      pendingRestartPoller = null;
+    }
     void Promise.resolve(cloudManager?.shutdown())
       .catch(() => {})
       .finally(() => {

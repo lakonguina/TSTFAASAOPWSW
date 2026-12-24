@@ -68,6 +68,7 @@ export class DesktopCloudManager {
     this.deviceId = this.#loadOrCreateDeviceId();
     this.auth = this.#loadAuth();
     this.prefs = this.#loadPrefs();
+    this.tabsByWindow = new Map();
     this.latestTabs = { activeTab: null, openTabs: [] };
     this.lastActiveTabKey = '';
     this.lastSyncMs = 0;
@@ -84,6 +85,10 @@ export class DesktopCloudManager {
     this.focusDebounceTimer = null;
     this.samplingInFlight = false;
     this.samplePending = false;
+    this.samplePromise = null;
+    this.syncPromise = null;
+    this.refreshTokenPromise = null;
+    this.stopped = false;
     this.screenLocked = false;
     this._onPowerLock = () => {
       this.screenLocked = true;
@@ -193,7 +198,7 @@ export class DesktopCloudManager {
       return;
     }
     let enabledInSettings = false;
-    let activeNow = fs.existsSync(this.gnomeFocusPath);
+    let activeNow = false;
     try {
       const enabledOut = execFileSync(
         'gsettings',
@@ -213,6 +218,12 @@ export class DesktopCloudManager {
         enabledInSettings = true;
       }
     } catch {}
+    if (!activeNow && enabledInSettings && fs.existsSync(this.gnomeFocusPath)) {
+      try {
+        const ageMs = Date.now() - fs.statSync(this.gnomeFocusPath).mtimeMs;
+        if (ageMs < 24 * 3_600_000) activeNow = true;
+      } catch {}
+    }
     this.desktopFocusGranted = installed && (enabledInSettings || activeNow);
     this.desktopFocusNeedsRelogin = this.desktopFocusGranted && !activeNow;
   }
@@ -404,14 +415,36 @@ export class DesktopCloudManager {
     };
   }
 
-  updateOpenTabs(payload) {
+  updateOpenTabs(payload, windowId = 0) {
     if (!payload || typeof payload !== 'object') return;
-    this.latestTabs = {
+    const entry = {
       activeTab: payload.activeTab ?? null,
       openTabs: Array.isArray(payload.openTabs) ? payload.openTabs : [],
+      tsMs: Date.now(),
     };
-    const audibleCount = this.latestTabs.openTabs.filter((t) => Boolean(t?.audible)).length;
-    const nextKey = `${this.latestTabs.activeTab?.url || ''}|${this.latestTabs.openTabs.length}|${audibleCount}`;
+    this.tabsByWindow.set(windowId, entry);
+    // Prune stale window entries (>2 min without heartbeat).
+    const cutoff = Date.now() - 120_000;
+    for (const [id, item] of this.tabsByWindow.entries()) {
+      if (item.tsMs < cutoff && id !== windowId) {
+        this.tabsByWindow.delete(id);
+      }
+    }
+    const winState = this.getWindowState();
+    const focusedEntry =
+      (winState?.focusedWebContentsId != null
+        ? this.tabsByWindow.get(winState.focusedWebContentsId)
+        : null) || entry;
+    const mergedOpenTabs = [];
+    for (const item of this.tabsByWindow.values()) {
+      mergedOpenTabs.push(...item.openTabs);
+    }
+    this.latestTabs = {
+      activeTab: focusedEntry.activeTab,
+      openTabs: mergedOpenTabs,
+    };
+    const audibleCount = mergedOpenTabs.filter((t) => Boolean(t?.audible)).length;
+    const nextKey = `${this.latestTabs.activeTab?.url || ''}|${mergedOpenTabs.length}|${audibleCount}`;
     if (nextKey !== this.lastActiveTabKey) {
       this.lastActiveTabKey = nextKey;
       void this.sampleNow().catch(() => {});
@@ -498,6 +531,8 @@ export class DesktopCloudManager {
   }
 
   async shutdown() {
+    this.stopped = true;
+    this.samplePending = false;
     if (this.sampleTimer) clearInterval(this.sampleTimer);
     if (this.syncTimer) clearInterval(this.syncTimer);
     if (this.focusDebounceTimer) clearTimeout(this.focusDebounceTimer);
@@ -512,6 +547,9 @@ export class DesktopCloudManager {
       powerMonitor.off('resume', this._onPowerUnlock);
     } catch {}
     try {
+      if (this.samplePromise) {
+        await this.samplePromise.catch(() => {});
+      }
       await this.daemon.dispatch({ op: 'flush_telemetry' });
       await this.syncNow();
     } catch {}
@@ -538,10 +576,14 @@ export class DesktopCloudManager {
    * Opens the Google Sign-In URL in an external standard browser (RFC 8252) so Google
    * never blocks the flow as an embedded Electron window.
    */
-  #launchExternalBrowser(targetUrl) {
+  async #launchExternalBrowser(targetUrl) {
     if (!this.isDefaultBrowser()) {
-      void shell.openExternal(targetUrl);
-      return true;
+      try {
+        await shell.openExternal(targetUrl);
+        return true;
+      } catch {
+        return false;
+      }
     }
     const pathEntries = (process.env.PATH || '/usr/local/bin:/usr/bin:/bin').split(path.delimiter);
     for (const bin of EXTERNAL_BROWSER_CANDIDATES) {
@@ -646,16 +688,17 @@ export class DesktopCloudManager {
         const callbackUrl = `http://127.0.0.1:${port}/callback`;
         const target = `${AUTH_HOSTING_URL}?callback=${encodeURIComponent(callbackUrl)}&state=${encodeURIComponent(stateNonce)}&auto=1`;
 
-        const opened = this.#launchExternalBrowser(target);
-        if (!opened) {
-          finish(
-            new Error(
-              'No external browser (Firefox, Chrome, or Brave) found to complete Google Sign-In.',
-            ),
-          );
-          return;
-        }
-        timer = setTimeout(() => finish(new Error('Google Sign-In timed out')), 180_000);
+        void this.#launchExternalBrowser(target).then((opened) => {
+          if (!opened) {
+            finish(
+              new Error(
+                'No external browser (Firefox, Chrome, or Brave) found to complete Google Sign-In.',
+              ),
+            );
+            return;
+          }
+          timer = setTimeout(() => finish(new Error('Google Sign-In timed out')), 180_000);
+        });
       });
     });
 
@@ -692,28 +735,41 @@ export class DesktopCloudManager {
     if (this.auth.idToken && Date.now() < this.auth.expiresAtMs) {
       return this.auth.idToken;
     }
-    const res = await fetch(
-      `https://securetoken.googleapis.com/v1/token?key=${encodeURIComponent(DEFAULT_FIREBASE_API_KEY)}`,
-      {
-        method: 'POST',
-        headers: { 'content-type': 'application/x-www-form-urlencoded' },
-        body: new URLSearchParams({
-          grant_type: 'refresh_token',
-          refresh_token: this.auth.refreshToken,
-        }),
-      },
-    );
-    const json = await res.json().catch(() => ({}));
-    if (!res.ok || !json.id_token) {
-      throw new Error(json?.error?.message || `Token refresh failed (${res.status})`);
+    if (!this.refreshTokenPromise) {
+      const uid = this.auth.uid;
+      const refreshToken = this.auth.refreshToken;
+      this.refreshTokenPromise = (async () => {
+        const res = await fetch(
+          `https://securetoken.googleapis.com/v1/token?key=${encodeURIComponent(DEFAULT_FIREBASE_API_KEY)}`,
+          {
+            method: 'POST',
+            headers: { 'content-type': 'application/x-www-form-urlencoded' },
+            body: new URLSearchParams({
+              grant_type: 'refresh_token',
+              refresh_token: refreshToken,
+            }),
+          },
+        );
+        const json = await res.json().catch(() => ({}));
+        if (!res.ok || !json.id_token) {
+          throw new Error(json?.error?.message || `Token refresh failed (${res.status})`);
+        }
+        if (!this.auth || this.auth.uid !== uid) {
+          return null;
+        }
+        this.auth.idToken = json.id_token;
+        if (json.refresh_token) {
+          this.auth.refreshToken = json.refresh_token;
+          this.#saveAuth(this.auth);
+        }
+        this.auth.expiresAtMs =
+          Date.now() + Math.max(60, Number(json.expires_in || 3600) - 120) * 1000;
+        return this.auth.idToken;
+      })().finally(() => {
+        this.refreshTokenPromise = null;
+      });
     }
-    this.auth.idToken = json.id_token;
-    if (json.refresh_token) {
-      this.auth.refreshToken = json.refresh_token;
-      this.#saveAuth(this.auth);
-    }
-    this.auth.expiresAtMs = Date.now() + Math.max(60, Number(json.expires_in || 3600) - 120) * 1000;
-    return this.auth.idToken;
+    return this.refreshTokenPromise;
   }
 
   async updatePrefs(patch) {
@@ -812,15 +868,17 @@ export class DesktopCloudManager {
   }
 
   async #readExternalFocusedApp() {
-    try {
-      const raw = JSON.parse(fs.readFileSync(this.gnomeFocusPath, 'utf8'));
-      if (raw && typeof raw.appId === 'string' && raw.appId.trim()) {
-        return {
-          appId: raw.appId.trim().toLowerCase(),
-          appLabel: raw.appLabel || raw.appId,
-        };
-      }
-    } catch {}
+    if (this.desktopFocusGranted) {
+      try {
+        const raw = JSON.parse(fs.readFileSync(this.gnomeFocusPath, 'utf8'));
+        if (raw && typeof raw.appId === 'string' && raw.appId.trim()) {
+          return {
+            appId: raw.appId.trim().toLowerCase(),
+            appLabel: raw.appLabel || raw.appId,
+          };
+        }
+      } catch {}
+    }
 
     // Non-blocking fallback for X11 sessions via `xprop` when GNOME Wayland extension is not applicable.
     if (process.platform === 'linux' && process.env.DISPLAY && !this.#isGnomeWayland()) {
@@ -840,53 +898,67 @@ export class DesktopCloudManager {
     return null;
   }
 
-  async sampleNow() {
-    if (!this.auth || !this.isTermsAccepted()) return;
+  sampleNow() {
+    if (this.stopped || !this.auth || !this.isTermsAccepted()) {
+      return Promise.resolve();
+    }
     if (this.samplingInFlight) {
       this.samplePending = true;
-      return;
+      return this.samplePromise || Promise.resolve();
     }
     this.samplingInFlight = true;
-    try {
-      let isIdle = this.screenLocked;
-      if (!isIdle) {
-        try {
-          isIdle = powerMonitor.getSystemIdleTime() >= IDLE_THRESHOLD_SECS;
-        } catch {}
-      }
+    this.samplePromise = (async () => {
+      try {
+        let isIdle = this.screenLocked;
+        if (!isIdle) {
+          try {
+            isIdle = powerMonitor.getSystemIdleTime() >= IDLE_THRESHOLD_SECS;
+          } catch {}
+        }
 
-      const winState = this.getWindowState();
-      const isTstFocused = Boolean(winState?.isFocused);
-      const activeApp = isTstFocused
-        ? { appId: 'tstfaasaopwsw', appLabel: 'TSTFAASAOPWSW' }
-        : await this.#readExternalFocusedApp();
+        const winState = this.getWindowState();
+        const isTstFocused = Boolean(winState?.isFocused);
+        const activeApp = isTstFocused
+          ? { appId: 'tstfaasaopwsw', appLabel: 'TSTFAASAOPWSW' }
+          : await this.#readExternalFocusedApp();
 
-      const sample = {
-        isUserIdle: isIdle,
-        timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC',
-        activeApp,
-        openApps: [{ appId: 'tstfaasaopwsw', appLabel: 'TSTFAASAOPWSW' }],
-        activeTab: isTstFocused ? this.latestTabs.activeTab : null,
-        openTabs: this.latestTabs.openTabs,
-      };
+        const sample = {
+          isUserIdle: isIdle,
+          timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC',
+          activeApp,
+          openApps: [{ appId: 'tstfaasaopwsw', appLabel: 'TSTFAASAOPWSW' }],
+          activeTab: isTstFocused ? this.latestTabs.activeTab : null,
+          openTabs: this.latestTabs.openTabs,
+        };
 
-      const resp = await this.daemon.dispatch({
-        op: 'record_telemetry_sample',
-        sample,
-      });
-      if (typeof resp?.queued_count === 'number') {
-        this.queuedEvents = resp.queued_count;
+        const resp = await this.daemon.dispatch({
+          op: 'record_telemetry_sample',
+          sample,
+        });
+        if (typeof resp?.queued_count === 'number') {
+          this.queuedEvents = resp.queued_count;
+        }
+      } finally {
+        this.samplingInFlight = false;
+        if (this.samplePending && !this.stopped) {
+          this.samplePending = false;
+          void this.sampleNow().catch(() => {});
+        }
       }
-    } finally {
-      this.samplingInFlight = false;
-      if (this.samplePending) {
-        this.samplePending = false;
-        void this.sampleNow().catch(() => {});
-      }
-    }
+    })();
+    return this.samplePromise;
   }
 
-  async syncNow() {
+  syncNow() {
+    if (!this.syncPromise) {
+      this.syncPromise = this.#syncNowOnce().finally(() => {
+        this.syncPromise = null;
+      });
+    }
+    return this.syncPromise;
+  }
+
+  async #syncNowOnce() {
     const api = this.apiBaseUrl();
     if (!this.auth || !api || !this.isTermsAccepted()) {
       return this.getStatus();
@@ -894,41 +966,56 @@ export class DesktopCloudManager {
     try {
       await this.sampleNow().catch(() => {});
       await this.daemon.dispatch({ op: 'flush_telemetry' });
-      const batchResp = await this.daemon.dispatch({ op: 'peek_telemetry_batch', max: 500 });
-      const events = Array.isArray(batchResp?.events) ? batchResp.events : [];
-      this.queuedEvents = typeof batchResp?.queued_count === 'number' ? batchResp.queued_count : 0;
-      if (events.length === 0) {
-        this.lastSyncMs = Date.now();
-        this.lastSyncError = null;
-        return this.getStatus();
-      }
       const token = await this.getFreshIdToken();
-      const res = await fetch(`${api}/v1/activity/sync`, {
-        method: 'POST',
-        headers: {
-          'content-type': 'application/json',
-          authorization: `Bearer ${token}`,
-        },
-        body: JSON.stringify({
-          deviceId: this.deviceId,
-          platform: 'linux',
-          appVersion: this.appVersion,
-          osVersion: `${os.type()} ${os.release()}`,
-          events,
-        }),
-      });
-      const json = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        throw new Error(json?.error || `HTTP ${res.status}`);
+      if (!token) return this.getStatus();
+
+      for (let round = 0; round < 10; round++) {
+        const batchResp = await this.daemon.dispatch({ op: 'peek_telemetry_batch', max: 500 });
+        const events = Array.isArray(batchResp?.events) ? batchResp.events : [];
+        this.queuedEvents = typeof batchResp?.queued_count === 'number' ? batchResp.queued_count : 0;
+        if (events.length === 0) break;
+
+        const res = await fetch(`${api}/v1/activity/sync`, {
+          method: 'POST',
+          headers: {
+            'content-type': 'application/json',
+            authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify({
+            deviceId: this.deviceId,
+            platform: 'linux',
+            appVersion: this.appVersion,
+            osVersion: `${os.type()} ${os.release()}`,
+            events,
+          }),
+        });
+        const json = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          if (res.status === 400) {
+            // Drop permanent schema-rejected poison batch after logging to Sentry so queue never stalls.
+            Sentry.captureException(new Error(`Dropped HTTP 400 telemetry batch: ${JSON.stringify(json)}`), {
+              tags: { area: 'cloud_sync_poison' },
+            });
+            const dropIds = events.map((e) => e.eventId);
+            const ackResp = await this.daemon.dispatch({
+              op: 'ack_telemetry_events',
+              event_ids: dropIds,
+            });
+            this.queuedEvents = typeof ackResp?.queued_count === 'number' ? ackResp.queued_count : 0;
+            continue;
+          }
+          throw new Error(json?.error || `HTTP ${res.status}`);
+        }
+        const acceptedIds = Array.isArray(json.acceptedIds)
+          ? json.acceptedIds
+          : events.map((e) => e.eventId);
+        const ackResp = await this.daemon.dispatch({
+          op: 'ack_telemetry_events',
+          event_ids: acceptedIds,
+        });
+        this.queuedEvents = typeof ackResp?.queued_count === 'number' ? ackResp.queued_count : 0;
+        if (events.length < 500) break;
       }
-      const acceptedIds = Array.isArray(json.acceptedIds)
-        ? json.acceptedIds
-        : events.map((e) => e.eventId);
-      const ackResp = await this.daemon.dispatch({
-        op: 'ack_telemetry_events',
-        event_ids: acceptedIds,
-      });
-      this.queuedEvents = typeof ackResp?.queued_count === 'number' ? ackResp.queued_count : 0;
       this.lastSyncMs = Date.now();
       this.lastSyncError = null;
     } catch (err) {

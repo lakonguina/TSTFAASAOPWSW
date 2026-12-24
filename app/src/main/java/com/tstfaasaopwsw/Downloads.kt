@@ -20,7 +20,9 @@ object Downloads {
             val result = runCatching {
                 val conn = open(url, READ_TIMEOUT_MS)
                 try {
-                    conn.setRequestProperty("Accept", "application/vnd.github+json")
+                    if (conn.url.host.equals("api.github.com", ignoreCase = true)) {
+                        conn.setRequestProperty("Accept", "application/vnd.github+json")
+                    }
                     if (conn.responseCode !in 200..299) return@runCatching null
                     conn.inputStream.bufferedReader().use { it.readText() }
                 } finally {
@@ -52,8 +54,9 @@ object Downloads {
                 val conn = open(url, APK_READ_TIMEOUT_MS)
                 try {
                     if (conn.responseCode !in 200..299) return@runCatching false
+                    val expectedLen = conn.contentLengthLong
                     conn.inputStream.use { input -> out.outputStream().use { input.copyTo(it) } }
-                    out.length() > 0L
+                    out.length() > 0L && (expectedLen <= 0L || out.length() == expectedLen)
                 } finally {
                     conn.disconnect()
                 }

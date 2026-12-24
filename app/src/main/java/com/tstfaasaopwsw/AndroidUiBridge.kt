@@ -288,7 +288,12 @@ internal class AndroidUiBridge(
     @JavascriptInterface
     fun cloudSignInGoogle() {
         mainHandler.post {
-            FirebaseCloud.signInWithGoogle(activity) { statusJson, error ->
+            FirebaseCloud.signInWithGoogle(
+                activity = activity,
+                onStatusUpdated = { freshStatusJson ->
+                    activity.emitUiEvent("cloud-status", JSONObject(freshStatusJson))
+                },
+            ) { statusJson, error ->
                 activity.emitUiEvent(
                     "cloud-auth-result",
                     JSONObject()
@@ -355,10 +360,10 @@ internal class AndroidUiBridge(
     @JavascriptInterface
     fun cloudUpdatePrefsJson(patchJson: String): String {
         val obj = runCatching { JSONObject(patchJson) }.getOrNull() ?: JSONObject()
-        val apiUrl = if (obj.has("apiUrl")) obj.optString("apiUrl") else null
-        val enabled = if (obj.has("telemetryEnabled")) obj.optBoolean("telemetryEnabled") else null
-        val titles = if (obj.has("capturePageTitles")) obj.optBoolean("capturePageTitles") else null
-        val excluded = if (obj.has("excludedDomains")) obj.optJSONArray("excludedDomains")?.toString() else null
+        val apiUrl = if (obj.has("apiUrl") && !obj.isNull("apiUrl")) obj.optString("apiUrl") else null
+        val enabled = if (obj.has("telemetryEnabled") && !obj.isNull("telemetryEnabled")) obj.optBoolean("telemetryEnabled") else null
+        val titles = if (obj.has("capturePageTitles") && !obj.isNull("capturePageTitles")) obj.optBoolean("capturePageTitles") else null
+        val excluded = if (obj.has("excludedDomains") && !obj.isNull("excludedDomains")) obj.optJSONArray("excludedDomains")?.toString() else null
         return FirebaseCloud.updatePrefs(activity, apiUrl, enabled, titles, excluded)
     }
 

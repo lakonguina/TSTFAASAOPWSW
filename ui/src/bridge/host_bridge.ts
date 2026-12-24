@@ -120,7 +120,7 @@ export interface HostBridge {
   shareUrl(url: string): Promise<void>;
   copyText(text: string): Promise<void>;
   readClipboardText(): Promise<string>;
-  clearSiteData(url: string): Promise<void>;
+  clearSiteData(url: string, incognito?: boolean): Promise<void>;
   clearIncognitoData(): Promise<void>;
   allowInsecureHost(host: string): Promise<void>;
   setBrowserPrefs(prefs: {
@@ -511,7 +511,7 @@ abstract class BaseHostBridge implements HostBridge {
   abstract shareUrl(url: string): Promise<void>;
   abstract copyText(text: string): Promise<void>;
   abstract readClipboardText(): Promise<string>;
-  abstract clearSiteData(url: string): Promise<void>;
+  abstract clearSiteData(url: string, incognito?: boolean): Promise<void>;
   abstract clearIncognitoData(): Promise<void>;
   abstract allowInsecureHost(host: string): Promise<void>;
 
@@ -771,8 +771,8 @@ class ElectronHostBridge extends BaseHostBridge {
     }
   }
 
-  override clearSiteData(url: string): Promise<void> {
-    return this.bridge.invoke<void>('clear_site_data', {url});
+  override clearSiteData(url: string, incognito = false): Promise<void> {
+    return this.bridge.invoke<void>('clear_site_data', {url, incognito});
   }
 
   override clearIncognitoData(): Promise<void> {
@@ -1115,40 +1115,32 @@ class AndroidHostBridge extends BaseHostBridge {
     this.android = android;
   }
 
-  protected override dispatchCoreRpc(
+  protected override async dispatchCoreRpc(
     req: Record<string, unknown>,
   ): Promise<Record<string, unknown>> {
     const raw = this.android.dispatchRpc(JSON.stringify(req));
     const parsed = JSON.parse(raw) as Record<string, unknown>;
     if (parsed['status'] === 'error') {
-      return Promise.reject(
-        new Error(String(parsed['message'] ?? 'Core RPC error')),
-      );
+      throw new Error(String(parsed['message'] ?? 'Core RPC error'));
     }
-    return Promise.resolve(parsed);
+    return parsed;
   }
 
-  override getHostInfo(): Promise<HostInfo> {
-    return Promise.resolve(
-      JSON.parse(this.android.getHostInfoJson()) as HostInfo,
-    );
+  override async getHostInfo(): Promise<HostInfo> {
+    return JSON.parse(this.android.getHostInfoJson()) as HostInfo;
   }
 
-  override getInstalledApps(): Promise<InstalledApp[]> {
-    return Promise.resolve(
-      JSON.parse(this.android.getInstalledAppsJson()) as InstalledApp[],
-    );
+  override async getInstalledApps(): Promise<InstalledApp[]> {
+    return JSON.parse(this.android.getInstalledAppsJson()) as InstalledApp[];
   }
 
-  override importBlocklistUrl(name: string, url: string): Promise<Snapshot> {
+  override async importBlocklistUrl(name: string, url: string): Promise<Snapshot> {
     const raw = this.android.importBlocklistUrlJson(name, url);
     const parsed = JSON.parse(raw) as Record<string, unknown>;
     if (parsed['status'] === 'error') {
-      return Promise.reject(
-        new Error(String(parsed['message'] ?? 'Failed to import blocklist')),
-      );
+      throw new Error(String(parsed['message'] ?? 'Failed to import blocklist'));
     }
-    return Promise.resolve(parsed['snapshot'] as Snapshot);
+    return parsed['snapshot'] as Snapshot;
   }
 
   override openDownloadsFolder(): Promise<void> {
@@ -1167,6 +1159,10 @@ class AndroidHostBridge extends BaseHostBridge {
 
   override checkForUpdates(): Promise<string> {
     return new Promise((resolve) => {
+      if (this.pendingUpdateResolver) {
+        this.pendingUpdateResolver('Superseded by newer update check');
+        this.pendingUpdateResolver = null;
+      }
       this.pendingUpdateResolver = resolve;
       this.android.checkForUpdatesAsync();
     });
@@ -1190,9 +1186,8 @@ class AndroidHostBridge extends BaseHostBridge {
     }
   }
 
-  override clearSiteData(url: string): Promise<void> {
+  override async clearSiteData(url: string, _incognito?: boolean): Promise<void> {
     this.android.clearSiteData?.(url);
-    return Promise.resolve();
   }
 
   override clearIncognitoData(): Promise<void> {
@@ -1205,13 +1200,13 @@ class AndroidHostBridge extends BaseHostBridge {
     return Promise.resolve();
   }
 
-  override getSitePermissions(): Promise<SitePermissionsSnapshot> {
+  override async getSitePermissions(): Promise<SitePermissionsSnapshot> {
     const raw = this.android.getSitePermissionsJson?.();
-    if (!raw) return Promise.resolve({defaults: {}, overrides: {}});
-    return Promise.resolve(JSON.parse(raw) as SitePermissionsSnapshot);
+    if (!raw) return {defaults: {}, overrides: {}};
+    return JSON.parse(raw) as SitePermissionsSnapshot;
   }
 
-  override setSitePermission(
+  override async setSitePermission(
     origin: string,
     permission: string,
     setting: SitePermissionDecision,
@@ -1221,25 +1216,25 @@ class AndroidHostBridge extends BaseHostBridge {
       permission,
       setting,
     );
-    if (!raw) return Promise.resolve({defaults: {}, overrides: {}});
-    return Promise.resolve(JSON.parse(raw) as SitePermissionsSnapshot);
+    if (!raw) return {defaults: {}, overrides: {}};
+    return JSON.parse(raw) as SitePermissionsSnapshot;
   }
 
-  override setDefaultPermission(
+  override async setDefaultPermission(
     permission: string,
     setting: SitePermissionDecision,
   ): Promise<SitePermissionsSnapshot> {
     const raw = this.android.setDefaultPermissionJson?.(permission, setting);
-    if (!raw) return Promise.resolve({defaults: {}, overrides: {}});
-    return Promise.resolve(JSON.parse(raw) as SitePermissionsSnapshot);
+    if (!raw) return {defaults: {}, overrides: {}};
+    return JSON.parse(raw) as SitePermissionsSnapshot;
   }
 
-  override resetSitePermissions(
+  override async resetSitePermissions(
     origin?: string,
   ): Promise<SitePermissionsSnapshot> {
     const raw = this.android.resetSitePermissionsJson?.(origin ?? '');
-    if (!raw) return Promise.resolve({defaults: {}, overrides: {}});
-    return Promise.resolve(JSON.parse(raw) as SitePermissionsSnapshot);
+    if (!raw) return {defaults: {}, overrides: {}};
+    return JSON.parse(raw) as SitePermissionsSnapshot;
   }
 
   override setOverlayExpanded(expanded: boolean): void {
@@ -1302,18 +1297,18 @@ class AndroidHostBridge extends BaseHostBridge {
     return Promise.resolve();
   }
 
-  override cloudGetStatus(): Promise<CloudAccountStatus | null> {
+  override async cloudGetStatus(): Promise<CloudAccountStatus | null> {
     const raw = this.android.cloudGetStatusJson?.();
-    if (!raw) return Promise.resolve(null);
-    return Promise.resolve(JSON.parse(raw) as CloudAccountStatus);
+    if (!raw) return null;
+    return JSON.parse(raw) as CloudAccountStatus;
   }
 
-  override cloudAcceptTerms(
+  override async cloudAcceptTerms(
     version: string,
   ): Promise<CloudAccountStatus | null> {
     const raw = this.android.cloudAcceptTermsJson?.(version);
-    if (!raw) return Promise.resolve(null);
-    return Promise.resolve(JSON.parse(raw) as CloudAccountStatus);
+    if (!raw) return null;
+    return JSON.parse(raw) as CloudAccountStatus;
   }
 
   override cloudSignInGoogle(): Promise<CloudAccountStatus> {
@@ -1321,6 +1316,10 @@ class AndroidHostBridge extends BaseHostBridge {
       if (!this.android.cloudSignInGoogle) {
         reject(new Error('Google Sign-In unavailable'));
         return;
+      }
+      if (this.pendingCloudAuth) {
+        this.pendingCloudAuth.reject(new Error('Superseded by newer sign-in'));
+        this.pendingCloudAuth = null;
       }
       this.pendingCloudAuth = {resolve, reject};
       this.android.cloudSignInGoogle();
@@ -1347,21 +1346,21 @@ class AndroidHostBridge extends BaseHostBridge {
     return Promise.resolve(true);
   }
 
-  override cloudSignOut(): Promise<CloudAccountStatus | null> {
+  override async cloudSignOut(): Promise<CloudAccountStatus | null> {
     const raw = this.android.cloudSignOut?.();
-    if (!raw) return Promise.resolve(null);
-    return Promise.resolve(JSON.parse(raw) as CloudAccountStatus);
+    if (!raw) return null;
+    return JSON.parse(raw) as CloudAccountStatus;
   }
 
-  override cloudUpdatePrefs(patch: {
+  override async cloudUpdatePrefs(patch: {
     readonly apiUrl?: string;
     readonly telemetryEnabled?: boolean;
     readonly capturePageTitles?: boolean;
     readonly excludedDomains?: readonly string[];
   }): Promise<CloudAccountStatus | null> {
     const raw = this.android.cloudUpdatePrefsJson?.(JSON.stringify(patch));
-    if (!raw) return Promise.resolve(null);
-    return Promise.resolve(JSON.parse(raw) as CloudAccountStatus);
+    if (!raw) return null;
+    return JSON.parse(raw) as CloudAccountStatus;
   }
 
   override cloudSyncNow(): Promise<CloudAccountStatus | null> {
@@ -1369,6 +1368,10 @@ class AndroidHostBridge extends BaseHostBridge {
       if (!this.android.cloudSyncNow) {
         resolve(null);
         return;
+      }
+      if (this.pendingCloudSync) {
+        this.pendingCloudSync(null);
+        this.pendingCloudSync = null;
       }
       this.pendingCloudSync = resolve;
       this.android.cloudSyncNow();
@@ -1385,6 +1388,10 @@ class AndroidHostBridge extends BaseHostBridge {
       if (!this.android.cloudGetStatsOverview) {
         reject(new Error('Activity stats unavailable'));
         return;
+      }
+      if (this.pendingCloudStats) {
+        this.pendingCloudStats.reject(new Error('Superseded by newer request'));
+        this.pendingCloudStats = null;
       }
       this.pendingCloudStats = {resolve, reject};
       this.android.cloudGetStatsOverview(

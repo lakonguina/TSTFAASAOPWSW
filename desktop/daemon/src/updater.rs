@@ -290,9 +290,13 @@ pub fn check_and_apply_deb_update(
         Err(message) => return UpdateOutcome::Error { message },
     };
 
-    let Some((remote_ver, asset)) = select_best_release_asset(&releases, |name| {
-        name.ends_with("_amd64.deb") || name.ends_with(".deb")
-    }) else {
+    let arch_suffix = match env::consts::ARCH {
+        "aarch64" => "_arm64.deb",
+        _ => "_amd64.deb",
+    };
+    let Some((remote_ver, asset)) =
+        select_best_release_asset(&releases, |name| name.ends_with(arch_suffix))
+    else {
         return UpdateOutcome::UpToDate {
             current_version: current_version.to_string(),
         };
@@ -305,9 +309,7 @@ pub fn check_and_apply_deb_update(
     }
 
     let target_version = format_semver(remote_ver);
-    let is_root = env::var("USER").as_deref() == Ok("root")
-        || env::var("HOME").as_deref() == Ok("/root")
-        || Path::new("/var/lib/tstfaasaopwsw").exists();
+    let is_root = is_effective_root();
 
     if dry_run || !is_root || !Path::new("/usr/bin/dpkg").exists() {
         return UpdateOutcome::Available {
@@ -351,13 +353,37 @@ pub fn check_and_apply_deb_update(
     }
 }
 
+fn is_effective_root() -> bool {
+    if let Ok(status) = fs::read_to_string("/proc/self/status") {
+        for line in status.lines() {
+            if let Some(rest) = line.strip_prefix("Uid:") {
+                let mut fields = rest.split_whitespace();
+                let _real = fields.next();
+                if let Some(euid) = fields.next() {
+                    return euid == "0";
+                }
+            }
+        }
+    }
+    env::var("USER").as_deref() == Ok("root")
+}
+
 fn download_and_install_deb(download_url: &str, work_dir: &Path) -> Result<(), String> {
     let stamp = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0);
+    // Clean up old downloaded `.deb` files from prior updates.
+    if let Ok(entries) = fs::read_dir(work_dir) {
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if name.starts_with("pending-update-") && name.ends_with(".deb") {
+                let _ = fs::remove_file(entry.path());
+            }
+        }
+    }
     let part_path = work_dir.join(format!("pending-update-{stamp}.deb.part"));
-    let deb_path = work_dir.join("pending-update.deb");
+    let deb_path = work_dir.join(format!("pending-update-{stamp}.deb"));
 
     download_file(download_url, &part_path)?;
 
@@ -403,8 +429,9 @@ fn download_and_install_deb(download_url: &str, work_dir: &Path) -> Result<(), S
             Command::new("/usr/bin/dpkg")
                 .args(["-i", &deb_str])
                 .env("DEBIAN_FRONTEND", "noninteractive")
-                .spawn()
-                .is_ok()
+                .status()
+                .map(|s| s.success())
+                .unwrap_or(false)
         };
 
     if launched {

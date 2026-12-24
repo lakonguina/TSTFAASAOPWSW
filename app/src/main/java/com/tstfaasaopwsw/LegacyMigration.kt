@@ -14,7 +14,10 @@ internal object LegacyMigration {
     private const val SEP = "\u001F"
     private val VALID_PENDING_KINDS = setOf("UB", "DD", "WR", "ED", "LR", "LD", "WS", "QS")
 
+    private const val KEY_MIGRATED = "legacy_migrated_v1"
+
     fun migrateIfNeeded(sp: SharedPreferences, core: CoreStore) {
+        if (sp.getBoolean(KEY_MIGRATED, false)) return
         val allEntries = sp.all
         if (allEntries.isEmpty()) return
 
@@ -25,7 +28,9 @@ internal object LegacyMigration {
         if (!hasLegacyState) return
 
         val json = buildStateJson(sp, allEntries)
-        runCatching { core.importJson(json) }
+        runCatching { core.importJson(json) }.onSuccess {
+            sp.edit().putBoolean(KEY_MIGRATED, true).apply()
+        }
     }
 
     internal fun buildStateJson(sp: SharedPreferences, allEntries: Map<String, *>): String {
@@ -97,10 +102,10 @@ internal object LegacyMigration {
             ServiceDef(p[0], p[1], pkgs, p[3].ifEmpty { null })
         }
 
-        val savedTabs = sp.getString("tabsUrls", "")!!.split('\n').filter { it.isNotEmpty() }
+        val savedTabs = sp.getString("tabsUrls", "").orEmpty().split('\n').filter { it.isNotEmpty() }
         val savedTabIndex = sp.getInt("tabCurrent", 0).coerceAtLeast(0)
-        val history = sp.getString("history", "")!!.split('\n').filter { it.isNotEmpty() }
-        val bookmarks = sp.getString("bookmarks", "")!!.split('\n')
+        val history = sp.getString("history", "").orEmpty().split('\n').filter { it.isNotEmpty() }
+        val bookmarks = sp.getString("bookmarks", "").orEmpty().split('\n')
             .filter { it.isNotEmpty() }
             .map { row ->
                 val p = row.split(SEP)

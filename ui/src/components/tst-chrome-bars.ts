@@ -192,10 +192,14 @@ function renderDesktopTab(
   let iconNode: TemplateResult;
   if (tab.loading) {
     iconNode = html`<span class="cr-spinner"></span>`;
+  } else if (tab.incognito && internal === null) {
+    iconNode = html`<span class="cr-tab-icon">${CHROME_ICONS.incognito}</span>`;
   } else if (tab.incognito && internal === 'newtab') {
     iconNode = html`<span class="cr-tab-icon">${CHROME_ICONS.incognito}</span>`;
   } else if (internal === 'blocking') {
     iconNode = html`<span class="cr-tab-icon">${CHROME_ICONS.shield}</span>`;
+  } else if (internal === 'activity') {
+    iconNode = html`<span class="cr-tab-icon">${CHROME_ICONS.schedule}</span>`;
   } else if (internal === 'bookmarks') {
     iconNode = html`<span class="cr-tab-icon">${CHROME_ICONS.bookmarks}</span>`;
   } else if (internal === 'history') {
@@ -866,6 +870,12 @@ function renderSuggestionsDropdown(store: StoreController): TemplateResult {
           class="cr-suggestion-favicon"
           src=${faviconUrl(s.value)}
           alt=""
+          @load=${(e: Event) => {
+            const img = e.currentTarget as HTMLImageElement;
+            img.style.display = '';
+            const fb = img.nextElementSibling as HTMLElement | null;
+            if (fb) fb.style.display = 'none';
+          }}
           @error=${(e: Event) => {
             const img = e.currentTarget as HTMLImageElement;
             img.style.display = 'none';
@@ -1404,15 +1414,17 @@ export function renderMobileTabGrid(store: StoreController): TemplateResult {
           const internalIcon =
             tInternal === 'blocking'
               ? CHROME_ICONS.shield
-              : tInternal === 'bookmarks'
-                ? CHROME_ICONS.bookmarks
-                : tInternal === 'history'
-                  ? CHROME_ICONS.history
-                  : tInternal === 'downloads'
-                    ? CHROME_ICONS.download
-                    : tInternal === 'settings'
-                      ? CHROME_ICONS.settings
-                      : CHROME_ICONS.globe;
+              : tInternal === 'activity'
+                ? CHROME_ICONS.schedule
+                : tInternal === 'bookmarks'
+                  ? CHROME_ICONS.bookmarks
+                  : tInternal === 'history'
+                    ? CHROME_ICONS.history
+                    : tInternal === 'downloads'
+                      ? CHROME_ICONS.download
+                      : tInternal === 'settings'
+                        ? CHROME_ICONS.settings
+                        : CHROME_ICONS.globe;
           return html`
             <div
               class="cr-mobile-tab-card ${active ? 'active' : ''} ${t.incognito
@@ -1446,15 +1458,17 @@ export function renderMobileTabGrid(store: StoreController): TemplateResult {
                 </button>
               </div>
               <div class="cr-mobile-tab-preview">
-                ${isHttpUrl(t.url)
-                  ? html`<img
-                      src=${faviconUrl(t.url)}
-                      alt=""
-                      width="28"
-                      height="28"
-                      style="width:28px;height:28px;border-radius:6px"
-                    />`
-                  : internalIcon}
+                ${t.incognito
+                  ? CHROME_ICONS.incognito
+                  : isHttpUrl(t.url)
+                    ? html`<img
+                        src=${faviconUrl(t.url)}
+                        alt=""
+                        width="28"
+                        height="28"
+                        style="width:28px;height:28px;border-radius:6px"
+                      />`
+                    : internalIcon}
                 <span class="cr-mobile-tab-domain">
                   ${domain || defaultTitleForUrl(t.url)}
                 </span>

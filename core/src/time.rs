@@ -33,9 +33,13 @@ pub fn next_midnight_ms() -> i64 {
         .unwrap_or_else(|| now.timestamp_millis() + 24 * 3_600_000)
 }
 
-/// Epoch millis of the next occurrence of a local minute-of-day boundary (`0..1440`),
-/// strictly after `now_min` (wrapping to tomorrow if `target_min <= now_min`).
+/// Epoch millis of the next occurrence of a local minute-of-day boundary (`0..=1440`),
+/// strictly after `now_min` (wrapping to tomorrow if `target_min <= now_min`, or next
+/// local midnight when `target_min >= 1440`).
 pub fn next_minute_occurrence_ms(target_min: i32) -> i64 {
+    if target_min >= 1440 {
+        return next_midnight_ms();
+    }
     let now = Local::now();
     let now_min = (now.hour() * 60 + now.minute()) as i32;
     let mut date = now.date_naive();

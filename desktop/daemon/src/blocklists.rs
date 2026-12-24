@@ -47,6 +47,9 @@ pub fn refresh_due_blocklists(state: &Arc<Mutex<DaemonState>>) {
             continue;
         }
         if let Ok(mut guard) = state.lock() {
+            if !guard.store.rule_lists().iter().any(|l| l.id == list_id) {
+                continue;
+            }
             if guard.store.import_domains(&list_id) != domains {
                 guard.store.set_import_domains(&list_id, domains);
                 let plan = guard.store.reconcile();
@@ -57,9 +60,30 @@ pub fn refresh_due_blocklists(state: &Arc<Mutex<DaemonState>>) {
     }
 }
 
+fn is_safe_http_url(url: &str) -> bool {
+    let trimmed = url.trim();
+    (trimmed.starts_with("https://") || trimmed.starts_with("http://"))
+        && !trimmed.chars().any(|c| c.is_whitespace() || c.is_control())
+}
+
 fn fetch_url_text(url: &str) -> Option<String> {
+    if !is_safe_http_url(url) {
+        return None;
+    }
     let out = Command::new("curl")
-        .args(["-fsSL", "--max-time", "15", url])
+        .args([
+            "-fsSL",
+            "--max-time",
+            "15",
+            "--max-filesize",
+            "20971520",
+            "--proto",
+            "=https,http",
+            "--proto-redir",
+            "=https,http",
+            "--",
+            url.trim(),
+        ])
         .output()
         .ok()?;
     if !out.status.success() {

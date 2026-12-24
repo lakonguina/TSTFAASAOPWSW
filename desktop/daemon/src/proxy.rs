@@ -105,19 +105,26 @@ fn handle_client(mut client: TcpStream, state: &Arc<Mutex<DaemonState>>) -> io::
     let version = parts[2];
 
     let mut headers = Vec::new();
+    let mut total_header_bytes = 0usize;
     loop {
         let mut line = String::new();
         if reader.read_line(&mut line)? == 0 {
             break;
+        }
+        total_header_bytes += line.len();
+        if headers.len() >= 128 || total_header_bytes > 32_768 {
+            let _ = client.write_all(b"HTTP/1.1 431 Request Header Fields Too Large\r\n\r\n");
+            return Ok(());
         }
         let trimmed = line.trim_end_matches(&['\r', '\n'][..]);
         if trimmed.is_empty() {
             break;
         }
         if let Some((name, _val)) = trimmed.split_once(':') {
-            // Strip hop-by-hop proxy headers; never forward them upstream.
+            // Strip hop-by-hop proxy/connection headers so persistent sockets are never reused across hosts.
             if name.eq_ignore_ascii_case("proxy-authorization")
                 || name.eq_ignore_ascii_case("proxy-connection")
+                || name.eq_ignore_ascii_case("connection")
             {
                 continue;
             }
@@ -139,7 +146,11 @@ fn handle_client(mut client: TcpStream, state: &Arc<Mutex<DaemonState>>) -> io::
     let blocked = state
         .lock()
         .map(|mut guard| {
-            guard.store.mature();
+            let (_, matured) = guard.store.mature_with_events(time::now_ms());
+            if !matured.is_empty() {
+                guard.record_matured_rule_changes(&matured);
+                let _ = guard.store.save_to_file(&guard.state_path);
+            }
             let is_blocked = guard
                 .store
                 .is_host_hard_blocked_in_browser(&host, time::now_minute_of_day());
@@ -174,7 +185,7 @@ fn handle_client(mut client: TcpStream, state: &Arc<Mutex<DaemonState>>) -> io::
         for h in &headers {
             upstream.write_all(h.as_bytes())?;
         }
-        upstream.write_all(b"\r\n")?;
+        upstream.write_all(b"Connection: close\r\n\r\n")?;
         upstream.flush()?;
     }
 
@@ -197,21 +208,25 @@ fn handle_client(mut client: TcpStream, state: &Arc<Mutex<DaemonState>>) -> io::
 }
 
 fn parse_authority(authority: &str, default_port: u16) -> (String, u16) {
-    if let Some(rest) = authority.strip_prefix('[') {
+    let host_port = authority.rsplit('@').next().unwrap_or(authority);
+    if let Some(rest) = host_port.strip_prefix('[') {
         if let Some((host, tail)) = rest.split_once(']') {
             let port = tail
                 .strip_prefix(':')
                 .and_then(|p| p.parse::<u16>().ok())
                 .unwrap_or(default_port);
-            return (host.to_string(), port);
+            return (host.trim().trim_end_matches('.').to_string(), port);
         }
     }
-    if let Some((h, p)) = authority.rsplit_once(':') {
+    if let Some((h, p)) = host_port.rsplit_once(':') {
         if let Ok(port) = p.parse::<u16>() {
-            return (h.to_string(), port);
+            return (h.trim().trim_end_matches('.').to_string(), port);
         }
     }
-    (authority.to_string(), default_port)
+    (
+        host_port.trim().trim_end_matches('.').to_string(),
+        default_port,
+    )
 }
 
 fn parse_http_url(url: &str) -> Option<(String, u16, String)> {

@@ -9,6 +9,7 @@ use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
 use std::fs;
 use std::io;
+use std::net::IpAddr;
 use std::path::Path;
 
 use crate::model::{PendingAction, PendingKind};
@@ -503,7 +504,7 @@ impl ActivityTracker {
                     if meta.referrer_host.is_some() && seg.referrer_host.is_none() {
                         seg.referrer_host = meta.referrer_host;
                     }
-                    seg.audible |= meta.audible;
+                    seg.audible = meta.audible;
                     if sanitized_ctx.is_some() {
                         seg.context = sanitized_ctx.clone();
                     }
@@ -591,14 +592,20 @@ impl ActivityTracker {
         let extra = sanitize_extra_value(&input.extra);
 
         let salt = input.dedup_key.as_deref().unwrap_or("");
+        let extra_salt = if salt.is_empty() {
+            serde_json::to_string(&extra).unwrap_or_default()
+        } else {
+            String::new()
+        };
         let event_id = deterministic_event_id(
             &self.device_id,
             now_ms,
             input.kind,
             ActivityState::Event,
-            app_id.as_deref().unwrap_or(salt),
+            app_id.as_deref().unwrap_or(""),
             host.as_deref().unwrap_or(""),
             path.as_deref().unwrap_or(""),
+            if salt.is_empty() { &extra_salt } else { salt },
         );
 
         let event = ActivityEvent {
@@ -672,6 +679,7 @@ impl ActivityTracker {
                     key.app_id.as_deref().unwrap_or(""),
                     key.host.as_deref().unwrap_or(""),
                     key.path.as_deref().unwrap_or(""),
+                    "",
                 );
                 let mut extra_map = Map::new();
                 if let Some(ref ctx) = seg.context {
@@ -846,16 +854,20 @@ fn sanitize_host_only(raw: &str, config: &TelemetryConfig) -> Option<String> {
     let authority_end = without_scheme
         .find(['/', '?', '#'])
         .unwrap_or(without_scheme.len());
-    let host = without_scheme[..authority_end]
+    let host_port = without_scheme[..authority_end]
         .rsplit('@')
         .next()
-        .unwrap_or("")
-        .split(':')
-        .next()
-        .unwrap_or("")
-        .trim()
-        .trim_end_matches('.')
-        .to_ascii_lowercase();
+        .unwrap_or("");
+    let host_raw = if host_port.starts_with('[') {
+        host_port
+            .split(']')
+            .next()
+            .unwrap_or("")
+            .trim_start_matches('[')
+    } else {
+        host_port.split(':').next().unwrap_or("")
+    };
+    let host = host_raw.trim().trim_end_matches('.').to_ascii_lowercase();
     if host.is_empty()
         || is_private_host(&host)
         || is_excluded_host(&host, &config.excluded_domains)
@@ -1161,25 +1173,29 @@ fn sanitize_app_id(raw: &str) -> Option<String> {
 
 fn is_private_host(host: &str) -> bool {
     if host == "localhost"
-        || host == "127.0.0.1"
-        || host == "::1"
-        || host == "0.0.0.0"
         || host.ends_with(".localhost")
         || host.ends_with(".local")
         || host.ends_with(".internal")
     {
         return true;
     }
-    // Reject raw IPv4 RFC1918 / loopback addresses (10.x, 192.168.x, 172.16-31.x, 127.x).
-    let octets: Vec<u8> = host
-        .split('.')
-        .filter_map(|p| p.parse::<u8>().ok())
-        .collect();
-    if octets.len() == 4 {
-        return octets[0] == 10
-            || octets[0] == 127
-            || (octets[0] == 192 && octets[1] == 168)
-            || (octets[0] == 172 && (16..=31).contains(&octets[1]));
+    if let Ok(ip) = host.parse::<IpAddr>() {
+        return match ip {
+            IpAddr::V4(v4) => {
+                v4.is_private()
+                    || v4.is_loopback()
+                    || v4.is_link_local()
+                    || v4.is_unspecified()
+                    || v4.is_broadcast()
+            }
+            IpAddr::V6(v6) => {
+                let seg0 = v6.segments()[0];
+                v6.is_loopback()
+                    || v6.is_unspecified()
+                    || (seg0 & 0xfe00) == 0xfc00 // ULA fc00::/7
+                    || (seg0 & 0xffc0) == 0xfe80 // Link-local fe80::/10
+            }
+        };
     }
     false
 }
@@ -1191,8 +1207,20 @@ fn is_excluded_host(host: &str, excluded: &BTreeSet<String>) -> bool {
     })
 }
 
-fn truncate_chars(input: &str, max_chars: usize) -> String {
-    input.chars().take(max_chars).collect()
+/// Truncates `input` to at most `max_units` UTF-16 code units (matching JavaScript/Zod
+/// `string.length`) so emoji-heavy page titles never trip server-side UTF-16 length checks.
+fn truncate_chars(input: &str, max_units: usize) -> String {
+    let mut out = String::new();
+    let mut units = 0usize;
+    for ch in input.chars() {
+        let u = ch.len_utf16();
+        if units + u > max_units {
+            break;
+        }
+        out.push(ch);
+        units += u;
+    }
+    out
 }
 
 fn hour_bucket(ts_ms: i64) -> i64 {
@@ -1204,6 +1232,7 @@ fn next_hour_boundary_ms(ts_ms: i64) -> i64 {
 }
 
 /// Deterministic 128-bit FNV-1a hex identifier for idempotent BigQuery deduplication.
+#[allow(clippy::too_many_arguments)]
 fn deterministic_event_id(
     device_id: &str,
     started_at_ms: i64,
@@ -1212,6 +1241,7 @@ fn deterministic_event_id(
     app_id: &str,
     host: &str,
     path: &str,
+    salt: &str,
 ) -> String {
     const FNV_OFFSET: u128 = 0x6c62272e07bb0142_62b821756295c58d;
     const FNV_PRIME: u128 = 0x0000000001000000_000000000000013b;
@@ -1231,6 +1261,9 @@ fn deterministic_event_id(
     feed(app_id.as_bytes());
     feed(host.as_bytes());
     feed(path.as_bytes());
+    if !salt.is_empty() {
+        feed(salt.as_bytes());
+    }
     format!("{hash:032x}")
 }
 
@@ -1662,5 +1695,66 @@ mod tests {
                 .and_then(Value::as_str),
             Some("matured_remove_web")
         );
+    }
+
+    #[test]
+    fn truncates_emoji_titles_by_utf16_code_units_and_updates_audible() {
+        let cfg = TelemetryConfig {
+            enabled: true,
+            capture_page_titles: true,
+            excluded_domains: BTreeSet::new(),
+        };
+        // 100 emoji characters = 200 UTF-16 code units; must clamp to <= 120 UTF-16 code units.
+        let emoji_title = "🔥".repeat(100);
+        let sanitized = sanitize_web_target(
+            &TabSample {
+                url: "https://youtube.com/watch?v=test".into(),
+                title: Some(emoji_title),
+                audible: true,
+                ..Default::default()
+            },
+            &cfg,
+        )
+        .expect("should sanitize emoji title");
+        let title = sanitized.page_title.expect("title present");
+        assert!(
+            title.encode_utf16().count() <= MAX_TITLE_CHARS,
+            "UTF-16 code units must not exceed server Zod max(120)"
+        );
+        assert_eq!(title.chars().count(), 60);
+
+        // Audible state must reset cleanly across an hour boundary when audio stops.
+        let mut tracker = ActivityTracker::new("android-1".into(), ActivityPlatform::Android, cfg);
+        let t0 = 1_700_000_000_000_i64 - (1_700_000_000_000_i64 % 3_600_000) + 3_540_000;
+        let playing = ActivitySample {
+            is_user_idle: false,
+            timezone: "Europe/Paris".into(),
+            active_app: None,
+            open_apps: vec![],
+            active_tab: Some(TabSample {
+                url: "https://music.youtube.com/watch?v=1".into(),
+                title: Some("Track".into()),
+                audible: true,
+                ..Default::default()
+            }),
+            open_tabs: vec![],
+            context: None,
+        };
+        let silent = ActivitySample {
+            active_tab: Some(TabSample {
+                url: "https://music.youtube.com/watch?v=1".into(),
+                title: Some("Track".into()),
+                audible: false,
+                ..Default::default()
+            }),
+            ..playing.clone()
+        };
+        tracker.record_sample(t0, &playing);
+        tracker.record_sample(t0 + 90_000, &silent);
+        tracker.flush_all(t0 + 120_000);
+        let events = tracker.peek_batch(20);
+        assert_eq!(events.len(), 2);
+        assert_eq!(events[0].extra.pointer("/audible"), Some(&json!(true)));
+        assert_eq!(events[1].extra.pointer("/audible"), None);
     }
 }

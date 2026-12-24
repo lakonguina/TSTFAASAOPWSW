@@ -254,6 +254,9 @@ export function normalizeOmniboxInput(
   ) {
     return SETTINGS_URL;
   }
+  if (lower === 'about:blank' || lower.startsWith('about:') || lower.startsWith('tst://')) {
+    return NEW_TAB_URL;
+  }
   if (/^view-source:/i.test(s)) {
     const inner = unwrapViewSource(s);
     const normalizedInner = /^https?:\/\//i.test(inner)
@@ -304,7 +307,11 @@ export function defaultTitleForUrl(url: string): string {
     return `view-source:${hostOf(url) || unwrapViewSource(url)}`;
   }
   if (/^file:\/\//i.test(url)) {
-    const parts = decodeURIComponent(url).split('/');
+    let decoded = url;
+    try {
+      decoded = decodeURIComponent(url);
+    } catch {}
+    const parts = decoded.split('/');
     return parts[parts.length - 1] || url;
   }
   return hostOf(url) || url;

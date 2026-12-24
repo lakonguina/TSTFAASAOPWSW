@@ -13,6 +13,7 @@ import android.os.Build
 import android.os.Bundle
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
+import java.util.concurrent.ConcurrentHashMap
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
@@ -59,9 +60,10 @@ class BrowserActivity : ComponentActivity() {
     private lateinit var uiWebView: WebView
 
     private val tabs = LinkedHashMap<String, BrowserTab>()
-    internal val allowedInsecureHosts = HashSet<String>()
-    internal val grantedOriginPermissions = HashSet<String>()
-    internal val visitedIncognitoOrigins = HashSet<String>()
+    internal val allowedInsecureHosts: MutableSet<String> = ConcurrentHashMap.newKeySet()
+    internal val grantedOriginPermissions: MutableSet<String> = ConcurrentHashMap.newKeySet()
+    internal val visitedIncognitoOrigins: MutableSet<String> = ConcurrentHashMap.newKeySet()
+    @Volatile private var isActivityForeground: Boolean = false
     private var activeNativeTabId: String? = null
     private var overlayExpanded: Boolean = true
     private var themeSurfaceColor: Int = Color.parseColor("#F2F7F4")
@@ -112,7 +114,8 @@ class BrowserActivity : ComponentActivity() {
             if (cb != null) {
                 val clip = res.data?.clipData
                 val uris: Array<Uri>? = if (res.resultCode == RESULT_OK && clip != null && clip.itemCount > 0) {
-                    Array(clip.itemCount) { idx -> clip.getItemAt(idx).uri }
+                    (0 until clip.itemCount).mapNotNull { idx -> clip.getItemAt(idx)?.uri }.toTypedArray()
+                        .takeIf { it.isNotEmpty() }
                 } else {
                     WebChromeClient.FileChooserParams.parseResult(res.resultCode, res.data)
                 }
@@ -248,6 +251,7 @@ class BrowserActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        isActivityForeground = true
         Updater.checkInBackground(this)
         PolicyManager.reconcileAsync(applicationContext)
         if (uiPageLoaded) {
@@ -255,8 +259,15 @@ class BrowserActivity : ComponentActivity() {
         }
     }
 
+    override fun onPause() {
+        isActivityForeground = false
+        super.onPause()
+    }
+
     override fun onStop() {
         super.onStop()
+        isActivityForeground = false
+        FirebaseCloud.recordSample(applicationContext, false, null, emptyList())
         FirebaseCloud.syncNowAsync(applicationContext)
     }
 
@@ -296,8 +307,8 @@ class BrowserActivity : ComponentActivity() {
         }
         FirebaseCloud.recordSample(
             context = applicationContext,
-            browserInForeground = true,
-            activeTab = activeTab,
+            browserInForeground = isActivityForeground,
+            activeTab = if (isActivityForeground) activeTab else null,
             openTabs = openTabs,
         )
     }
@@ -306,11 +317,18 @@ class BrowserActivity : ComponentActivity() {
         exitHtmlFullscreen()
         pendingFileCallback?.onReceiveValue(null)
         pendingFileCallback = null
+        pendingPermissionCallback = null
         ElementHider.removeListener(cosmeticListener)
+        val hadIncognito = visitedIncognitoOrigins.isNotEmpty() || tabs.values.any { it.incognito }
         for (tab in tabs.values) {
             tab.close()
         }
         tabs.clear()
+        if (hadIncognito) {
+            clearIncognitoData()
+        }
+        runCatching { uiWebView.removeJavascriptInterface("tstAndroid") }
+        (uiWebView.parent as? ViewGroup)?.removeView(uiWebView)
         uiWebView.destroy()
         super.onDestroy()
     }
@@ -539,7 +557,6 @@ class BrowserActivity : ComponentActivity() {
             true
         }.getOrElse {
             pendingFileCallback = null
-            callback.onReceiveValue(null)
             false
         }
     }
@@ -561,8 +578,9 @@ class BrowserActivity : ComponentActivity() {
     }
 
     internal fun allowInsecureHost(host: String) {
-        if (host.isNotBlank()) {
-            allowedInsecureHosts.add(host.trim())
+        val clean = host.trim().lowercase()
+        if (clean.isNotBlank()) {
+            allowedInsecureHosts.add(clean)
         }
     }
 
@@ -697,6 +715,9 @@ class BrowserActivity : ComponentActivity() {
     }.getOrDefault("")
 
     internal fun selectNativeTab(tabId: String) {
+        if (activeNativeTabId != tabId) {
+            exitHtmlFullscreen()
+        }
         activeNativeTabId = tabId
         val tab = tabs[tabId]
         if (tab != null) {
@@ -711,6 +732,7 @@ class BrowserActivity : ComponentActivity() {
     }
 
     internal fun hideAllNativeTabs() {
+        exitHtmlFullscreen()
         activeNativeTabId = null
         contentContainer.removeAllViews()
         contentContainer.visibility = View.INVISIBLE
@@ -735,6 +757,9 @@ class BrowserActivity : ComponentActivity() {
     }
 
     internal fun closeNativeTab(tabId: String) {
+        if (activeNativeTabId == tabId) {
+            exitHtmlFullscreen()
+        }
         val removed = tabs.remove(tabId) ?: return
         removed.close()
         if (activeNativeTabId == tabId) {

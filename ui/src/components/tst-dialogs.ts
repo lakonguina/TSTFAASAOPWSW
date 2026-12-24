@@ -152,22 +152,18 @@ export function renderModalDialog(store: StoreController): TemplateResult {
             <input
               type="checkbox"
               name="hoursEnabled"
-              .checked=${existingWin !== undefined}
+              .checked=${store.dialogScheduleHoursEnabled}
               @change=${(e: Event) => {
-                const checked = (e.target as HTMLInputElement).checked;
-                const row = (e.currentTarget as HTMLElement)
-                  .closest('form')
-                  ?.querySelector<HTMLElement>('[data-hours-fields]');
-                if (row) {
-                  row.style.display = checked ? 'flex' : 'none';
-                }
+                store.setDialogScheduleHoursEnabled(
+                  (e.target as HTMLInputElement).checked,
+                );
               }}
             />
           </label>
 
           <div
             data-hours-fields
-            style=${`display:${existingWin !== undefined ? 'flex' : 'none'};gap:10px;align-items:center`}
+            style=${`display:${store.dialogScheduleHoursEnabled ? 'flex' : 'none'};gap:10px;align-items:center`}
           >
             <div style="flex:1">
               <div class="cr-row-subtitle" style="margin-bottom:4px">From</div>
@@ -175,7 +171,7 @@ export function renderModalDialog(store: StoreController): TemplateResult {
                 type="time"
                 name="startTime"
                 class="cr-input"
-                .value=${minutesToHhMm(existingWin?.start_min ?? 540)}
+                value=${minutesToHhMm(existingWin?.start_min ?? 540)}
               />
             </div>
             <div style="flex:1">
@@ -184,7 +180,7 @@ export function renderModalDialog(store: StoreController): TemplateResult {
                 type="time"
                 name="endTime"
                 class="cr-input"
-                .value=${minutesToHhMm(existingWin?.end_min ?? 1260)}
+                value=${minutesToHhMm(existingWin?.end_min ?? 1260)}
               />
             </div>
           </div>
@@ -219,7 +215,7 @@ export function renderModalDialog(store: StoreController): TemplateResult {
               name="quotaMin"
               class="cr-input"
               placeholder="No daily limit"
-              .value=${existingQuota !== undefined ? String(existingQuota) : ''}
+              value=${existingQuota !== undefined ? String(existingQuota) : ''}
             />
           </div>
 
@@ -356,7 +352,7 @@ export function renderModalDialog(store: StoreController): TemplateResult {
             name="listName"
             class="cr-input"
             placeholder="e.g. Work hours, Evenings…"
-            .value=${isRename ? dialog.currentName : ''}
+            value=${isRename ? dialog.currentName : ''}
             autofocus
           />
           <div class="cr-dialog-actions">
@@ -480,7 +476,7 @@ export function renderModalDialog(store: StoreController): TemplateResult {
             name="pattern"
             class="cr-input"
             placeholder="example.com/explore"
-            .value=${dialog.initialDomain ? `${dialog.initialDomain}/` : ''}
+            value=${dialog.initialDomain ? `${dialog.initialDomain}/` : ''}
             autofocus
           />
           <div class="cr-dialog-actions">
@@ -536,7 +532,7 @@ export function renderModalDialog(store: StoreController): TemplateResult {
               type="text"
               name="bmTitle"
               class="cr-input"
-              .value=${dialog.title}
+              value=${dialog.title}
               autofocus
             />
           </div>
@@ -551,7 +547,7 @@ export function renderModalDialog(store: StoreController): TemplateResult {
               list="cr-bm-folder-options"
               class="cr-input"
               placeholder="Bookmarks bar"
-              .value=${dialog.folder}
+              value=${dialog.folder}
             />
             <datalist id="cr-bm-folder-options">
               ${existingFolders.map((f) => html`<option value=${f}></option>`)}

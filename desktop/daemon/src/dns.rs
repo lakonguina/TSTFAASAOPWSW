@@ -372,31 +372,36 @@ fn run_udp_loop(socket: &Arc<UdpSocket>, shared: &DnsWorkerShared) {
 fn spawn_tcp_worker(tcp: TcpListener, shared: DnsWorkerShared) {
     thread::spawn(move || {
         while shared.running.load(Ordering::SeqCst) {
-            match tcp.accept() {
-                Ok((stream, _)) => {
-                    let active = shared.inflight.fetch_add(1, Ordering::SeqCst);
-                    if active >= MAX_INFLIGHT_RELAYS {
-                        shared.inflight.fetch_sub(1, Ordering::SeqCst);
-                        continue;
+            let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                match tcp.accept() {
+                    Ok((stream, _)) => {
+                        let active = shared.inflight.fetch_add(1, Ordering::SeqCst);
+                        if active >= MAX_INFLIGHT_RELAYS {
+                            shared.inflight.fetch_sub(1, Ordering::SeqCst);
+                            return;
+                        }
+                        let _ = stream.set_nonblocking(false);
+                        let conn_blocked = Arc::clone(&shared.blocked);
+                        let guard = InflightGuard(Arc::clone(&shared.inflight));
+                        let primary = shared.primary_upstream;
+                        let fallback = shared.fallback_upstream;
+                        thread::spawn(move || {
+                            let _keep = guard;
+                            let upstreams = discover_upstreams(primary, fallback);
+                            let _ = handle_tcp_dns_client(stream, &conn_blocked, &upstreams);
+                        });
                     }
-                    let _ = stream.set_nonblocking(false);
-                    let conn_blocked = Arc::clone(&shared.blocked);
-                    let guard = InflightGuard(Arc::clone(&shared.inflight));
-                    let primary = shared.primary_upstream;
-                    let fallback = shared.fallback_upstream;
-                    thread::spawn(move || {
-                        let _keep = guard;
-                        let upstreams = discover_upstreams(primary, fallback);
-                        let _ = handle_tcp_dns_client(stream, &conn_blocked, &upstreams);
-                    });
+                    Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                        thread::sleep(RECV_TIMEOUT);
+                    }
+                    // Never kill the TCP listener on transient accept errors (`EINTR`, `ECONNABORTED`, `EMFILE`).
+                    Err(_) => {
+                        thread::sleep(Duration::from_millis(50));
+                    }
                 }
-                Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
-                    thread::sleep(RECV_TIMEOUT);
-                }
-                // Never kill the TCP listener on transient accept errors (`EINTR`, `ECONNABORTED`, `EMFILE`).
-                Err(_) => {
-                    thread::sleep(Duration::from_millis(50));
-                }
+            }));
+            if res.is_err() {
+                thread::sleep(Duration::from_millis(50));
             }
         }
     });
@@ -481,6 +486,10 @@ pub fn start_dns_filter(
 }
 
 fn relay_upstream(query: &[u8], upstreams: &[SocketAddr]) -> Option<Vec<u8>> {
+    if query.len() < 12 {
+        return None;
+    }
+    let mut fallback_error: Option<Vec<u8>> = None;
     for &target in upstreams {
         let bind_addr = if target.is_ipv6() {
             "[::]:0"
@@ -492,15 +501,26 @@ fn relay_upstream(query: &[u8], upstreams: &[SocketAddr]) -> Option<Vec<u8>> {
         };
         let _ = sock.set_read_timeout(Some(UPSTREAM_TIMEOUT));
         let _ = sock.set_write_timeout(Some(UPSTREAM_TIMEOUT));
-        if sock.send_to(query, target).is_err() {
+        if sock.connect(target).is_err() || sock.send(query).is_err() {
             continue;
         }
         let mut buf = [0u8; MAX_DNS_PACKET];
-        if let Ok((len, _)) = sock.recv_from(&mut buf) {
+        if let Ok(len) = sock.recv(&mut buf) {
+            if len < 12 || buf[0] != query[0] || buf[1] != query[1] {
+                continue;
+            }
+            let rcode = buf[3] & 0x0f;
+            // Fail over to the next upstream on SERVFAIL (2) or REFUSED (5), keeping the reply as fallback.
+            if rcode == 2 || rcode == 5 {
+                if fallback_error.is_none() {
+                    fallback_error = Some(buf[..len].to_vec());
+                }
+                continue;
+            }
             return Some(buf[..len].to_vec());
         }
     }
-    None
+    fallback_error
 }
 
 fn handle_tcp_dns_client(
@@ -510,32 +530,37 @@ fn handle_tcp_dns_client(
 ) -> io::Result<()> {
     let _ = stream.set_read_timeout(Some(UPSTREAM_TIMEOUT));
     let _ = stream.set_write_timeout(Some(UPSTREAM_TIMEOUT));
-    let mut len_buf = [0u8; 2];
-    stream.read_exact(&mut len_buf)?;
-    let qlen = u16::from_be_bytes(len_buf) as usize;
-    if qlen == 0 || qlen > MAX_DNS_PACKET {
-        return Ok(());
-    }
-    let mut query = vec![0u8; qlen];
-    stream.read_exact(&mut query)?;
+    // Support RFC 7766 pipelined/reused TCP DNS connections (bounded to 16 queries per connection).
+    for _ in 0..16 {
+        let mut len_buf = [0u8; 2];
+        if stream.read_exact(&mut len_buf).is_err() {
+            break;
+        }
+        let qlen = u16::from_be_bytes(len_buf) as usize;
+        if qlen == 0 || qlen > MAX_DNS_PACKET {
+            break;
+        }
+        let mut query = vec![0u8; qlen];
+        stream.read_exact(&mut query)?;
 
-    let is_blocked = parse_question(&query)
-        .and_then(|qname| blocked.read().ok().map(|set| suffix_match(&qname, &set)))
-        .unwrap_or(false);
+        let is_blocked = parse_question(&query)
+            .and_then(|qname| blocked.read().ok().map(|set| suffix_match(&qname, &set)))
+            .unwrap_or(false);
 
-    let reply = if is_blocked {
-        build_nxdomain(&query)
-    } else {
-        relay_tcp_upstream(&query, upstreams)
-            .or_else(|| relay_upstream(&query, upstreams))
-            .or_else(|| build_servfail(&query))
-    };
+        let reply = if is_blocked {
+            build_nxdomain(&query)
+        } else {
+            relay_tcp_upstream(&query, upstreams)
+                .or_else(|| relay_upstream(&query, upstreams))
+                .or_else(|| build_servfail(&query))
+        };
 
-    if let Some(pkt) = reply {
-        if let Ok(rlen) = u16::try_from(pkt.len()) {
-            stream.write_all(&rlen.to_be_bytes())?;
-            stream.write_all(&pkt)?;
-            stream.flush()?;
+        if let Some(pkt) = reply {
+            if let Ok(rlen) = u16::try_from(pkt.len()) {
+                stream.write_all(&rlen.to_be_bytes())?;
+                stream.write_all(&pkt)?;
+                stream.flush()?;
+            }
         }
     }
     Ok(())

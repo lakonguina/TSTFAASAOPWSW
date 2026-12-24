@@ -49,10 +49,10 @@ object Updater {
         Thread {
             val finalStatus = try {
                 runCatching {
-                    val sp = app.getSharedPreferences(PREF, Context.MODE_PRIVATE)
-                    sp.edit().putLong(K_LAST, System.currentTimeMillis()).apply()
                     val (code, url) = latestRelease()
                         ?: return@runCatching "Could not reach GitHub Releases"
+                    app.getSharedPreferences(PREF, Context.MODE_PRIVATE)
+                        .edit().putLong(K_LAST, System.currentTimeMillis()).apply()
                     if (code <= BuildConfig.VERSION_CODE) {
                         return@runCatching "Up to date (v${BuildConfig.VERSION_NAME})"
                     }
@@ -105,9 +105,9 @@ object Updater {
         val sp = context.getSharedPreferences(PREF, Context.MODE_PRIVATE)
         val now = System.currentTimeMillis()
         if (now - sp.getLong(K_LAST, 0L) < MIN_INTERVAL_MS) return
-        sp.edit().putLong(K_LAST, now).apply()
 
         val (code, url) = latestRelease() ?: return
+        sp.edit().putLong(K_LAST, now).apply()
         if (code <= BuildConfig.VERSION_CODE) return
         val apk = Downloads.toApk(context, url) ?: return
         ApkInstaller.install(context, apk)

@@ -33,6 +33,7 @@ import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -41,6 +42,7 @@ import android.widget.LinearLayout
 import android.widget.Toast
 import androidx.swiperefreshlayout.widget.SwipeRefreshLayout
 import androidx.webkit.ScriptHandler
+import java.io.ByteArrayInputStream
 import java.io.File
 import org.json.JSONObject
 
@@ -67,6 +69,8 @@ internal class BrowserTab(
         private set
 
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val openDialogs = ArrayList<AlertDialog>()
+    private val tempWebViews = ArrayList<WebView>()
     private val defaultUserAgent: String
     private var currentScript: String = ""
     private var scriptHandler: ScriptHandler? = null
@@ -98,7 +102,11 @@ internal class BrowserTab(
         }
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            webView.importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_YES
+            webView.importantForAutofill = if (incognito) {
+                View.IMPORTANT_FOR_AUTOFILL_NO
+            } else {
+                View.IMPORTANT_FOR_AUTOFILL_YES
+            }
         }
 
         val settings = webView.settings
@@ -130,6 +138,26 @@ internal class BrowserTab(
         syncCosmetics(ElementHider.scriptFor(store))
 
         webView.webViewClient = object : WebViewClient() {
+            override fun shouldInterceptRequest(
+                view: WebView,
+                request: WebResourceRequest,
+            ): WebResourceResponse? {
+                if (!request.isForMainFrame) {
+                    val reqUrl = request.url?.toString().orEmpty()
+                    if (isNavigableUrl(reqUrl) && isBlocked(reqUrl)) {
+                        return WebResourceResponse(
+                            "text/plain",
+                            "utf-8",
+                            403,
+                            "Blocked",
+                            emptyMap(),
+                            ByteArrayInputStream(ByteArray(0)),
+                        )
+                    }
+                }
+                return super.shouldInterceptRequest(view, request)
+            }
+
             override fun shouldOverrideUrlLoading(
                 view: WebView,
                 request: WebResourceRequest,
@@ -256,12 +284,17 @@ internal class BrowserTab(
                 error: SslError,
             ) {
                 val targetUrl = error.url ?: view.url.orEmpty()
-                val host = runCatching { Uri.parse(targetUrl).host.orEmpty() }.getOrDefault("")
+                val host = runCatching { Uri.parse(targetUrl).host?.lowercase().orEmpty() }.getOrDefault("")
                 if (host.isNotEmpty() && host in activity.allowedInsecureHosts) {
                     handler.proceed()
                     return
                 }
                 handler.cancel()
+                val mainHost = runCatching { Uri.parse(view.url.orEmpty()).host?.lowercase().orEmpty() }.getOrDefault("")
+                if (mainHost.isNotEmpty() && host.isNotEmpty() && host != mainHost) {
+                    // Subresource SSL error: cancel silently without replacing the active page.
+                    return
+                }
                 swipeContainer.isRefreshing = false
                 if (host.isNotEmpty()) {
                     emitEvent(
@@ -294,18 +327,20 @@ internal class BrowserTab(
                 layout.addView(userField)
                 layout.addView(passField)
 
-                AlertDialog.Builder(activity)
-                    .setTitle("Sign in to ${host ?: "site"}")
-                    .setView(layout)
-                    .setPositiveButton("Sign in") { _, _ ->
-                        handler.proceed(
-                            userField.text?.toString().orEmpty(),
-                            passField.text?.toString().orEmpty(),
-                        )
-                    }
-                    .setNegativeButton("Cancel") { _, _ -> handler.cancel() }
-                    .setOnCancelListener { handler.cancel() }
-                    .show()
+                showManagedDialog(
+                    AlertDialog.Builder(activity)
+                        .setTitle("Sign in to ${host ?: "site"}")
+                        .setView(layout)
+                        .setPositiveButton("Sign in") { _, _ ->
+                            handler.proceed(
+                                userField.text?.toString().orEmpty(),
+                                passField.text?.toString().orEmpty(),
+                            )
+                        }
+                        .setNegativeButton("Cancel") { _, _ -> handler.cancel() }
+                        .setOnCancelListener { handler.cancel() },
+                    onSkipped = { handler.cancel() },
+                )
             }
         }
 
@@ -405,17 +440,21 @@ internal class BrowserTab(
                 val cacheKey = "$origin|${grantable.sorted().joinToString(",")}"
                 val proceedWithRuntimePerms = {
                     if (androidPerms.isEmpty()) {
-                        activity.grantedOriginPermissions.add(cacheKey)
-                        if (!incognito && origin.isNotEmpty()) {
-                            activity.setSitePermission(origin, permKey, "allow")
+                        if (!incognito) {
+                            activity.grantedOriginPermissions.add(cacheKey)
+                            if (origin.isNotEmpty()) {
+                                activity.setSitePermission(origin, permKey, "allow")
+                            }
                         }
                         request.grant(grantable.toTypedArray())
                     } else {
                         activity.ensureAndroidPermissions(androidPerms.distinct().toTypedArray()) { ok ->
                             if (ok) {
-                                activity.grantedOriginPermissions.add(cacheKey)
-                                if (!incognito && origin.isNotEmpty()) {
-                                    activity.setSitePermission(origin, permKey, "allow")
+                                if (!incognito) {
+                                    activity.grantedOriginPermissions.add(cacheKey)
+                                    if (origin.isNotEmpty()) {
+                                        activity.setSitePermission(origin, permKey, "allow")
+                                    }
                                 }
                                 request.grant(grantable.toTypedArray())
                             } else {
@@ -425,23 +464,25 @@ internal class BrowserTab(
                     }
                 }
 
-                if (effective == "allow" || cacheKey in activity.grantedOriginPermissions) {
+                if (effective == "allow" || (!incognito && cacheKey in activity.grantedOriginPermissions)) {
                     proceedWithRuntimePerms()
                     return
                 }
 
-                AlertDialog.Builder(activity)
-                    .setTitle("Site permission")
-                    .setMessage("$origin wants to use your ${labels.joinToString(" and ")}.")
-                    .setPositiveButton("Allow") { _, _ -> proceedWithRuntimePerms() }
-                    .setNegativeButton("Block") { _, _ ->
-                        if (!incognito && origin.isNotEmpty()) {
-                            activity.setSitePermission(origin, permKey, "block")
+                showManagedDialog(
+                    AlertDialog.Builder(activity)
+                        .setTitle("Site permission")
+                        .setMessage("$origin wants to use your ${labels.joinToString(" and ")}.")
+                        .setPositiveButton("Allow") { _, _ -> proceedWithRuntimePerms() }
+                        .setNegativeButton("Block") { _, _ ->
+                            if (!incognito && origin.isNotEmpty()) {
+                                activity.setSitePermission(origin, permKey, "block")
+                            }
+                            request.deny()
                         }
-                        request.deny()
-                    }
-                    .setOnCancelListener { request.deny() }
-                    .show()
+                        .setOnCancelListener { request.deny() },
+                    onSkipped = { request.deny() },
+                )
             }
 
             override fun onGeolocationPermissionsShowPrompt(
@@ -464,9 +505,11 @@ internal class BrowserTab(
                         ),
                     ) { ok ->
                         if (ok) {
-                            activity.grantedOriginPermissions.add(cacheKey)
-                            if (!incognito && cleanOrigin.isNotEmpty()) {
-                                activity.setSitePermission(cleanOrigin, "geolocation", "allow")
+                            if (!incognito) {
+                                activity.grantedOriginPermissions.add(cacheKey)
+                                if (cleanOrigin.isNotEmpty()) {
+                                    activity.setSitePermission(cleanOrigin, "geolocation", "allow")
+                                }
                             }
                             callback.invoke(origin, true, false)
                         } else {
@@ -475,23 +518,25 @@ internal class BrowserTab(
                     }
                 }
 
-                if (effective == "allow" || cacheKey in activity.grantedOriginPermissions) {
+                if (effective == "allow" || (!incognito && cacheKey in activity.grantedOriginPermissions)) {
                     requestOsLocation()
                     return
                 }
 
-                AlertDialog.Builder(activity)
-                    .setTitle("Location request")
-                    .setMessage("$cleanOrigin wants to know your location.")
-                    .setPositiveButton("Allow") { _, _ -> requestOsLocation() }
-                    .setNegativeButton("Block") { _, _ ->
-                        if (!incognito && cleanOrigin.isNotEmpty()) {
-                            activity.setSitePermission(cleanOrigin, "geolocation", "block")
+                showManagedDialog(
+                    AlertDialog.Builder(activity)
+                        .setTitle("Location request")
+                        .setMessage("$cleanOrigin wants to know your location.")
+                        .setPositiveButton("Allow") { _, _ -> requestOsLocation() }
+                        .setNegativeButton("Block") { _, _ ->
+                            if (!incognito && cleanOrigin.isNotEmpty()) {
+                                activity.setSitePermission(cleanOrigin, "geolocation", "block")
+                            }
+                            callback.invoke(origin, false, false)
                         }
-                        callback.invoke(origin, false, false)
-                    }
-                    .setOnCancelListener { callback.invoke(origin, false, false) }
-                    .show()
+                        .setOnCancelListener { callback.invoke(origin, false, false) },
+                    onSkipped = { callback.invoke(origin, false, false) },
+                )
             }
 
             override fun onJsAlert(
@@ -501,11 +546,13 @@ internal class BrowserTab(
                 result: JsResult?,
             ): Boolean {
                 if (result == null) return false
-                AlertDialog.Builder(activity)
-                    .setMessage(message.orEmpty())
-                    .setPositiveButton("OK") { _, _ -> result.confirm() }
-                    .setOnCancelListener { result.cancel() }
-                    .show()
+                showManagedDialog(
+                    AlertDialog.Builder(activity)
+                        .setMessage(message.orEmpty())
+                        .setPositiveButton("OK") { _, _ -> result.confirm() }
+                        .setOnCancelListener { result.cancel() },
+                    onSkipped = { result.cancel() },
+                )
                 return true
             }
 
@@ -516,12 +563,14 @@ internal class BrowserTab(
                 result: JsResult?,
             ): Boolean {
                 if (result == null) return false
-                AlertDialog.Builder(activity)
-                    .setMessage(message.orEmpty())
-                    .setPositiveButton("OK") { _, _ -> result.confirm() }
-                    .setNegativeButton("Cancel") { _, _ -> result.cancel() }
-                    .setOnCancelListener { result.cancel() }
-                    .show()
+                showManagedDialog(
+                    AlertDialog.Builder(activity)
+                        .setMessage(message.orEmpty())
+                        .setPositiveButton("OK") { _, _ -> result.confirm() }
+                        .setNegativeButton("Cancel") { _, _ -> result.cancel() }
+                        .setOnCancelListener { result.cancel() },
+                    onSkipped = { result.cancel() },
+                )
                 return true
             }
 
@@ -542,15 +591,17 @@ internal class BrowserTab(
                     setPadding(pad, pad / 2, pad, 0)
                     addView(input)
                 }
-                AlertDialog.Builder(activity)
-                    .setMessage(message.orEmpty())
-                    .setView(box)
-                    .setPositiveButton("OK") { _, _ ->
-                        result.confirm(input.text?.toString().orEmpty())
-                    }
-                    .setNegativeButton("Cancel") { _, _ -> result.cancel() }
-                    .setOnCancelListener { result.cancel() }
-                    .show()
+                showManagedDialog(
+                    AlertDialog.Builder(activity)
+                        .setMessage(message.orEmpty())
+                        .setView(box)
+                        .setPositiveButton("OK") { _, _ ->
+                            result.confirm(input.text?.toString().orEmpty())
+                        }
+                        .setNegativeButton("Cancel") { _, _ -> result.cancel() }
+                        .setOnCancelListener { result.cancel() },
+                    onSkipped = { result.cancel() },
+                )
                 return true
             }
 
@@ -577,14 +628,19 @@ internal class BrowserTab(
                     settings.javaScriptEnabled = true
                     settings.domStorageEnabled = true
                 }
+                tempWebViews.add(tempWebView)
                 var dispatched = false
+                val destroyTemp = {
+                    tempWebViews.remove(tempWebView)
+                    runCatching { tempWebView.destroy() }
+                }
                 val forwardToTab = { target: String ->
                     if (!dispatched && target.isNotBlank() && !target.startsWith("about:")) {
                         dispatched = true
                         if (isNavigableUrl(target)) {
                             onNewTabRequested(target)
                         }
-                        mainHandler.post { runCatching { tempWebView.destroy() } }
+                        mainHandler.post { destroyTemp() }
                     }
                 }
                 tempWebView.webViewClient = object : WebViewClient() {
@@ -612,7 +668,7 @@ internal class BrowserTab(
                 resultMsg.sendToTarget()
                 mainHandler.postDelayed({
                     if (!dispatched) {
-                        runCatching { tempWebView.destroy() }
+                        destroyTemp()
                     }
                 }, 15_000L)
                 return true
@@ -672,21 +728,65 @@ internal class BrowserTab(
         )
     }
 
+    private fun showManagedDialog(
+        builder: AlertDialog.Builder,
+        onSkipped: () -> Unit = {},
+    ) {
+        if (activity.isFinishing || activity.isDestroyed) {
+            onSkipped()
+            return
+        }
+        val dlg = builder.create()
+        openDialogs.add(dlg)
+        dlg.setOnDismissListener { openDialogs.remove(dlg) }
+        runCatching { dlg.show() }.onFailure {
+            openDialogs.remove(dlg)
+            onSkipped()
+        }
+    }
+
     private fun enqueueSystemDownload(url: String, name: String) {
-        runCatching {
+        if (!isHttpUrl(url)) {
+            Toast.makeText(activity, "Unsupported download link", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val safeName = name.substringAfterLast('/').ifBlank { "download" }
+        val enqueued = runCatching {
             val dm = activity.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
-            dm.enqueue(
-                DownloadManager.Request(Uri.parse(url))
-                    .setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, name)
-                    .setNotificationVisibility(
-                        DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED,
-                    ),
-            )
+            val req = DownloadManager.Request(Uri.parse(url))
+                .setNotificationVisibility(
+                    DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED,
+                )
+            val ua = webView.settings.userAgentString
+            if (!ua.isNullOrBlank()) {
+                req.addRequestHeader("User-Agent", ua)
+            }
+            if (!incognito) {
+                val cookie = runCatching { CookieManager.getInstance().getCookie(url) }.getOrNull()
+                if (!cookie.isNullOrBlank()) {
+                    req.addRequestHeader("Cookie", cookie)
+                }
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                req.setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, safeName)
+            } else {
+                runCatching {
+                    req.setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, safeName)
+                }.onFailure {
+                    req.setDestinationInExternalFilesDir(activity, Environment.DIRECTORY_DOWNLOADS, safeName)
+                }
+            }
+            dm.enqueue(req)
+            true
+        }.getOrDefault(false)
+        if (!enqueued) {
+            Toast.makeText(activity, "Could not start download", Toast.LENGTH_SHORT).show()
+            return
         }
         if (!incognito) {
-            store.addDownload(url, name)
+            store.addDownload(url, safeName)
         }
-        onDownloadStarted(url, name)
+        onDownloadStarted(url, safeName)
     }
 
     private fun recordIncognitoOrigin(rawUrl: String) {
@@ -788,12 +888,13 @@ internal class BrowserTab(
 
         if (labels.isEmpty()) return
 
-        AlertDialog.Builder(activity)
-            .setTitle(link ?: image)
-            .setItems(labels.toTypedArray()) { _, which ->
-                actions.getOrNull(which)?.invoke()
-            }
-            .show()
+        showManagedDialog(
+            AlertDialog.Builder(activity)
+                .setTitle(link ?: image)
+                .setItems(labels.toTypedArray()) { _, which ->
+                    actions.getOrNull(which)?.invoke()
+                },
+        )
     }
 
     fun syncCosmetics(script: String) {
@@ -887,6 +988,14 @@ internal class BrowserTab(
 
     fun close() {
         mainHandler.removeCallbacksAndMessages(null)
+        for (dlg in openDialogs.toList()) {
+            runCatching { dlg.dismiss() }
+        }
+        openDialogs.clear()
+        for (tmp in tempWebViews.toList()) {
+            runCatching { tmp.destroy() }
+        }
+        tempWebViews.clear()
         runCatching { scriptHandler?.remove() }
         scriptHandler = null
         if (incognito) {

@@ -242,6 +242,7 @@ export class StoreController {
 
   // Modal dialog & ephemeral feedback
   dialog: ModalDialogState = {kind: 'none'};
+  dialogScheduleHoursEnabled = false;
   hoverUrl = '';
   toastMessage = '';
   nowMs = Date.now();
@@ -1234,6 +1235,10 @@ export class StoreController {
       const blocked = await this.bridge
         .checkUrlBlocked(url, !incognito)
         .catch(() => false);
+      const live = this.tabs.find((t) => t.id === tab.id);
+      if (!live || live.url !== url) {
+        return;
+      }
       if (blocked) {
         this.updateTab(tab.id, {
           blockedUrl: unwrapViewSource(url),
@@ -1521,6 +1526,7 @@ export class StoreController {
     this.closeTransientMenus();
     this.omniboxFocused = false;
     this.omniboxSuggestions = [];
+    this.omniboxSelectedIndex = 0;
     this.omniboxDraft = displayOmniboxUrl(url);
 
     const trimmedStack = tab.internalHistory.slice(0, tab.internalIndex + 1);
@@ -1548,10 +1554,16 @@ export class StoreController {
       return;
     }
 
+    const targetTabId = tab.id;
+    const prevTabUrl = tab.url;
     const blocked = await this.bridge
       .checkUrlBlocked(url, !tab.incognito)
       .catch(() => false);
-    this.updateTab(tab.id, {
+    const live = this.tabs.find((t) => t.id === targetTabId);
+    if (!live || live.url !== prevTabUrl) {
+      return;
+    }
+    this.updateTab(targetTabId, {
       url,
       title: defaultTitleForUrl(url),
       loading: !blocked,
@@ -1559,6 +1571,7 @@ export class StoreController {
       blockedUrl: blocked ? unwrapViewSource(url) : null,
       networkError: null,
       sslErrorHost: null,
+      audible: false,
       referrerHost: 'direct',
       internalHistory: trimmedStack,
       internalIndex: nextIndex,
@@ -1573,9 +1586,9 @@ export class StoreController {
     }
 
     if (this.hostInfo.inlineWebview) {
-      this.inlineDriver?.navigate(tab.id, url);
+      this.inlineDriver?.navigate(targetTabId, url);
     } else {
-      this.bridge.nativeTabOpen(tab.id, url, tab.incognito);
+      this.bridge.nativeTabOpen(targetTabId, url, live.incognito);
       this.syncAndroidActiveTab();
     }
   }
@@ -1747,9 +1760,15 @@ export class StoreController {
       return;
     }
     const currentTab = this.tabs.find((t) => t.id === tabId);
+    if (!currentTab) return;
+    const expectedIndex = currentTab.internalIndex;
     const blocked = await this.bridge
-      .checkUrlBlocked(targetUrl, !currentTab?.incognito)
+      .checkUrlBlocked(targetUrl, !currentTab.incognito)
       .catch(() => false);
+    const live = this.tabs.find((t) => t.id === tabId);
+    if (!live || live.internalIndex !== expectedIndex) {
+      return;
+    }
     this.updateTab(tabId, {
       url: targetUrl,
       title: defaultTitleForUrl(targetUrl),
@@ -1758,13 +1777,13 @@ export class StoreController {
       blockedUrl: blocked ? unwrapViewSource(targetUrl) : null,
       networkError: null,
       sslErrorHost: null,
+      audible: false,
     });
     if (!blocked) {
       if (this.hostInfo.inlineWebview) {
         this.inlineDriver?.navigate(tabId, targetUrl);
       } else {
-        const targetTab = this.tabs.find((t) => t.id === tabId);
-        this.bridge.nativeTabOpen(tabId, targetUrl, targetTab?.incognito);
+        this.bridge.nativeTabOpen(tabId, targetUrl, live.incognito);
       }
     }
     this.syncAndroidActiveTab();
@@ -1922,7 +1941,7 @@ export class StoreController {
     if (!isHttpUrl(unwrapViewSource(tab.url))) {
       return;
     }
-    await this.bridge.clearSiteData(tab.url).catch(() => {});
+    await this.bridge.clearSiteData(tab.url, tab.incognito).catch(() => {});
     this.showToast('Cookies and site data cleared');
     this.reloadOrStop();
   }
@@ -1979,6 +1998,11 @@ export class StoreController {
   applyNativeTabEvent(ev: NativeTabEvent): void {
     const existing = this.tabs.find((t) => t.id === ev.tabId);
     if (!existing) {
+      return;
+    }
+    const isInternalOrBlocked =
+      parseInternalPage(existing.url) !== null || existing.blockedUrl !== null;
+    if (isInternalOrBlocked && ev.blockedUrl === undefined) {
       return;
     }
     let nextUrl = existing.url;
@@ -2099,6 +2123,7 @@ export class StoreController {
 
   setOmniboxFocus(focused: boolean): void {
     this.omniboxFocused = focused;
+    this.omniboxSelectedIndex = 0;
     if (focused) {
       this.sitePopoverOpen = false;
       this.appMenuOpen = false;
@@ -2304,6 +2329,7 @@ export class StoreController {
     this.openBookmarkBarFolder = null;
     this.omniboxFocused = false;
     this.omniboxSuggestions = [];
+    this.omniboxSelectedIndex = 0;
     if (hadAny) {
       this.notify();
     }
@@ -2486,6 +2512,16 @@ export class StoreController {
   openDialog(dialog: ModalDialogState): void {
     this.closeTransientMenus();
     this.dialog = dialog;
+    if (dialog.kind === 'schedule') {
+      this.dialogScheduleHoursEnabled = Boolean(
+        this.snapshot?.windows[dialog.key],
+      );
+    }
+    this.notify();
+  }
+
+  setDialogScheduleHoursEnabled(enabled: boolean): void {
+    this.dialogScheduleHoursEnabled = enabled;
     this.notify();
   }
 
@@ -2648,25 +2684,33 @@ export class StoreController {
 
     for (const t of this.tabs) {
       if (!isNavigableWebUrl(t.url)) continue;
-      void this.bridge.checkUrlBlocked(t.url).then((blocked) => {
-        if (blocked && t.blockedUrl === null) {
-          this.updateTab(t.id, {
-            blockedUrl: unwrapViewSource(t.url),
-            loading: false,
-          });
-          this.syncAndroidActiveTab();
-          this.notify();
-        } else if (!blocked && t.blockedUrl !== null) {
-          this.updateTab(t.id, {blockedUrl: null});
-          if (this.hostInfo.inlineWebview) {
-            this.inlineDriver?.navigate(t.id, t.url);
-          } else {
-            this.bridge.nativeTabOpen(t.id, t.url, t.incognito);
+      const checkedUrl = t.url;
+      const tabId = t.id;
+      void this.bridge
+        .checkUrlBlocked(checkedUrl)
+        .then((blocked) => {
+          const live = this.tabs.find((cur) => cur.id === tabId);
+          if (!live || live.url !== checkedUrl) return;
+          if (blocked && live.blockedUrl === null) {
+            this.updateTab(tabId, {
+              blockedUrl: unwrapViewSource(checkedUrl),
+              loading: false,
+              audible: false,
+            });
+            this.syncAndroidActiveTab();
+            this.notify();
+          } else if (!blocked && live.blockedUrl !== null) {
+            this.updateTab(tabId, {blockedUrl: null});
+            if (this.hostInfo.inlineWebview) {
+              this.inlineDriver?.navigate(tabId, checkedUrl);
+            } else {
+              this.bridge.nativeTabOpen(tabId, checkedUrl, live.incognito);
+            }
+            this.syncAndroidActiveTab();
+            this.notify();
           }
-          this.syncAndroidActiveTab();
-          this.notify();
-        }
-      });
+        })
+        .catch(() => {});
     }
 
     if (forceReloadAllCosmetics || changedCosmeticSites.size > 0) {
@@ -2796,65 +2840,72 @@ export class StoreController {
   /** Executes the user-confirmed lock action from the confirmation modal. */
   async executeConfirmedLock(action: LockActionSpec): Promise<void> {
     this.closeDialog();
-    if (action.op === 'web') {
-      await this.setWebBlocked(action.pattern, true);
-      this.showToast(`Blocked ${action.pattern}`);
-    } else if (action.op === 'path') {
-      await this.addPathRule(action.pattern);
-      if (action.listId && action.listId !== 'default') {
-        await this.assignFacetToList(`web:${action.pattern}`, action.listId);
-      }
-    } else if (action.op === 'app') {
-      await this.setAppBlocked(action.appId, true);
-      this.showToast('App blocked');
-    } else if (action.op === 'element') {
-      await this.setElementEnabled(action.id, true);
-    } else if (action.op === 'list-batch') {
-      for (const f of action.addFacets) {
-        if (f.startsWith('preset:')) {
-          const presetUrl = f.slice(7);
-          const preset = this.meta.blocklist_presets.find(
-            (p) => p.url === presetUrl,
-          );
-          await this.importBlocklist(
-            preset?.label ?? 'Imported blocklist',
-            presetUrl,
-            action.listId,
-          );
-          continue;
+    try {
+      if (action.op === 'web') {
+        await this.setWebBlocked(action.pattern, true);
+        this.showToast(`Blocked ${action.pattern}`);
+      } else if (action.op === 'path') {
+        await this.addPathRule(action.pattern);
+        if (action.listId && action.listId !== 'default') {
+          await this.assignFacetToList(`web:${action.pattern}`, action.listId);
         }
-        if (f.startsWith('import:')) {
-          const impId = f.slice(7);
-          if (this.snapshot?.pending_list_removals[impId] !== undefined) {
-            await this.bridge.cancelImportedListRemoval(impId);
+      } else if (action.op === 'app') {
+        await this.setAppBlocked(action.appId, true);
+        this.showToast('App blocked');
+      } else if (action.op === 'element') {
+        await this.setElementEnabled(action.id, true);
+      } else if (action.op === 'list-batch') {
+        for (const f of action.addFacets) {
+          if (f.startsWith('preset:')) {
+            const presetUrl = f.slice(7);
+            const preset = this.meta.blocklist_presets.find(
+              (p) => p.url === presetUrl,
+            );
+            await this.importBlocklist(
+              preset?.label ?? 'Imported blocklist',
+              presetUrl,
+              action.listId,
+            );
+            continue;
+          }
+          if (f.startsWith('import:')) {
+            const impId = f.slice(7);
+            if (this.snapshot?.pending_list_removals[impId] !== undefined) {
+              await this.bridge.cancelImportedListRemoval(impId);
+            }
+            await this.assignFacetToList(f, action.listId);
+            continue;
+          }
+          if (f.startsWith('web:')) {
+            const pattern = f.slice(4);
+            if (!this.snapshot?.blocked_web.includes(pattern)) {
+              if (pattern.includes('/')) {
+                await this.bridge.addUserRule(pattern);
+              } else {
+                await this.setWebBlocked(pattern, true);
+              }
+            }
+          } else if (
+            f.startsWith('elem:') &&
+            !this.snapshot?.enabled_elements.includes(f.slice(5))
+          ) {
+            await this.setElementEnabled(f.slice(5), true);
+          } else if (
+            f.startsWith('app:') &&
+            !this.snapshot?.blocked_apps.includes(f.slice(4))
+          ) {
+            await this.setAppBlocked(f.slice(4), true);
           }
           await this.assignFacetToList(f, action.listId);
-          continue;
         }
-        if (f.startsWith('web:')) {
-          const pattern = f.slice(4);
-          if (!this.snapshot?.blocked_web.includes(pattern)) {
-            if (pattern.includes('/')) {
-              await this.bridge.addUserRule(pattern);
-            } else {
-              await this.setWebBlocked(pattern, true);
-            }
-          }
-        } else if (
-          f.startsWith('elem:') &&
-          !this.snapshot?.enabled_elements.includes(f.slice(5))
-        ) {
-          await this.setElementEnabled(f.slice(5), true);
-        } else if (
-          f.startsWith('app:') &&
-          !this.snapshot?.blocked_apps.includes(f.slice(4))
-        ) {
-          await this.setAppBlocked(f.slice(4), true);
-        }
-        await this.assignFacetToList(f, action.listId);
+        this.cancelListRulePicker();
+        this.showToast('List saved');
       }
-      this.cancelListRulePicker();
-      this.showToast('List saved');
+    } catch (err) {
+      this.showToast(
+        err instanceof Error ? err.message : 'Failed to apply lock rule',
+      );
+      void this.refreshSnapshot().catch(() => {});
     }
   }
 
@@ -3056,10 +3107,17 @@ export class StoreController {
     windowRule: WindowRule | null,
     quotaMinutes: number | null,
   ): Promise<void> {
-    await this.bridge.requestWindow(key, windowRule);
-    const snap = await this.bridge.requestQuota(key, quotaMinutes);
-    this.applySnapshot(snap);
-    this.closeDialog();
+    try {
+      await this.bridge.requestWindow(key, windowRule);
+      const snap = await this.bridge.requestQuota(key, quotaMinutes);
+      this.applySnapshot(snap);
+      this.closeDialog();
+    } catch (err) {
+      this.showToast(
+        err instanceof Error ? err.message : 'Failed to save schedule',
+      );
+      void this.refreshSnapshot().catch(() => {});
+    }
   }
 
   async createList(name: string): Promise<void> {
@@ -3200,7 +3258,6 @@ export class StoreController {
     if (
       !this.tickInFlight &&
       !document.hidden &&
-      !this.isSecondaryWindow &&
       isHttpUrl(tab.url) &&
       tab.blockedUrl === null &&
       parseInternalPage(tab.url) === null &&
@@ -3218,8 +3275,9 @@ export class StoreController {
         .finally(() => {
           this.tickInFlight = false;
         });
-    } else if (this.isSecondaryWindow && this.tickCounter % 15 === 0) {
-      void this.refreshSnapshot();
+    }
+    if (this.isSecondaryWindow && this.tickCounter % 15 === 0) {
+      void this.refreshSnapshot().catch(() => {});
     }
 
     if (hasDuePendingAction(this.snapshot, this.nowMs)) {

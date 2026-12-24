@@ -99,6 +99,9 @@ class PersistentUnixClient {
 
   async request(targetPath, reqObj, timeoutMs = 3000) {
     await this.ensureConnected(targetPath);
+    if (!this.socket || this.socket.destroyed) {
+      throw new Error('daemon socket unavailable');
+    }
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         const idx = this.queue.findIndex((q) => q.timer === timer);
@@ -109,13 +112,22 @@ class PersistentUnixClient {
         this.reset();
         reject(new Error('daemon socket timeout'));
       }, timeoutMs);
-      this.queue.push({ resolve, reject, timer });
-      this.socket.write(`${JSON.stringify(reqObj)}\n`);
+      const entry = { resolve, reject, timer };
+      this.queue.push(entry);
+      try {
+        this.socket.write(`${JSON.stringify(reqObj)}\n`);
+      } catch (err) {
+        clearTimeout(timer);
+        const idx = this.queue.indexOf(entry);
+        if (idx !== -1) this.queue.splice(idx, 1);
+        this.reset();
+        reject(err);
+      }
     });
   }
 }
 
-export function fetchUrlText(targetUrl, timeoutMs = 15000) {
+export function fetchUrlText(targetUrl, timeoutMs = 15000, redirectsLeft = 5) {
   return new Promise((resolve, reject) => {
     const client = targetUrl.startsWith('https://') ? https : http;
     const req = client.get(
@@ -131,20 +143,28 @@ export function fetchUrlText(targetUrl, timeoutMs = 15000) {
           res.statusCode < 400 &&
           res.headers.location
         ) {
+          res.resume();
+          if (redirectsLeft <= 0) {
+            reject(new Error('Too many redirects'));
+            return;
+          }
           fetchUrlText(
             new URL(res.headers.location, targetUrl).toString(),
             timeoutMs,
+            redirectsLeft - 1,
           )
             .then(resolve)
             .catch(reject);
           return;
         }
         if (res.statusCode !== 200) {
+          res.resume();
           reject(new Error(`HTTP ${res.statusCode}`));
           return;
         }
         const chunks = [];
         res.on('data', (c) => chunks.push(c));
+        res.on('error', reject);
         res.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
       },
     );
@@ -229,12 +249,22 @@ export class DaemonConnectionManager {
     this.localSocketPath = null;
     this.cachedActiveTarget = null;
     this.cachedCosmeticScript = '';
+    this.sidecarStartPromise = null;
   }
 
-  async ensureLocalSidecar() {
+  ensureLocalSidecar() {
     if (this.localSocketPath && fs.existsSync(this.localSocketPath) && this.localProc) {
-      return this.localSocketPath;
+      return Promise.resolve(this.localSocketPath);
     }
+    if (!this.sidecarStartPromise) {
+      this.sidecarStartPromise = this.#startLocalSidecarOnce().finally(() => {
+        this.sidecarStartPromise = null;
+      });
+    }
+    return this.sidecarStartPromise;
+  }
+
+  async #startLocalSidecarOnce() {
     const bin = resolveDaemonBinary();
     if (!bin) {
       throw new Error('tst_daemon binary not found');

@@ -181,6 +181,14 @@ fn main() -> std::io::Result<()> {
             thread::sleep(Duration::from_secs(TICK_INTERVAL_SECS));
             if let Some(ppid) = parent_pid {
                 if !PathBuf::from(format!("/proc/{ppid}")).exists() {
+                    if let Ok(mut guard) = bg_state.lock() {
+                        guard.telemetry.flush_all(tst_core::time::now_ms());
+                        let _ = guard.telemetry.save_queue(&guard.telemetry_queue_path);
+                        if guard.usage_dirty {
+                            let _ = guard.store.save_to_file(&guard.state_path);
+                            guard.usage_dirty = false;
+                        }
+                    }
                     let _ = std::fs::remove_file(&bg_socket);
                     std::process::exit(0);
                 }
@@ -203,8 +211,10 @@ fn main() -> std::io::Result<()> {
                         guard.record_block_hit("daemon_enforcer", None, Some(killed_app));
                     }
                 }
-                if metered || matured {
+                let flush_dirty_usage = guard.usage_dirty && tick.is_multiple_of(3);
+                if metered || matured || flush_dirty_usage {
                     let _ = guard.store.save_to_file(&guard.state_path);
+                    guard.usage_dirty = false;
                 }
             }
             if !dev_sandbox && tick.is_multiple_of(REFRESH_CHECK_EVERY_TICKS) {

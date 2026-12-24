@@ -226,7 +226,9 @@ export class TstAppElement extends LitElement implements InlineWebviewDriver {
       this.store.tabContextMenu !== null ||
       this.store.navHistoryPopover !== null ||
       this.store.openBookmarkBarFolder !== null ||
-      this.store.dialog.kind !== 'none';
+      this.store.dialog.kind !== 'none' ||
+      this.store.onboardingGateStep !== null ||
+      (this.store.omniboxFocused && this.store.omniboxSuggestions.length > 0);
 
     const layoutKey = `${activeGuestId ?? 'none'}|${bounds ? `${bounds.x},${bounds.y},${bounds.width},${bounds.height}` : 'hidden'}|${occluded}`;
     if (!force && layoutKey === this.lastDevtoolsLayoutKey) {
@@ -426,7 +428,24 @@ export class TstAppElement extends LitElement implements InlineWebviewDriver {
 
     for (const tab of this.store.tabs) {
       let wv = this.webviewsByTabId.get(tab.id);
-      if (!wv && isNavigableWebUrl(tab.url) && tab.blockedUrl === null) {
+      const shouldHaveWebview =
+        isNavigableWebUrl(tab.url) &&
+        parseInternalPage(tab.url) === null &&
+        tab.blockedUrl === null;
+      if (wv && !shouldHaveWebview) {
+        // Tear down guest webview immediately when blocked or navigated to a tst:// page
+        // so blocked sites never keep playing audio/video in the background.
+        this.webviewsByTabId.delete(tab.id);
+        this.pendingWebviewUrls.delete(tab.id);
+        this.defaultWebviewUa.delete(tab.id);
+        this.lastFindQueries.delete(tab.id);
+        try {
+          wv.stop();
+        } catch {}
+        wv.remove();
+        wv = undefined;
+      }
+      if (!wv && shouldHaveWebview) {
         wv = document.createElement('webview') as ElectronWebviewElement;
         wv.className = 'cr-webview hidden-tab';
         wv.dataset['tabId'] = tab.id;
@@ -488,6 +507,10 @@ export class TstAppElement extends LitElement implements InlineWebviewDriver {
       } catch {}
     };
 
+    wv.addEventListener('did-attach', () => {
+      this.readyWebviews.add(wv);
+    });
+
     wv.addEventListener('dom-ready', () => {
       this.readyWebviews.add(wv);
       const queuedUrl = this.pendingWebviewUrls.get(tabId);
@@ -530,6 +553,7 @@ export class TstAppElement extends LitElement implements InlineWebviewDriver {
     });
 
     wv.addEventListener('did-fail-load', (ev: Event) => {
+      this.readyWebviews.add(wv);
       const detail = ev as unknown as {
         errorCode?: number;
         errorDescription?: string;
@@ -545,9 +569,44 @@ export class TstAppElement extends LitElement implements InlineWebviewDriver {
       ) {
         return;
       }
+      const failedUrl = detail.validatedURL || '';
+      if (detail.errorCode === -20 && failedUrl && isNavigableWebUrl(failedUrl)) {
+        void this.store.bridge
+          .checkUrlBlocked(failedUrl)
+          .then((blocked) => {
+            if (blocked) {
+              this.store.applyNativeTabEvent({
+                tabId,
+                url: failedUrl,
+                blockedUrl: unwrapViewSource(failedUrl),
+                networkError: null,
+                loading: false,
+                progress: 100,
+              });
+            } else {
+              this.store.applyNativeTabEvent({
+                tabId,
+                url: failedUrl,
+                loading: false,
+                progress: 100,
+                networkError: detail.errorDescription || 'ERR_BLOCKED_BY_CLIENT',
+              });
+            }
+          })
+          .catch(() => {
+            this.store.applyNativeTabEvent({
+              tabId,
+              url: failedUrl,
+              loading: false,
+              progress: 100,
+              networkError: detail.errorDescription || 'ERR_BLOCKED_BY_CLIENT',
+            });
+          });
+        return;
+      }
       this.store.applyNativeTabEvent({
         tabId,
-        url: detail.validatedURL || undefined,
+        url: failedUrl || undefined,
         loading: false,
         progress: 100,
         networkError: detail.errorDescription || 'ERR_CONNECTION_FAILED',
@@ -594,7 +653,12 @@ export class TstAppElement extends LitElement implements InlineWebviewDriver {
         this.store.applyNativeTabEvent({tabId, title});
         const tab = this.store.tabs.find((t) => t.id === tabId);
         if (tab && !tab.incognito && isHttpUrl(tab.url)) {
-          void this.store.bridge.addHistory(tab.url, title).catch(() => {});
+          void this.store.bridge
+            .addHistory(tab.url, title)
+            .then((snap) => {
+              this.store.snapshot = snap;
+            })
+            .catch(() => {});
         }
       }
     });
@@ -648,7 +712,12 @@ export class TstAppElement extends LitElement implements InlineWebviewDriver {
         liveTitle = (wv.getTitle() ?? '').trim();
       } catch {}
       if (!tab?.incognito && isHttpUrl(url)) {
-        void this.store.bridge.addHistory(url, liveTitle).catch(() => {});
+        void this.store.bridge
+          .addHistory(url, liveTitle)
+          .then((snap) => {
+            this.store.snapshot = snap;
+          })
+          .catch(() => {});
       }
       let canBack = false;
       let canFwd = false;
@@ -677,6 +746,7 @@ export class TstAppElement extends LitElement implements InlineWebviewDriver {
     }
     if (!this.readyWebviews.has(wv)) {
       this.pendingWebviewUrls.set(tabId, url);
+      wv.setAttribute('src', url);
       return;
     }
     this.pendingWebviewUrls.delete(tabId);
@@ -791,6 +861,9 @@ export class TstAppElement extends LitElement implements InlineWebviewDriver {
   };
 
   private readonly handleGlobalKeyDown = (e: KeyboardEvent): void => {
+    if (this.store.onboardingGateStep !== null) {
+      return;
+    }
     const ctrl = e.ctrlKey || e.metaKey;
     const keyLower = e.key.toLowerCase();
 
@@ -1076,6 +1149,7 @@ export class TstAppElement extends LitElement implements InlineWebviewDriver {
                     <select
                       class="cr-device-select compact"
                       aria-label="Viewport zoom"
+                      .value=${String(this.store.deviceZoom)}
                       @change=${(e: Event) => {
                         const raw = (e.target as HTMLSelectElement).value;
                         this.store.setDeviceZoom(

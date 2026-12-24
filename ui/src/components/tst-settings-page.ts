@@ -611,6 +611,7 @@ function renderSitePermissionsSettings(store: StoreController): TemplateResult {
             <select
               class="cr-perm-select"
               aria-label=${`Default ${perm.label} permission`}
+              .value=${val}
               @change=${(e: Event) =>
                 void store.setDefaultPermission(
                   perm.id,

@@ -4,6 +4,7 @@ use std::collections::{BTreeSet, HashSet};
 use std::fs;
 use std::io::{self, Write};
 use std::net::UdpSocket;
+use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::time::Duration;
@@ -47,6 +48,7 @@ pub struct LinuxEnforcer {
     pub nft_enabled: bool,
     nft_installed: bool,
     nft_lockdown: bool,
+    last_firewall_domains: Option<BTreeSet<String>>,
 }
 
 impl LinuxEnforcer {
@@ -58,6 +60,7 @@ impl LinuxEnforcer {
             nft_enabled: false,
             nft_installed: false,
             nft_lockdown: false,
+            last_firewall_domains: None,
         }
     }
 
@@ -136,15 +139,32 @@ impl LinuxEnforcer {
             kept.push_str(HOSTS_BEGIN);
             kept.push('\n');
             for domain in domains {
+                let d = domain.trim().trim_end_matches('.');
+                if d.is_empty()
+                    || !d
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-')
+                {
+                    continue;
+                }
                 kept.push_str("0.0.0.0 ");
-                kept.push_str(domain);
+                kept.push_str(d);
                 kept.push('\n');
                 kept.push_str("0.0.0.0 www.");
-                kept.push_str(domain);
+                kept.push_str(d);
                 kept.push('\n');
             }
             kept.push_str(HOSTS_END);
             kept.push('\n');
+        }
+        // Atomic write via sibling temp file (0644) to avoid transient empty `/etc/hosts` reads.
+        let tmp_path = path.with_file_name(".tst-hosts.tmp");
+        if fs::write(&tmp_path, &kept).is_ok() {
+            let _ = fs::set_permissions(&tmp_path, fs::Permissions::from_mode(0o644));
+            if fs::rename(&tmp_path, path).is_ok() {
+                return Ok(domains.len());
+            }
+            let _ = fs::remove_file(&tmp_path);
         }
         fs::write(path, kept)?;
         Ok(domains.len())
@@ -190,9 +210,14 @@ impl LinuxEnforcer {
         } else {
             String::new()
         };
-        let dot_rules = if lockdown {
-            "                 meta skuid != 0 tcp dport 853 reject\n\
-                 meta skuid != 0 udp dport 853 reject\n"
+        // `reject` is invalid in Linux `type nat` chains (-EOPNOTSUPP); place DoT port-853
+        // lockdown rules in a dedicated `type filter` output chain inside the same table.
+        let filter_chain = if lockdown {
+            "               chain filter_output {\n\
+                 type filter hook output priority filter; policy accept;\n\
+                 meta skuid != 0 tcp dport 853 reject\n\
+                 meta skuid != 0 udp dport 853 reject\n\
+               }\n"
         } else {
             ""
         };
@@ -205,8 +230,8 @@ impl LinuxEnforcer {
                  meta nfproto ipv4 meta skuid != 0 udp dport 53 redirect to :{dns_port}\n\
                  meta nfproto ipv4 meta skuid != 0 tcp dport 53 redirect to :{dns_port}\n\
 {ipv6_dns_rules}\
-{dot_rules}\
                }}\n\
+{filter_chain}\
              }}\n"
         );
         let Ok(mut child) = Command::new("nft")
@@ -263,37 +288,54 @@ impl PlatformEnforcer for LinuxEnforcer {
             }
         }
 
-        let mut dns_domains_loaded = 0;
+        let domains_changed = self
+            .last_firewall_domains
+            .as_ref()
+            .is_none_or(|prev| prev != &plan.firewall_domains);
+
+        let mut dns_domains_loaded = plan.firewall_domains.len();
         let mut nft_active = false;
         if let Some(ref dns) = self.dns_handle {
-            dns.update_domains(&plan.firewall_domains);
-            dns_domains_loaded = plan.firewall_domains.len();
+            if domains_changed {
+                dns.update_domains(&plan.firewall_domains);
+            }
             if self.nft_enabled && !self.dry_run {
                 let want_nft = !plan.firewall_domains.is_empty();
                 let dns_alive = want_nft && Self::probe_local_dns_alive(dns);
                 if want_nft && dns_alive {
-                    if !self.nft_installed || self.nft_lockdown != plan.firewall_lockdown {
-                        self.nft_installed = Self::apply_nft_redirect(
+                    if (!self.nft_installed || self.nft_lockdown != plan.firewall_lockdown)
+                        && Self::apply_nft_redirect(
                             dns.listen_addr().port(),
                             dns.ipv6_enabled(),
                             plan.firewall_lockdown,
-                        );
+                        )
+                    {
+                        self.nft_installed = true;
                         self.nft_lockdown = plan.firewall_lockdown;
                     }
                     nft_active = self.nft_installed;
-                } else if self.nft_installed {
+                } else if self.nft_installed || (!want_nft && domains_changed) {
                     // Either no firewall domains remain OR local DNS failed health probe -> fail-safe!
                     Self::clear_nft_redirect();
                     self.nft_installed = false;
                     self.nft_lockdown = false;
                 }
             }
+        } else {
+            dns_domains_loaded = 0;
         }
 
         let hosts_domains_written = match (&self.hosts_path, self.dry_run) {
-            (Some(path), false) => Self::update_hosts_file(path, &plan.firewall_domains)?,
+            (Some(path), false) if domains_changed => {
+                Self::update_hosts_file(path, &plan.firewall_domains)?
+            }
+            (Some(_), false) => plan.firewall_domains.len(),
             _ => 0,
         };
+
+        if domains_changed {
+            self.last_firewall_domains = Some(plan.firewall_domains.clone());
+        }
 
         Ok(EnforceReport {
             killed_pids: killed,

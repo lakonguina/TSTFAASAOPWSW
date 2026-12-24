@@ -322,7 +322,7 @@ const ANDROID_SYSTEM_PACKAGES: ReadonlySet<string> = new Set([
   'com.google.android.deskclock',
   'com.google.android.calculator',
   'com.google.android.calendar',
-  'com.google.android.GoogleCamera',
+  'com.google.android.googlecamera',
   'com.google.android.inputmethod.latin',
   'com.google.android.apps.restore',
   'com.google.android.apps.pixel.support',

@@ -17,14 +17,25 @@ object ApkInstaller {
         val installer = context.packageManager.packageInstaller
         val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL)
         val sessionId = installer.createSession(params)
-        installer.openSession(sessionId).use { session ->
-            apk.inputStream().use { input ->
-                session.openWrite("apk", 0, apk.length()).use { out ->
-                    input.copyTo(out)
-                    session.fsync(out)
+        var committed = false
+        try {
+            installer.openSession(sessionId).use { session ->
+                apk.inputStream().use { input ->
+                    session.openWrite("apk", 0, apk.length()).use { out ->
+                        input.copyTo(out)
+                        session.fsync(out)
+                    }
                 }
+                session.commit(resultSender(context, sessionId))
+                committed = true
             }
-            session.commit(resultSender(context, sessionId))
+        } catch (err: Exception) {
+            if (!committed) {
+                runCatching { installer.abandonSession(sessionId) }
+            }
+            throw err
+        } finally {
+            runCatching { apk.delete() }
         }
     }
 

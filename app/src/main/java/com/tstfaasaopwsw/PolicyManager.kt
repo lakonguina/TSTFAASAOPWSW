@@ -60,22 +60,27 @@ object PolicyManager {
             FirebaseCloud.recordInstantEventJson(context, evJson)
         }
         val nextWake = store.mature()
+        ElementHider.sync(store) // matured hide-rule disables take effect even without Device Owner
         val dpm = context.getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager
         val admin = AdminReceiver.componentName(context)
         val pkg = context.packageName
-        if (!dpm.isDeviceOwnerApp(pkg)) return notOwnerReport(pkg)
+        if (!dpm.isDeviceOwnerApp(pkg)) {
+            val wake = listOfNotNull(nextWake, store.nextWindowBoundaryMillis()).minOrNull()
+            PolicyAlarm.schedule(context, wake)
+            return notOwnerReport(pkg)
+        }
 
         val lines = mutableListOf<String>()
         if (!store.repaired) { // one-time orphan thaw after a reinstall
             OrphanRepair.run(dpm, admin, context.packageManager, store.blocked, pkg)
             store.markRepaired()
         }
-        foldAppUsage(context, store) // measure app foreground time into the shared list-quota counters
-        applyAppBlocks(dpm, admin, store, context, lines)
-        ElementHider.sync(store) // matured hide-rule disables take effect if the browser is live
+        val quotas = store.quotas()
+        foldAppUsage(context, store, quotas) // measure app foreground time into the shared list-quota counters
+        applyAppBlocks(dpm, admin, store, context, quotas, lines)
         FirewallPolicy.apply(context, true, lockdown = store.firewallLockdown) // filter always on
         hardenAndDefaultBrowser(dpm, admin, pkg, lines)
-        val wake = listOfNotNull(nextWake, store.nextWindowBoundaryMillis(), appQuotaWake(context, store)).minOrNull()
+        val wake = listOfNotNull(nextWake, store.nextWindowBoundaryMillis(), appQuotaWake(context, store, quotas)).minOrNull()
         PolicyAlarm.schedule(context, wake)
         if (wake != null) {
             val mins = ((wake - System.currentTimeMillis()) / 60_000L).coerceAtLeast(0)
@@ -94,15 +99,18 @@ object PolicyManager {
     // Each managed app: hidden (invisible) AND suspended (frozen), so a blocked app
     // can't be reopened. On unblock: the reverse.
     /** App packages whose daily minutes quota is set and already spent today (system-measured). */
-    private fun quotaExhaustedApps(context: Context, store: Store): Set<String> =
-        store.quotas().keys.filter { it.startsWith("app:") }.map { it.removePrefix("app:") }
-            .filter { pkg -> AppUsage.foregroundSecondsToday(context, pkg) >= (store.quotaFor(ScheduleKeys.app(pkg)) ?: 0) * 60L }
+    private fun quotaExhaustedApps(context: Context, quotas: Map<String, Int>): Set<String> =
+        quotas.entries.asSequence()
+            .filter { it.key.startsWith("app:") }
+            .map { it.key.removePrefix("app:") to it.value }
+            .filter { (pkg, limitMin) -> AppUsage.foregroundSecondsToday(context, pkg) >= limitMin * 60L }
+            .map { it.first }
             .toSet()
 
     /** Soonest instant an app or shared list-app quota runs out (to wake and freeze it), or null. */
-    private fun appQuotaWake(context: Context, store: Store): Long? =
-        store.quotas().keys.mapNotNull { key ->
-            val limit = (store.quotaFor(key) ?: return@mapNotNull null) * 60L
+    private fun appQuotaWake(context: Context, store: Store, quotas: Map<String, Int>): Long? =
+        quotas.entries.mapNotNull { (key, limitMin) ->
+            val limit = limitMin * 60L
             when {
                 key.startsWith("app:") -> {
                     val pkg = key.removePrefix("app:")
@@ -124,8 +132,8 @@ object PolicyManager {
      * Writes each quota-tracked app's system-measured foreground seconds today into the shared
      * usage counters (keyed `app:<pkg>`), covering both shared list quotas and standalone app quotas.
      */
-    private fun foldAppUsage(context: Context, store: Store) {
-        val standaloneApps = store.quotas().keys
+    private fun foldAppUsage(context: Context, store: Store, quotas: Map<String, Int>) {
+        val standaloneApps = quotas.keys
             .filter { it.startsWith("app:") }
             .map { it.removePrefix("app:") }
         for (pkg in (store.quotaListAppPackages() + standaloneApps).distinct()) {
@@ -134,7 +142,12 @@ object PolicyManager {
     }
 
     private fun applyAppBlocks(
-        dpm: DevicePolicyManager, admin: ComponentName, store: Store, context: Context, lines: MutableList<String>,
+        dpm: DevicePolicyManager,
+        admin: ComponentName,
+        store: Store,
+        context: Context,
+        quotas: Map<String, Int>,
+        lines: MutableList<String>,
     ) {
         val protectedPkgs = setOfNotNull(
             context.packageName,
@@ -142,8 +155,8 @@ object PolicyManager {
             "com.google.android.webview",
             "com.android.webview",
         )
-        val quotaApps = store.quotas().keys.filter { it.startsWith("app:") }.map { it.removePrefix("app:") }.toSet()
-        val blocked = (store.effectiveBlockedApps() + quotaExhaustedApps(context, store)) - protectedPkgs
+        val quotaApps = quotas.keys.filter { it.startsWith("app:") }.map { it.removePrefix("app:") }.toSet()
+        val blocked = (store.effectiveBlockedApps() + quotaExhaustedApps(context, quotas)) - protectedPkgs
         for (p in store.known + store.windowedAppPackages() + quotaApps + store.allAppFacets()) {
             if (p in protectedPkgs) continue
             if (p in blocked) {

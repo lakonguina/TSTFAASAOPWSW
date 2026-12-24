@@ -32,8 +32,18 @@ pub fn running_process_names() -> HashSet<String> {
     names
 }
 
-/// Collects lowercased `comm` and `exe` basename for a single `/proc/<pid>` directory.
+/// Collects lowercased `comm` and `exe` basename for a single `/proc/<pid>` directory,
+/// skipping zombie (`Z`) and dead (`X`) processes so unreaped processes never drain quotas.
 pub fn collect_pid_names(proc_dir: &Path, out: &mut HashSet<String>) {
+    if let Ok(stat) = fs::read_to_string(proc_dir.join("stat")) {
+        if let Some(after_comm) = stat.rsplit_once(')').map(|(_, rest)| rest.trim_start()) {
+            if let Some(state_ch) = after_comm.chars().next() {
+                if state_ch == 'Z' || state_ch == 'X' {
+                    return;
+                }
+            }
+        }
+    }
     if let Ok(comm) = fs::read_to_string(proc_dir.join("comm")) {
         let trimmed = comm.trim().to_ascii_lowercase();
         if !trimmed.is_empty() {

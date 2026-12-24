@@ -210,6 +210,7 @@ export function renderSitePopover(store: StoreController): TemplateResult {
               <select
                 class="cr-perm-select"
                 aria-label=${`${label} permission for ${domain}`}
+                .value=${currentVal}
                 @change=${(e: Event) => {
                   const val = (e.target as HTMLSelectElement)
                     .value as SitePermissionDecision;

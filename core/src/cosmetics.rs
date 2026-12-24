@@ -65,7 +65,7 @@ pub fn build_cosmetic_script(
         "(function(){\n\
          if (window.__tstCosmeticsApplied) return;\n\
          window.__tstCosmeticsApplied = true;\n\
-         const __tstHost = (location.hostname || '').toLowerCase();\n\
+         const __tstHost = (location.hostname || '').toLowerCase().replace(/\\.+$/, '');\n\
          function __tstMatch(site) {\n\
            if (__tstHost === site || __tstHost.endsWith('.' + site)) return true;\n\
            if (site === 'x.com' && (__tstHost === 'twitter.com' || __tstHost.endsWith('.twitter.com'))) return true;\n\

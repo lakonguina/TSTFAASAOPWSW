@@ -6,10 +6,11 @@ const SINK_IPS: &[&str] = &["0.0.0.0", "127.0.0.1", "::1", "::"];
 
 /// Walks a host up its labels (`a.b.c` -> `a.b.c`, `b.c`, `c`) testing each against `set`.
 pub fn suffix_match(host: &str, set: &HashSet<String>) -> bool {
-    if set.is_empty() || host.is_empty() {
+    let clean = host.trim().trim_end_matches('.');
+    if set.is_empty() || clean.is_empty() {
         return false;
     }
-    let mut h = host;
+    let mut h = clean;
     loop {
         if set.contains(h) {
             return true;
@@ -23,10 +24,11 @@ pub fn suffix_match(host: &str, set: &HashSet<String>) -> bool {
 
 /// Zero-allocation suffix lookup directly over a `BTreeSet<String>`.
 pub fn suffix_match_btree(host: &str, set: &BTreeSet<String>) -> bool {
-    if set.is_empty() || host.is_empty() {
+    let clean = host.trim().trim_end_matches('.');
+    if set.is_empty() || clean.is_empty() {
         return false;
     }
-    let mut h = host;
+    let mut h = clean;
     loop {
         if set.contains(h) {
             return true;
@@ -39,8 +41,8 @@ pub fn suffix_match_btree(host: &str, set: &BTreeSet<String>) -> bool {
 }
 
 /// Parses a hosts-file / domain-list blocklist into bare lowercase domains.
-/// Handles `0.0.0.0 domain`, `127.0.0.1 domain`, `::1 domain` and bare `domain` lines;
-/// drops comments (`#`), blanks and `localhost`. Accepts only entries containing a dot.
+/// Handles `0.0.0.0 domain1 domain2`, `127.0.0.1 domain`, `::1 domain` and bare `domain` lines;
+/// drops comments (`#`), blanks, and `localhost` entries. Accepts only valid multi-label hosts.
 pub fn parse_blocklist(text: &str) -> HashSet<String> {
     let mut out = HashSet::new();
     for raw in text.lines() {
@@ -49,24 +51,34 @@ pub fn parse_blocklist(text: &str) -> HashSet<String> {
             continue;
         }
         let mut parts = line.split_whitespace();
-        let first = match parts.next() {
-            Some(p) => p,
-            None => continue,
+        let Some(first) = parts.next() else {
+            continue;
         };
-        let second = parts.next();
-        let domain_raw = if let Some(s) = second {
+        let rest: Vec<&str> = parts.collect();
+        let candidates: Vec<&str> = if !rest.is_empty() {
             if SINK_IPS.contains(&first) {
-                s
+                rest
             } else {
                 continue;
             }
         } else {
-            first
+            vec![first]
         };
-        let lower = domain_raw.to_ascii_lowercase();
-        let domain = lower.strip_prefix("www.").unwrap_or(&lower);
-        if domain.contains('.') && domain != "localhost" && !domain.starts_with("0.0.0.0") {
-            out.insert(domain.to_string());
+        for domain_raw in candidates {
+            let lower = domain_raw.trim_end_matches('.').to_ascii_lowercase();
+            let domain = lower.strip_prefix("www.").unwrap_or(&lower);
+            if domain.len() >= 3
+                && domain.contains('.')
+                && !domain.starts_with('.')
+                && domain != "localhost"
+                && domain != "localhost.localdomain"
+                && !domain.starts_with("0.0.0.0")
+                && domain
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-')
+            {
+                out.insert(domain.to_string());
+            }
         }
     }
     out

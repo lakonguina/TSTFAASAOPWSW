@@ -42,7 +42,7 @@ object ImportedLists {
     fun seedBuiltins(context: Context) {
         val store = Store.get(context)
         if (runCatching { store.core.seedBuiltinBlocklists() }.getOrDefault(false)) {
-            PolicyManager.reconcile(context)
+            PolicyManager.reconcileAsync(context)
         }
     }
 
@@ -53,9 +53,10 @@ object ImportedLists {
         for (list in store.ruleLists().filter { it.imported }) {
             val url = list.sourceUrl ?: continue
             if (now - store.lastRefresh(list.id) < REFRESH_INTERVAL_MS) continue
-            store.markRefreshed(list.id)
-            val domains = Downloads.getText(url)?.let { parseBlocklist(it) } ?: continue
+            val text = Downloads.getText(url) ?: continue
+            val domains = parseBlocklist(text)
             if (domains.isEmpty()) continue
+            store.markRefreshed(list.id)
             if (domains != store.importDomains(list.id)) {
                 store.setImportDomains(list.id, domains)
                 changed = true

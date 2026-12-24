@@ -112,6 +112,14 @@ fn run_command_with_timeout(bin: &str, args: &[&str], timeout: Duration) -> Opti
         .stderr(Stdio::null())
         .spawn()
         .ok()?;
+    // Drain stdout on a helper thread so outputs > 64 KiB never block child exit on full pipe.
+    let stdout_handle = child.stdout.take().map(|mut pipe| {
+        thread::spawn(move || {
+            let mut buf = String::new();
+            let _ = pipe.read_to_string(&mut buf);
+            buf
+        })
+    });
     let deadline = Instant::now() + timeout;
     loop {
         match child.try_wait() {
@@ -119,11 +127,9 @@ fn run_command_with_timeout(bin: &str, args: &[&str], timeout: Duration) -> Opti
                 if !status.success() {
                     return None;
                 }
-                let mut buf = String::new();
-                if let Some(mut out) = child.stdout.take() {
-                    let _ = out.read_to_string(&mut buf);
-                }
-                return Some(buf);
+                return stdout_handle
+                    .and_then(|h| h.join().ok())
+                    .or_else(|| Some(String::new()));
             }
             Ok(None) => {
                 if Instant::now() >= deadline {
@@ -182,7 +188,7 @@ pub fn probe_loginctl_locked() -> Option<bool> {
         let Some(sid) = line.split_whitespace().next() else {
             continue;
         };
-        let body = run_command_with_timeout(
+        let Some(body) = run_command_with_timeout(
             "loginctl",
             &[
                 "show-session",
@@ -195,7 +201,9 @@ pub fn probe_loginctl_locked() -> Option<bool> {
                 "LockedHint",
             ],
             CMD_TIMEOUT,
-        )?;
+        ) else {
+            continue;
+        };
         let is_active = body.lines().any(|l| l.trim() == "Active=yes");
         let is_graphical = body
             .lines()

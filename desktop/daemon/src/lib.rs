@@ -12,12 +12,12 @@ pub mod usage;
 
 use serde::{Deserialize, Serialize};
 use std::fs;
-use std::io::{self, BufRead, BufReader, Write};
+use std::io::{self, BufRead, BufReader, Read, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use std::time::UNIX_EPOCH;
+use std::time::{Duration, UNIX_EPOCH};
 
 use tst_core::telemetry::{
     block_hit_event, rule_change_from_matured, rule_change_from_rpc, ActivityKind,
@@ -66,6 +66,7 @@ pub struct DaemonState {
     pub telemetry_focus_path: Option<PathBuf>,
     pub telemetry_timezone: String,
     pub context_collector: LinuxContextCollector,
+    pub usage_dirty: bool,
     last_client_sample_ms: i64,
     last_bg_sample_ms: i64,
     last_focus_mtime_ms: u128,
@@ -122,6 +123,7 @@ impl DaemonState {
             telemetry_focus_path: focus_path,
             telemetry_timezone: timezone,
             context_collector: LinuxContextCollector::new(),
+            usage_dirty: false,
             last_client_sample_ms: 0,
             last_bg_sample_ms: 0,
             last_focus_mtime_ms: 0,
@@ -321,11 +323,16 @@ impl DaemonState {
                 // Pure 1-second quota ticks are persisted by the daemon's 15s background
                 // loop unless a quota boundary just tripped (`policy_changed`), avoiding
                 // synchronous multi-MB JSON disk writes every second during media playback.
-                if outcome.mutated && (!is_tick || outcome.policy_changed) {
-                    if let Err(e) = self.store.save_to_file(&self.state_path) {
-                        return Response::Core(CoreRpcResponse::Error {
-                            message: format!("failed to persist state: {e}"),
-                        });
+                if outcome.mutated {
+                    if !is_tick || outcome.policy_changed {
+                        self.usage_dirty = false;
+                        if let Err(e) = self.store.save_to_file(&self.state_path) {
+                            return Response::Core(CoreRpcResponse::Error {
+                                message: format!("failed to persist state: {e}"),
+                            });
+                        }
+                    } else {
+                        self.usage_dirty = true;
                     }
                 }
                 Response::Core(outcome.response)
@@ -417,17 +424,9 @@ impl DaemonState {
                 }
                 if !device_id.trim().is_empty() && device_id.trim() != self.telemetry.device_id() {
                     self.telemetry.flush_all(now_ms);
-                    let mut next = ActivityTracker::new(
-                        device_id.trim().to_string(),
-                        ActivityPlatform::Linux,
-                        config.clone(),
-                    );
-                    let _ = self.telemetry.save_queue(&self.telemetry_queue_path);
-                    let _ = next.load_queue(&self.telemetry_queue_path);
-                    self.telemetry = next;
-                } else {
-                    self.telemetry.set_config(config, now_ms);
+                    self.telemetry.set_device_id(device_id.trim().to_string());
                 }
+                self.telemetry.set_config(config, now_ms);
                 self.save_telemetry_meta();
                 let _ = self.telemetry.save_queue(&self.telemetry_queue_path);
                 DaemonControlResponse::TelemetryStatus {
@@ -499,11 +498,22 @@ impl DaemonState {
     }
 }
 
+const MAX_IPC_LINE_BYTES: u64 = 1_048_576;
+
 pub fn handle_connection(stream: UnixStream, state: Arc<Mutex<DaemonState>>) -> io::Result<()> {
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(60)));
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(15)));
     let mut writer = stream.try_clone()?;
-    let reader = BufReader::new(stream);
-    for line in reader.lines() {
-        let line = line?;
+    let mut reader = BufReader::new(stream);
+    let mut line = String::new();
+    loop {
+        line.clear();
+        let n = (&mut reader)
+            .take(MAX_IPC_LINE_BYTES)
+            .read_line(&mut line)?;
+        if n == 0 {
+            break;
+        }
         if line.trim().is_empty() {
             continue;
         }
