@@ -750,7 +750,14 @@ export class TstAppElement extends LitElement implements InlineWebviewDriver {
       return;
     }
     this.pendingWebviewUrls.delete(tabId);
-    void wv.loadURL(url).catch(() => {});
+    void wv.loadURL(url).catch((err: unknown) => {
+      const errno = (err as {errno?: number} | null)?.errno;
+      if (errno === -3) return;
+      try {
+        wv.stop();
+        void wv.loadURL(url).catch(() => {});
+      } catch {}
+    });
   }
 
   navAction(
@@ -1004,7 +1011,7 @@ export class TstAppElement extends LitElement implements InlineWebviewDriver {
       this.store.tabContextMenu !== null ||
       this.store.navHistoryPopover !== null ||
       this.store.openBookmarkBarFolder !== null ||
-      this.store.omniboxFocused;
+      (this.store.omniboxFocused && this.store.omniboxSuggestions.length > 0);
 
     const showDockedDevtools =
       !isMobile &&
@@ -1067,13 +1074,13 @@ export class TstAppElement extends LitElement implements InlineWebviewDriver {
           const droppedText = (
             dt.getData('text/uri-list') || dt.getData('text/plain')
           ).trim();
-          if (droppedText) {
-            const firstUrl = droppedText.split('\n')[0];
-            const claimed = await this.store.bridge.claimDraggedTab(firstUrl);
-            if (claimed && claimed.sourceWindowToken !== this.store.windowToken) {
-              await this.store.acceptDroppedTab(claimed);
-              return;
-            }
+          const firstUrl = droppedText ? droppedText.split('\n')[0].trim() : '';
+          const claimed = await this.store.bridge.claimDraggedTab(firstUrl);
+          if (claimed && claimed.sourceWindowToken !== this.store.windowToken) {
+            await this.store.acceptDroppedTab(claimed);
+            return;
+          }
+          if (firstUrl) {
             void this.store.openTab(firstUrl, true);
           }
         }}

@@ -746,18 +746,31 @@ html[data-resolved-scheme='dark'] .cr-menu-item.cr-menu-update {
 }
 
 .cr-suggestion-row {
+  position: relative;
   display: flex;
   align-items: center;
   gap: 12px;
   width: 100%;
-  padding: 8px 12px;
+  padding: 7px 14px 7px 12px;
   border-radius: 10px;
   text-align: left;
+  transition: background-color 80ms ease;
 }
 
 .cr-suggestion-row:hover,
 .cr-suggestion-row.selected {
   background: var(--cr-icon-hover);
+}
+
+.cr-suggestion-row.selected::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 7px;
+  bottom: 7px;
+  width: 3px;
+  border-radius: 0 3px 3px 0;
+  background: var(--cr-primary);
 }
 
 .cr-suggestion-icon {
@@ -769,6 +782,11 @@ html[data-resolved-scheme='dark'] .cr-menu-item.cr-menu-update {
   place-items: center;
   color: var(--cr-text-secondary);
   flex-shrink: 0;
+}
+
+.cr-suggestion-icon.has-favicon {
+  background: var(--cr-surface);
+  border: 1px solid var(--cr-border);
 }
 
 .cr-suggestion-favicon {

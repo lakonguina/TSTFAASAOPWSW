@@ -147,6 +147,7 @@ export interface HostBridge {
     readonly title: string;
     readonly pinned: boolean;
     readonly incognito: boolean;
+    readonly tabCount: number;
   }): void;
   claimDraggedTab(url: string): Promise<{
     readonly sourceWindowToken: string;
@@ -549,6 +550,7 @@ abstract class BaseHostBridge implements HostBridge {
     readonly title: string;
     readonly pinned: boolean;
     readonly incognito: boolean;
+    readonly tabCount: number;
   }): void {}
   claimDraggedTab(_url: string): Promise<{
     readonly sourceWindowToken: string;
@@ -825,6 +827,7 @@ class ElectronHostBridge extends BaseHostBridge {
     readonly title: string;
     readonly pinned: boolean;
     readonly incognito: boolean;
+    readonly tabCount: number;
   }): void {
     this.bridge.send?.('tab_drag_start', payload);
   }

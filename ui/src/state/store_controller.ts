@@ -780,6 +780,27 @@ export class StoreController {
 
     this.initialized = true;
     this.notify();
+    if (parseInternalPage(this.activeTab.url) === 'newtab') {
+      this.focusOmniboxInput();
+    }
+  }
+
+  focusOmniboxInput(): void {
+    if (
+      this.hostInfo.platform !== 'desktop' ||
+      this.onboardingGateStep !== null
+    ) {
+      return;
+    }
+    window.requestAnimationFrame(() => {
+      const input = document.getElementById(
+        'cr-omnibox-input',
+      ) as HTMLInputElement | null;
+      if (input) {
+        input.focus();
+        input.select();
+      }
+    });
   }
 
   private applyCloudStatus(status: CloudAccountStatus | null): void {
@@ -1231,6 +1252,10 @@ export class StoreController {
     this.reportOpenTabsForTelemetry();
     this.notify();
 
+    if (activate && parseInternalPage(url) === 'newtab') {
+      this.focusOmniboxInput();
+    }
+
     if (isNavigableWebUrl(url)) {
       const blocked = await this.bridge
         .checkUrlBlocked(url, !incognito)
@@ -1485,6 +1510,11 @@ export class StoreController {
         void this.bridge.saveTabs([NEW_TAB_URL], 0).catch(() => {});
       }
       void this.bridge.windowClose();
+      window.setTimeout(() => {
+        if (this.tabs.length === 0) {
+          void this.bridge.windowClose();
+        }
+      }, 120);
       return;
     }
     this.tabs = remaining;
@@ -2176,10 +2206,13 @@ export class StoreController {
     localItems.push({
       kind: isUrl ? 'navigate' : 'search',
       label: q,
-      secondary: isUrl ? 'Open website' : searchLabel,
+      secondary: isUrl ? hostOf(q) || 'Open website' : searchLabel,
       value: q,
     });
     seen.add(q.toLowerCase());
+
+    const formatCleanSecondary = (rawUrl: string): string =>
+      displayOmniboxUrl(rawUrl).replace(/^https?:\/\//i, '').replace(/\/$/, '');
 
     const internalRoutes: ReadonlyArray<{
       readonly label: string;
@@ -2235,17 +2268,23 @@ export class StoreController {
     }
 
     if (this.snapshot) {
-      for (const bm of this.snapshot.bookmarks) {
+      const sortedBookmarks = [...this.snapshot.bookmarks].sort((a, b) => {
+        const aHost = hostOf(a.url).startsWith(lower) ? 0 : 1;
+        const bHost = hostOf(b.url).startsWith(lower) ? 0 : 1;
+        return aHost - bHost;
+      });
+      for (const bm of sortedBookmarks) {
         if (
           (bm.url.toLowerCase().includes(lower) ||
             bm.title.toLowerCase().includes(lower)) &&
           !seen.has(bm.url.toLowerCase())
         ) {
           seen.add(bm.url.toLowerCase());
+          const cleanUrl = formatCleanSecondary(bm.url);
           localItems.push({
             kind: 'bookmark',
-            label: bm.title || displayOmniboxUrl(bm.url),
-            secondary: displayOmniboxUrl(bm.url),
+            label: bm.title || cleanUrl,
+            secondary: cleanUrl,
             value: bm.url,
           });
         }
@@ -2261,14 +2300,19 @@ export class StoreController {
               title: '',
               visited_ms: 0,
             }));
-      for (const entry of historyEntries) {
+      const sortedHistory = [...historyEntries].sort((a, b) => {
+        const aHost = hostOf(a.url).startsWith(lower) ? 0 : 1;
+        const bHost = hostOf(b.url).startsWith(lower) ? 0 : 1;
+        return aHost - bHost;
+      });
+      for (const entry of sortedHistory) {
         const key = entry.url.toLowerCase();
         if (
           !seen.has(key) &&
           (key.includes(lower) || entry.title.toLowerCase().includes(lower))
         ) {
           seen.add(key);
-          const cleanUrl = displayOmniboxUrl(entry.url);
+          const cleanUrl = formatCleanSecondary(entry.url);
           localItems.push({
             kind: 'history',
             label: entry.title.trim() || cleanUrl,

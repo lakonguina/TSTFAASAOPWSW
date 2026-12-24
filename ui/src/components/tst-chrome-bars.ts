@@ -82,14 +82,20 @@ async function handleCrossWindowTabDrop(
     await store.acceptDroppedTab(direct, beforeTabId);
     return;
   }
-  const plainUrl = e.dataTransfer?.getData('text/plain')?.trim() || '';
-  if (!plainUrl || store.draggingTabId !== null) {
+  if (store.draggingTabId !== null) {
     return;
   }
-  e.preventDefault();
-  e.stopPropagation();
+  const plainUrl = (
+    e.dataTransfer?.getData('text/uri-list') ||
+    e.dataTransfer?.getData('text/plain') ||
+    ''
+  )
+    .split('\n')[0]
+    .trim();
   const claimed = await store.bridge.claimDraggedTab(plainUrl);
   if (claimed && claimed.sourceWindowToken !== store.windowToken) {
+    e.preventDefault();
+    e.stopPropagation();
     await store.acceptDroppedTab(claimed, beforeTabId);
   }
 }
@@ -105,9 +111,17 @@ export function renderDesktopTabStrip(store: StoreController): TemplateResult {
       }}
       @dragover=${(e: DragEvent) => {
         const types = e.dataTransfer?.types;
-        if (types && (types.includes(TAB_DRAG_MIME) || types.includes('text/plain'))) {
+        if (
+          store.draggingTabId === null ||
+          (types &&
+            (types.includes(TAB_DRAG_MIME) ||
+              types.includes('text/plain') ||
+              types.includes('text/uri-list')))
+        ) {
           e.preventDefault();
-          e.dataTransfer.dropEffect = 'move';
+          if (e.dataTransfer) {
+            e.dataTransfer.dropEffect = 'move';
+          }
         }
       }}
       @drop=${(e: DragEvent) => {
@@ -260,6 +274,7 @@ function renderDesktopTab(
           title: tab.title,
           pinned: tab.pinned,
           incognito: tab.incognito,
+          tabCount: store.tabs.length,
         });
         if (e.dataTransfer) {
           e.dataTransfer.effectAllowed = 'move';
@@ -672,6 +687,11 @@ export function renderChromeToolbar(store: StoreController): TemplateResult {
               const input = e.currentTarget as HTMLInputElement;
               queueMicrotask(() => input.select());
             }}
+            @blur=${() => {
+              if (store.omniboxFocused) {
+                store.setOmniboxFocus(false);
+              }
+            }}
             @input=${(e: Event) =>
               store.setOmniboxDraft((e.target as HTMLInputElement).value)}
             @keydown=${(e: KeyboardEvent) => {
@@ -687,10 +707,13 @@ export function renderChromeToolbar(store: StoreController): TemplateResult {
                 (e.currentTarget as HTMLInputElement).blur();
               } else if (e.key === 'Enter') {
                 e.preventDefault();
+                const inputEl = e.currentTarget as HTMLInputElement;
                 const picked =
-                  store.omniboxSuggestions[store.omniboxSelectedIndex];
-                const target = picked ? picked.value : store.omniboxDraft;
-                (e.currentTarget as HTMLInputElement).blur();
+                  store.omniboxSelectedIndex > 0
+                    ? store.omniboxSuggestions[store.omniboxSelectedIndex]
+                    : undefined;
+                const target = picked ? picked.value : inputEl.value;
+                inputEl.blur();
                 void store.navigateActiveTab(target);
               }
             }}
@@ -858,17 +881,19 @@ function renderSuggestionsDropdown(store: StoreController): TemplateResult {
   };
 
   const renderLeadingIcon = (s: OmniboxSuggestion): TemplateResult => {
-    const showFavicon =
+    const fav =
       (s.kind === 'bookmark' || s.kind === 'history' || s.kind === 'navigate') &&
-      isHttpUrl(s.value);
-    if (!showFavicon) {
+      Boolean(hostOf(s.value))
+        ? faviconUrl(s.value)
+        : '';
+    if (!fav) {
       return html`<span class="cr-suggestion-icon">${fallbackIconFor(s)}</span>`;
     }
     return html`
       <span class="cr-suggestion-icon has-favicon">
         <img
           class="cr-suggestion-favicon"
-          src=${faviconUrl(s.value)}
+          src=${fav}
           alt=""
           @load=${(e: Event) => {
             const img = e.currentTarget as HTMLImageElement;

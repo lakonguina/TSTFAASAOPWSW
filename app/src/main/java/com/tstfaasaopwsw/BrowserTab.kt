@@ -539,6 +539,16 @@ internal class BrowserTab(
                 )
             }
 
+            override fun onJsBeforeUnload(
+                view: WebView?,
+                url: String?,
+                message: String?,
+                result: JsResult?,
+            ): Boolean {
+                result?.confirm()
+                return true
+            }
+
             override fun onJsAlert(
                 view: WebView?,
                 url: String?,

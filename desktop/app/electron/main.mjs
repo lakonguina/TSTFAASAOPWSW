@@ -742,16 +742,18 @@ async function configurePartitionSession(
 }
 
 async function configureBrowserSession() {
-  let proxyUrl = null;
-  for (const sock of systemCandidateSockets()) {
-    const resp = await probeSocketOnce(sock, { op: 'get_proxy_info' }, 600);
-    if (resp && resp.status === 'proxy_info' && resp.proxy_url) {
-      proxyUrl = resp.proxy_url;
-      break;
+  const discoverProxy = async () => {
+    for (const sock of systemCandidateSockets()) {
+      const resp = await probeSocketOnce(sock, { op: 'get_proxy_info' }, 600);
+      if (resp && resp.status === 'proxy_info' && resp.proxy_url) {
+        return resp.proxy_url;
+      }
     }
-  }
+    return null;
+  };
+  const proxyUrl = await discoverProxy();
 
-  await Promise.all([
+  const [mainSession, incSession] = await Promise.all([
     configurePartitionSession(WEBVIEW_PARTITION, {
       isIncognito: false,
       proxyUrl,
@@ -761,6 +763,22 @@ async function configureBrowserSession() {
       proxyUrl,
     }),
   ]);
+
+  // If tst_daemon was mid-restart at Electron launch, retry once after 1.5s so controlled
+  // domains (e.g. youtube.com in /etc/hosts) always route cleanly through the exempt proxy.
+  if (!proxyUrl && !isDev) {
+    setTimeout(() => {
+      void discoverProxy().then((lateProxy) => {
+        if (!lateProxy) return;
+        const cfg = {
+          proxyRules: lateProxy,
+          proxyBypassRules: 'localhost,127.0.0.1,::1',
+        };
+        void mainSession.setProxy(cfg).catch(() => {});
+        void incSession.setProxy(cfg).catch(() => {});
+      });
+    }, 1500);
+  }
 }
 
 async function saveGuestPageAs(contents) {
@@ -968,6 +986,11 @@ function attachGuestWebContentsHandlers() {
     });
     contents.on('will-redirect', (ev, url) => {
       guardNavigation(ev, url);
+    });
+    // Allow explicit omnibox navigations and tab closes to leave sites like music.youtube.com
+    // that register `beforeunload` handlers (Electron otherwise cancels `loadURL` silently).
+    contents.on('will-prevent-unload', (ev) => {
+      ev.preventDefault();
     });
 
     contents.on('enter-html-full-screen', () => {
@@ -1892,40 +1915,88 @@ function registerIpcHandlers() {
     },
   );
   let activeDraggedTab = null;
-  ipcMain.on('tst:tab_drag_start', (_event, payload = {}) => {
+  const windowByToken = new Map();
+  const forceCloseWindowSafe = (win) => {
+    if (!win || win.isDestroyed()) return;
+    win.__tstClosing = true;
+    try {
+      win.close();
+    } catch {}
+    // On Linux X11/Wayland, a `win.close()` invoked while a native DnD loop unwinds can be
+    // silently ignored; ensure the emptied single-tab window is actually destroyed.
+    setTimeout(() => {
+      if (win && !win.isDestroyed() && win.__tstClosing) {
+        try {
+          win.destroy();
+        } catch {}
+      }
+    }, 140);
+  };
+  const normalizeDragUrl = (u) => String(u || '').trim().replace(/\/+$/, '');
+  ipcMain.on('tst:tab_drag_start', (event, payload = {}) => {
     if (payload && payload.sourceWindowToken && payload.tabId) {
+      const sourceWin = ownerWindowFor(event.sender);
+      const token = String(payload.sourceWindowToken);
+      if (sourceWin && !sourceWin.isDestroyed()) {
+        windowByToken.set(token, sourceWin);
+        sourceWin.once('closed', () => {
+          if (windowByToken.get(token) === sourceWin) {
+            windowByToken.delete(token);
+          }
+        });
+      }
       activeDraggedTab = {
-        sourceWindowToken: String(payload.sourceWindowToken),
+        sourceWindowToken: token,
+        sourceWinId: sourceWin ? sourceWin.id : null,
         tabId: String(payload.tabId),
         url: String(payload.url || ''),
         title: String(payload.title || ''),
         pinned: Boolean(payload.pinned),
         incognito: Boolean(payload.incognito),
+        tabCount: Number(payload.tabCount || 0),
         tsMs: Date.now(),
       };
     }
   });
-  ipcMain.handle('tst:claim_dragged_tab', (_event, { url } = {}) => {
+  ipcMain.handle('tst:claim_dragged_tab', (event, { url } = {}) => {
     if (!activeDraggedTab || Date.now() - activeDraggedTab.tsMs > 20_000) {
       activeDraggedTab = null;
       return null;
     }
-    if (url && activeDraggedTab.url && String(url) !== activeDraggedTab.url) {
+    const callerWin = ownerWindowFor(event.sender);
+    if (
+      callerWin &&
+      activeDraggedTab.sourceWinId !== null &&
+      callerWin.id === activeDraggedTab.sourceWinId
+    ) {
       return null;
     }
-    const found = activeDraggedTab;
-    activeDraggedTab = null;
+    const reqUrl = normalizeDragUrl(url);
+    const dragUrl = normalizeDragUrl(activeDraggedTab.url);
+    if (reqUrl && dragUrl && reqUrl !== dragUrl) {
+      return null;
+    }
+    const found = { ...activeDraggedTab };
     return found;
   });
   ipcMain.handle(
     'tst:complete_tab_transfer',
     (_event, { sourceWindowToken, tabId } = {}) => {
+      const token = String(sourceWindowToken || '');
+      const wasLastTabInSource =
+        activeDraggedTab &&
+        activeDraggedTab.sourceWindowToken === token &&
+        activeDraggedTab.tabCount === 1;
+      const sourceWin = windowByToken.get(token) || null;
       activeDraggedTab = null;
-      if (sourceWindowToken && tabId) {
+      if (token && tabId) {
         broadcastUiEvent('browser:tab-transferred-out', {
-          sourceWindowToken: String(sourceWindowToken),
+          sourceWindowToken: token,
           tabId: String(tabId),
         });
+      }
+      if (wasLastTabInSource && sourceWin && !sourceWin.isDestroyed()) {
+        setTimeout(() => forceCloseWindowSafe(sourceWin), 80);
       }
     },
   );
@@ -1962,9 +2033,12 @@ function registerIpcHandlers() {
     sendToWindow(win, 'browser:fullscreen', { fullscreen: next });
     return next;
   });
-  ipcMain.handle('tst:window_close', (event) =>
-    ownerWindowFor(event.sender)?.close(),
-  );
+  ipcMain.handle('tst:window_close', (event) => {
+    const win = ownerWindowFor(event.sender);
+    if (win && !win.isDestroyed()) {
+      forceCloseWindowSafe(win);
+    }
+  });
 
   // Cloud Account (Google Sign-In), Cross-Device Activity Telemetry & System Browser Status
   ipcMain.handle('tst:cloud_get_status', () => cloudManager?.getStatus() ?? null);
