@@ -24,30 +24,30 @@ html[data-resolved-scheme='light'] {
   --dorabora-top-inset: env(safe-area-inset-top, 0px);
   --dorabora-bottom-inset: env(safe-area-inset-bottom, 0px);
 
-  /* Sage / Emerald Calm (Light — Google Digital Wellbeing) */
-  --cr-tabstrip-bg: #d7e3dc;
-  --cr-toolbar-bg: #f9fcfa;
-  --cr-omnibox-bg: #e7f0ea;
-  --cr-omnibox-hover: #dde9e2;
+  /* Dorabora Default — Warm Terracotta (Light) */
+  --cr-tabstrip-bg: #eaded8;
+  --cr-toolbar-bg: #fffaf8;
+  --cr-omnibox-bg: #f5ebe6;
+  --cr-omnibox-hover: #ede0da;
   --cr-omnibox-focus-bg: #ffffff;
-  --cr-surface: #f2f7f4;
+  --cr-surface: #faf5f2;
   --cr-card-bg: #ffffff;
-  --cr-card-hover: #edf5f0;
+  --cr-card-hover: #f7efe9;
   --cr-elevated-bg: #ffffff;
-  --cr-border: #cddbd2;
-  --cr-divider: #dfe9e2;
-  --cr-text-primary: #18201c;
-  --cr-text-secondary: #414d46;
-  --cr-text-muted: #6c7a72;
-  --cr-primary: #146c43;
-  --cr-primary-hover: #0e5534;
+  --cr-border: #e0d1ca;
+  --cr-divider: #eee3dd;
+  --cr-text-primary: #221815;
+  --cr-text-secondary: #57453e;
+  --cr-text-muted: #7d6860;
+  --cr-primary: #9c4327;
+  --cr-primary-hover: #7d321a;
   --cr-on-primary: #ffffff;
-  --cr-primary-tonal: #c6e7d3;
-  --cr-on-primary-tonal: #072716;
+  --cr-primary-tonal: #ffdbd0;
+  --cr-on-primary-tonal: #390c00;
   --cr-danger: #b3261e;
   --cr-danger-tonal: #f9dedc;
-  --cr-success: #146c43;
-  --cr-success-tonal: #c6e7d3;
+  --cr-success: #9c4327;
+  --cr-success-tonal: #ffdbd0;
   --cr-warning-tonal: #fdecc8;
   --cr-on-warning: #6e3d00;
   --cr-icon-hover: rgba(20, 44, 32, 0.08);
@@ -60,30 +60,30 @@ html[data-resolved-scheme='light'] {
 html[data-resolved-scheme='dark'][data-theme-seed='sage'],
 html[data-resolved-scheme='dark'] {
   color-scheme: dark;
-  /* Sage / Emerald Calm (Dark — Google Digital Wellbeing) */
-  --cr-tabstrip-bg: #141a17;
-  --cr-toolbar-bg: #1f2723;
-  --cr-omnibox-bg: #161d19;
-  --cr-omnibox-hover: #1c2520;
-  --cr-omnibox-focus-bg: #161d19;
-  --cr-surface: #171e1a;
-  --cr-card-bg: #212a25;
-  --cr-card-hover: #28332d;
-  --cr-elevated-bg: #232d27;
-  --cr-border: #35433b;
-  --cr-divider: #2b3730;
-  --cr-text-primary: #e1e8e4;
-  --cr-text-secondary: #bfc9c3;
-  --cr-text-muted: #88958e;
-  --cr-primary: #80d6a3;
-  --cr-primary-hover: #9be2b8;
-  --cr-on-primary: #05381e;
-  --cr-primary-tonal: #164e32;
-  --cr-on-primary-tonal: #c6e7d3;
+  /* Dorabora Default — Warm Terracotta (Dark) */
+  --cr-tabstrip-bg: #1e1816;
+  --cr-toolbar-bg: #2b2320;
+  --cr-omnibox-bg: #211a18;
+  --cr-omnibox-hover: #29201e;
+  --cr-omnibox-focus-bg: #211a18;
+  --cr-surface: #201a18;
+  --cr-card-bg: #2c2421;
+  --cr-card-hover: #362c28;
+  --cr-elevated-bg: #2e2623;
+  --cr-border: #473b36;
+  --cr-divider: #392f2b;
+  --cr-text-primary: #f1dfd9;
+  --cr-text-secondary: #d5c2bc;
+  --cr-text-muted: #9e8c86;
+  --cr-primary: #ffb59e;
+  --cr-primary-hover: #ffcfc0;
+  --cr-on-primary: #5c1904;
+  --cr-primary-tonal: #733421;
+  --cr-on-primary-tonal: #ffdbd0;
   --cr-danger: #f2b8b5;
   --cr-danger-tonal: #601410;
-  --cr-success: #80d6a3;
-  --cr-success-tonal: #164e32;
+  --cr-success: #ffb59e;
+  --cr-success-tonal: #733421;
   --cr-warning-tonal: #4d3506;
   --cr-on-warning: #ffdf9e;
   --cr-icon-hover: rgba(225, 232, 228, 0.08);
@@ -658,8 +658,8 @@ dorabora-app {
   height: 28px;
   padding: 0 11px;
   border-radius: 999px;
-  background: #146c43;
-  color: #ffffff;
+  background: var(--cr-primary);
+  color: var(--cr-on-primary);
   font-size: 12px;
   font-weight: 600;
   flex-shrink: 0;
@@ -676,12 +676,12 @@ dorabora-app {
 }
 
 .cr-menu-item.cr-menu-update {
-  color: #146c43;
+  color: var(--cr-primary);
   font-weight: 600;
 }
 
 html[data-resolved-scheme='dark'] .cr-menu-item.cr-menu-update {
-  color: #81c995;
+  color: var(--cr-primary);
 }
 
 .cr-star-btn {
@@ -1669,13 +1669,13 @@ html[data-android-transparent='true'] .cr-viewport {
 }
 
 .cr-icon-tile.indigo {
-  background: rgba(103, 80, 164, 0.14);
-  color: #6750a4;
+  background: rgba(156, 67, 39, 0.12);
+  color: #8f3c22;
 }
 
 html[data-resolved-scheme='dark'] .cr-icon-tile.indigo {
-  background: rgba(208, 188, 255, 0.18);
-  color: #eaddff;
+  background: rgba(255, 181, 158, 0.18);
+  color: #ffdbd0;
 }
 
 .cr-icon-tile.surface {
@@ -2618,7 +2618,7 @@ html[data-resolved-scheme='light'] .cr-viewport.is-device-emulated {
 }
 
 .cr-legend-dot.secondary {
-  background: #188038;
+  background: #d4886a;
 }
 
 .cr-chart-empty {
@@ -2735,7 +2735,7 @@ html[data-resolved-scheme='light'] .cr-viewport.is-device-emulated {
 }
 
 .cr-chart-seg.secondary {
-  background: #188038;
+  background: #d4886a;
 }
 
 .cr-chart-xaxis {

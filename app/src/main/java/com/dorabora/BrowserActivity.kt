@@ -66,7 +66,7 @@ class BrowserActivity : ComponentActivity() {
     @Volatile private var isActivityForeground: Boolean = false
     private var activeNativeTabId: String? = null
     private var overlayExpanded: Boolean = true
-    private var themeSurfaceColor: Int = Color.parseColor("#F2F7F4")
+    private var themeSurfaceColor: Int = Color.parseColor("#FAF5F2")
     private var themeIsDark: Boolean = false
     private var statusBarInsetPx: Int = 0
     private var gestureBottomInsetPx: Int = 0
@@ -139,7 +139,7 @@ class BrowserActivity : ComponentActivity() {
         pendingLaunchUrl = extractExternalUrl(intent)
 
         rootLayout = FrameLayout(this).apply {
-            setBackgroundColor(Color.parseColor("#F2F7F4"))
+            setBackgroundColor(Color.parseColor("#FAF5F2"))
         }
         contentContainer = FrameLayout(this)
         rootLayout.addView(
