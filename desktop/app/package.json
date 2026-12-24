@@ -3,7 +3,7 @@
   "productName": "Dorabora",
   "desktopName": "dorabora.desktop",
   "private": true,
-  "version": "0.8.1",
+  "version": "0.8.2",
   "description": "Self-commitment browser and app/domain blocker powered by Chromium and Rust",
   "homepage": "https://github.com/lakonguina/dorabora",
   "author": "lakonguina <laury.akonguina@icloud.com>",

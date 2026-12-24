@@ -167,41 +167,41 @@ html[data-resolved-scheme='dark'][data-theme-seed='lavender'] {
   --cr-on-primary-tonal: #eaddff;
 }
 
-/* Dorabora Signature — Terre & Bleu Ciel (Bora Bora) */
+/* Dorabora Signature — Pure Material 3 Terracotta */
 html[data-resolved-scheme='light'][data-theme-seed='terracotta'] {
-  --cr-tabstrip-bg: #eaded7;
-  --cr-toolbar-bg: #fffaf7;
-  --cr-omnibox-bg: #f4ebe5;
-  --cr-omnibox-hover: #ece0d8;
-  --cr-surface: #faf6f3;
+  --cr-tabstrip-bg: #eaded8;
+  --cr-toolbar-bg: #fffaf8;
+  --cr-omnibox-bg: #f5ebe6;
+  --cr-omnibox-hover: #ede0da;
+  --cr-surface: #faf5f2;
   --cr-card-bg: #ffffff;
-  --cr-card-hover: #f5eee9;
-  --cr-border: #dfd1c8;
-  --cr-divider: #ede2db;
-  --cr-primary: #733a26;
-  --cr-primary-hover: #5c2d1d;
+  --cr-card-hover: #f7efe9;
+  --cr-border: #e0d1ca;
+  --cr-divider: #eee3dd;
+  --cr-primary: #9c4327;
+  --cr-primary-hover: #7d321a;
   --cr-on-primary: #ffffff;
-  --cr-primary-tonal: #d9f0ff;
-  --cr-on-primary-tonal: #0c3554;
+  --cr-primary-tonal: #ffdbd0;
+  --cr-on-primary-tonal: #390c00;
 }
 
 html[data-resolved-scheme='dark'][data-theme-seed='terracotta'] {
-  --cr-tabstrip-bg: #1d1614;
-  --cr-toolbar-bg: #29201d;
-  --cr-omnibox-bg: #201816;
-  --cr-omnibox-hover: #291f1c;
-  --cr-omnibox-focus-bg: #201816;
-  --cr-surface: #1e1715;
-  --cr-card-bg: #2a211e;
-  --cr-card-hover: #352a26;
-  --cr-elevated-bg: #2d2320;
-  --cr-border: #473832;
-  --cr-divider: #382c27;
-  --cr-primary: #9bd7ff;
-  --cr-primary-hover: #bae4ff;
-  --cr-on-primary: #0a2d47;
-  --cr-primary-tonal: #733a26;
-  --cr-on-primary-tonal: #dff3ff;
+  --cr-tabstrip-bg: #1e1816;
+  --cr-toolbar-bg: #2b2320;
+  --cr-omnibox-bg: #211a18;
+  --cr-omnibox-hover: #29201e;
+  --cr-omnibox-focus-bg: #211a18;
+  --cr-surface: #201a18;
+  --cr-card-bg: #2c2421;
+  --cr-card-hover: #362c28;
+  --cr-elevated-bg: #2e2623;
+  --cr-border: #473b36;
+  --cr-divider: #392f2b;
+  --cr-primary: #ffb59e;
+  --cr-primary-hover: #ffcfc0;
+  --cr-on-primary: #5c1904;
+  --cr-primary-tonal: #733421;
+  --cr-on-primary-tonal: #ffdbd0;
 }
 
 *,
