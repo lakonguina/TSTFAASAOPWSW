@@ -5,18 +5,24 @@
 //! idempotent cloud sync, and bounded offline persistence.
 
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
 use std::fs;
 use std::io;
 use std::path::Path;
 
-pub const TELEMETRY_SCHEMA_VERSION: u32 = 1;
+use crate::model::{PendingAction, PendingKind};
+use crate::rpc::CoreRpcRequest;
+use crate::store::{schedule_key_of, schedule_target_of};
+
+pub const TELEMETRY_SCHEMA_VERSION: u32 = 2;
 pub const MAX_QUEUED_EVENTS: usize = 5_000;
 pub const MAX_SEGMENT_MS: i64 = 15 * 60 * 1_000; // Flush long sessions every 15 minutes
 pub const MAX_SAMPLE_GAP_MS: i64 = 90_000; // Treat >90s gap (sleep/suspend) as a new session
 const MAX_PATH_CHARS: usize = 256;
 const MAX_TITLE_CHARS: usize = 120;
+const MAX_CONTEXT_JSON_BYTES: usize = 2048;
+const MAX_RECENT_DEDUPS: usize = 256;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -26,10 +32,29 @@ pub enum ActivityPlatform {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
+#[serde(rename_all = "snake_case")]
 pub enum ActivityKind {
     App,
     Web,
+    RuleChange,
+    BlockHit,
+    Unlock,
+    Notification,
+    ProposalDecision,
+}
+
+impl ActivityKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ActivityKind::App => "app",
+            ActivityKind::Web => "web",
+            ActivityKind::RuleChange => "rule_change",
+            ActivityKind::BlockHit => "block_hit",
+            ActivityKind::Unlock => "unlock",
+            ActivityKind::Notification => "notification",
+            ActivityKind::ProposalDecision => "proposal_decision",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -37,6 +62,17 @@ pub enum ActivityKind {
 pub enum ActivityState {
     Active,
     Open,
+    Event,
+}
+
+impl ActivityState {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ActivityState::Active => "active",
+            ActivityState::Open => "open",
+            ActivityState::Event => "event",
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -104,7 +140,7 @@ pub struct AppSample {
     pub app_label: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TabSample {
     pub url: String,
@@ -112,10 +148,16 @@ pub struct TabSample {
     pub title: Option<String>,
     #[serde(default)]
     pub incognito: bool,
+    /// Origin host of the navigation (e.g. `google.com`) or `"direct"` when typed/bookmarked.
+    #[serde(default)]
+    pub referrer_host: Option<String>,
+    /// True while audio/video is actively playing in this tab.
+    #[serde(default)]
+    pub audible: bool,
 }
 
 /// Periodic point-in-time snapshot reported by the OS host (Desktop Electron/daemon or Android).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct ActivitySample {
     #[serde(default)]
@@ -130,6 +172,33 @@ pub struct ActivitySample {
     pub active_tab: Option<TabSample>,
     #[serde(default)]
     pub open_tabs: Vec<TabSample>,
+    /// Canonical device context snapshot (`network`, `power`, `audio`, `location`, `workspace`).
+    #[serde(default)]
+    pub context: Option<Value>,
+}
+
+/// Zero-duration instant behavioral event (`rule_change`, `block_hit`, `unlock`, `notification`,
+/// or `proposal_decision`) emitted into the same append-only BigQuery log.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InstantEventInput {
+    pub kind: ActivityKind,
+    #[serde(default)]
+    pub timezone: String,
+    #[serde(default)]
+    pub app_id: Option<String>,
+    #[serde(default)]
+    pub app_label: Option<String>,
+    #[serde(default)]
+    pub host: Option<String>,
+    #[serde(default)]
+    pub path: Option<String>,
+    #[serde(default = "default_extra")]
+    pub extra: Value,
+    #[serde(default)]
+    pub dedup_key: Option<String>,
+    #[serde(default)]
+    pub dedup_window_ms: Option<i64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -137,6 +206,8 @@ pub struct SanitizedWebTarget {
     pub host: String,
     pub path: String,
     pub page_title: Option<String>,
+    pub referrer_host: Option<String>,
+    pub audible: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -155,6 +226,9 @@ struct OpenSegment {
     timezone: String,
     app_label: Option<String>,
     page_title: Option<String>,
+    referrer_host: Option<String>,
+    audible: bool,
+    context: Option<Value>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -163,8 +237,8 @@ struct PersistedQueue {
     events: VecDeque<ActivityEvent>,
 }
 
-/// Coalesces periodic OS/browser samples into clean, sanitized, hour-bounded [ActivityEvent]s
-/// stored in a bounded offline ring buffer until acknowledged by the cloud ingestion API.
+/// Coalesces periodic OS/browser samples and instant behavioral events into clean, sanitized,
+/// hour-bounded [ActivityEvent]s stored in a bounded offline ring buffer until acknowledged.
 #[derive(Debug)]
 pub struct ActivityTracker {
     device_id: String,
@@ -173,6 +247,7 @@ pub struct ActivityTracker {
     open_segments: BTreeMap<SegmentKey, OpenSegment>,
     queue: VecDeque<ActivityEvent>,
     last_sample_ms: Option<i64>,
+    recent_dedups: BTreeMap<String, i64>,
 }
 
 impl ActivityTracker {
@@ -184,6 +259,17 @@ impl ActivityTracker {
             open_segments: BTreeMap::new(),
             queue: VecDeque::new(),
             last_sample_ms: None,
+            recent_dedups: BTreeMap::new(),
+        }
+    }
+
+    pub fn device_id(&self) -> &str {
+        &self.device_id
+    }
+
+    pub fn set_device_id(&mut self, device_id: String) {
+        if !device_id.trim().is_empty() {
+            self.device_id = device_id.trim().to_string();
         }
     }
 
@@ -271,8 +357,16 @@ impl ActivityTracker {
         } else {
             truncate_chars(sample.timezone.trim(), 64)
         };
+        let sanitized_ctx = sample.context.as_ref().and_then(sanitize_context_value);
 
-        let mut present: BTreeMap<SegmentKey, (Option<String>, Option<String>)> = BTreeMap::new();
+        struct PresentMeta {
+            app_label: Option<String>,
+            page_title: Option<String>,
+            referrer_host: Option<String>,
+            audible: bool,
+        }
+
+        let mut present: BTreeMap<SegmentKey, PresentMeta> = BTreeMap::new();
 
         // 1. Single active focus invariant (only when user is not idle):
         // At any instant on one device, a human has AT MOST ONE active focus target.
@@ -292,7 +386,15 @@ impl ActivityTracker {
                     host: Some(target.host),
                     path: Some(target.path),
                 };
-                present.insert(key, (None, target.page_title));
+                present.insert(
+                    key,
+                    PresentMeta {
+                        app_label: None,
+                        page_title: target.page_title,
+                        referrer_host: target.referrer_host,
+                        audible: target.audible,
+                    },
+                );
             } else if let Some(ref app) = sample.active_app {
                 if let Some(clean_id) = sanitize_app_id(&app.app_id) {
                     let key = SegmentKey {
@@ -307,7 +409,15 @@ impl ActivityTracker {
                         .as_deref()
                         .map(|s| truncate_chars(s.trim(), 120))
                         .filter(|s| !s.is_empty());
-                    present.insert(key, (label, None));
+                    present.insert(
+                        key,
+                        PresentMeta {
+                            app_label: label,
+                            page_title: None,
+                            referrer_host: None,
+                            audible: false,
+                        },
+                    );
                 }
             }
         }
@@ -327,7 +437,12 @@ impl ActivityTracker {
                     .as_deref()
                     .map(|s| truncate_chars(s.trim(), 120))
                     .filter(|s| !s.is_empty());
-                present.entry(key).or_insert((label, None));
+                present.entry(key).or_insert(PresentMeta {
+                    app_label: label,
+                    page_title: None,
+                    referrer_host: None,
+                    audible: false,
+                });
             }
         }
 
@@ -341,7 +456,12 @@ impl ActivityTracker {
                     host: Some(target.host),
                     path: Some(target.path),
                 };
-                present.entry(key).or_insert((None, target.page_title));
+                present.entry(key).or_insert(PresentMeta {
+                    app_label: None,
+                    page_title: target.page_title,
+                    referrer_host: target.referrer_host,
+                    audible: target.audible,
+                });
             }
         }
 
@@ -360,7 +480,7 @@ impl ActivityTracker {
 
         // Update continuing segments (splitting cleanly at UTC clock-hour or MAX_SEGMENT_MS)
         // and open new segments for newly present targets.
-        for (key, (app_label, page_title)) in present {
+        for (key, meta) in present {
             if let Some(seg) = self.open_segments.get_mut(&key) {
                 let crossed_hour = hour_bucket(seg.started_at_ms) != hour_bucket(now_ms);
                 let reached_cap = now_ms - seg.started_at_ms >= MAX_SEGMENT_MS;
@@ -374,20 +494,34 @@ impl ActivityTracker {
                     seg.started_at_ms = split_at;
                     seg.last_seen_ms = now_ms;
                     seg.timezone = tz.clone();
-                    if app_label.is_some() {
-                        seg.app_label = app_label;
+                    if meta.app_label.is_some() {
+                        seg.app_label = meta.app_label;
                     }
-                    if page_title.is_some() {
-                        seg.page_title = page_title;
+                    if meta.page_title.is_some() {
+                        seg.page_title = meta.page_title;
+                    }
+                    if meta.referrer_host.is_some() && seg.referrer_host.is_none() {
+                        seg.referrer_host = meta.referrer_host;
+                    }
+                    seg.audible |= meta.audible;
+                    if sanitized_ctx.is_some() {
+                        seg.context = sanitized_ctx.clone();
                     }
                     self.emit_segment(&key, &finished, split_at);
                 } else {
                     seg.last_seen_ms = now_ms;
-                    if app_label.is_some() {
-                        seg.app_label = app_label;
+                    if meta.app_label.is_some() {
+                        seg.app_label = meta.app_label;
                     }
-                    if page_title.is_some() {
-                        seg.page_title = page_title;
+                    if meta.page_title.is_some() {
+                        seg.page_title = meta.page_title;
+                    }
+                    if meta.referrer_host.is_some() && seg.referrer_host.is_none() {
+                        seg.referrer_host = meta.referrer_host;
+                    }
+                    seg.audible |= meta.audible;
+                    if sanitized_ctx.is_some() {
+                        seg.context = sanitized_ctx.clone();
                     }
                 }
             } else {
@@ -397,14 +531,96 @@ impl ActivityTracker {
                         started_at_ms: now_ms,
                         last_seen_ms: now_ms,
                         timezone: tz.clone(),
-                        app_label,
-                        page_title,
+                        app_label: meta.app_label,
+                        page_title: meta.page_title,
+                        referrer_host: meta.referrer_host,
+                        audible: meta.audible,
+                        context: sanitized_ctx.clone(),
                     },
                 );
             }
         }
 
         self.queue.len().saturating_sub(before_queue)
+    }
+
+    /// Appends a zero-duration behavioral event (`rule_change`, `block_hit`, `unlock`,
+    /// `notification`, or `proposal_decision`) with optional burst deduplication.
+    /// Returns `true` when the event was accepted into the offline queue.
+    pub fn record_instant_event(&mut self, now_ms: i64, input: &InstantEventInput) -> bool {
+        if !self.config.enabled {
+            return false;
+        }
+        if matches!(input.kind, ActivityKind::App | ActivityKind::Web) {
+            return false;
+        }
+        if let (Some(key), Some(window_ms)) = (&input.dedup_key, input.dedup_window_ms) {
+            if window_ms > 0 {
+                if let Some(&prev_ms) = self.recent_dedups.get(key) {
+                    if now_ms >= prev_ms && now_ms - prev_ms < window_ms {
+                        return false;
+                    }
+                }
+                if self.recent_dedups.len() >= MAX_RECENT_DEDUPS {
+                    self.recent_dedups.clear();
+                }
+                self.recent_dedups.insert(key.clone(), now_ms);
+            }
+        }
+
+        let tz = if input.timezone.trim().is_empty() {
+            "UTC".to_string()
+        } else {
+            truncate_chars(input.timezone.trim(), 64)
+        };
+        let app_id = input.app_id.as_deref().and_then(sanitize_app_id);
+        let app_label = input
+            .app_label
+            .as_deref()
+            .map(|s| truncate_chars(s.trim(), 120))
+            .filter(|s| !s.is_empty());
+        let host = input
+            .host
+            .as_deref()
+            .and_then(|h| sanitize_host_only(h, &self.config));
+        let path = input
+            .path
+            .as_deref()
+            .map(|p| truncate_chars(p.trim(), MAX_PATH_CHARS))
+            .filter(|p| !p.is_empty());
+        let extra = sanitize_extra_value(&input.extra);
+
+        let salt = input.dedup_key.as_deref().unwrap_or("");
+        let event_id = deterministic_event_id(
+            &self.device_id,
+            now_ms,
+            input.kind,
+            ActivityState::Event,
+            app_id.as_deref().unwrap_or(salt),
+            host.as_deref().unwrap_or(""),
+            path.as_deref().unwrap_or(""),
+        );
+
+        let event = ActivityEvent {
+            event_id,
+            schema_version: TELEMETRY_SCHEMA_VERSION,
+            device_id: self.device_id.clone(),
+            platform: self.platform,
+            kind: input.kind,
+            state: ActivityState::Event,
+            started_at_ms: now_ms,
+            ended_at_ms: now_ms,
+            duration_sec: 0,
+            timezone: tz,
+            app_id,
+            app_label,
+            host,
+            path,
+            page_title: None,
+            extra,
+        };
+        self.push_event(event);
+        true
     }
 
     /// Flushes all open segments up to `now_ms` (e.g. on clean shutdown or sync tick),
@@ -457,6 +673,19 @@ impl ActivityTracker {
                     key.host.as_deref().unwrap_or(""),
                     key.path.as_deref().unwrap_or(""),
                 );
+                let mut extra_map = Map::new();
+                if let Some(ref ctx) = seg.context {
+                    extra_map.insert("ctx".to_string(), ctx.clone());
+                }
+                if key.kind == ActivityKind::Web {
+                    if let Some(ref ref_host) = seg.referrer_host {
+                        extra_map
+                            .insert("referrerHost".to_string(), Value::String(ref_host.clone()));
+                    }
+                    if seg.audible {
+                        extra_map.insert("audible".to_string(), Value::Bool(true));
+                    }
+                }
                 let event = ActivityEvent {
                     event_id,
                     schema_version: TELEMETRY_SCHEMA_VERSION,
@@ -473,7 +702,7 @@ impl ActivityTracker {
                     host: key.host.clone(),
                     path: key.path.clone(),
                     page_title: seg.page_title.clone(),
-                    extra: default_extra(),
+                    extra: Value::Object(extra_map),
                 };
                 self.push_event(event);
             }
@@ -556,11 +785,369 @@ pub fn sanitize_web_target(
         None
     };
 
+    let referrer_host = sanitize_referrer_host(tab.referrer_host.as_deref());
+
     Some(SanitizedWebTarget {
         host,
         path: clean_path,
         page_title,
+        referrer_host,
+        audible: tab.audible,
     })
+}
+
+/// Normalizes a navigation referrer to lowercase host-only (`google.com`), `"direct"`,
+/// or `"local"` for private/loopback origins so zero query tokens or local IPs leak.
+pub fn sanitize_referrer_host(raw: Option<&str>) -> Option<String> {
+    let trimmed = raw?.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if trimmed.eq_ignore_ascii_case("direct") {
+        return Some("direct".to_string());
+    }
+    let without_scheme = trimmed
+        .strip_prefix("https://")
+        .or_else(|| trimmed.strip_prefix("http://"))
+        .unwrap_or(trimmed);
+    let authority_end = without_scheme
+        .find(['/', '?', '#'])
+        .unwrap_or(without_scheme.len());
+    let authority = &without_scheme[..authority_end];
+    let host_port = authority.rsplit('@').next().unwrap_or(authority);
+    let host_raw = if host_port.starts_with('[') {
+        host_port
+            .split(']')
+            .next()
+            .unwrap_or("")
+            .trim_start_matches('[')
+    } else {
+        host_port.split(':').next().unwrap_or("")
+    };
+    let host = host_raw.trim().trim_end_matches('.').to_ascii_lowercase();
+    if host.is_empty() {
+        return None;
+    }
+    if is_private_host(&host) {
+        return Some("local".to_string());
+    }
+    Some(truncate_chars(&host, 128))
+}
+
+fn sanitize_host_only(raw: &str, config: &TelemetryConfig) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let without_scheme = trimmed
+        .strip_prefix("https://")
+        .or_else(|| trimmed.strip_prefix("http://"))
+        .unwrap_or(trimmed);
+    let authority_end = without_scheme
+        .find(['/', '?', '#'])
+        .unwrap_or(without_scheme.len());
+    let host = without_scheme[..authority_end]
+        .rsplit('@')
+        .next()
+        .unwrap_or("")
+        .split(':')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .trim_end_matches('.')
+        .to_ascii_lowercase();
+    if host.is_empty()
+        || is_private_host(&host)
+        || is_excluded_host(&host, &config.excluded_domains)
+    {
+        return None;
+    }
+    Some(truncate_chars(&host, 255))
+}
+
+fn sanitize_context_value(ctx: &Value) -> Option<Value> {
+    if !ctx.is_object() {
+        return None;
+    }
+    let serialized = serde_json::to_string(ctx).ok()?;
+    if serialized.len() <= MAX_CONTEXT_JSON_BYTES {
+        Some(ctx.clone())
+    } else {
+        None
+    }
+}
+
+fn sanitize_extra_value(extra: &Value) -> Value {
+    if !extra.is_object() {
+        return default_extra();
+    }
+    match serde_json::to_string(extra) {
+        Ok(s) if s.len() <= MAX_CONTEXT_JSON_BYTES * 2 => extra.clone(),
+        _ => default_extra(),
+    }
+}
+
+/// Extracts a canonical `rule_change` instant event from a domain [`CoreRpcRequest`],
+/// shared identically between Linux (`tst_daemon`) and Android (`CoreStore`).
+pub fn rule_change_from_rpc(req: &CoreRpcRequest, timezone: &str) -> Option<InstantEventInput> {
+    let (action, target, host, app_id, mut rule_meta) = match req {
+        CoreRpcRequest::BlockApp { app_id } => (
+            "block_app",
+            app_id.clone(),
+            None,
+            Some(app_id.clone()),
+            json!({}),
+        ),
+        CoreRpcRequest::UnblockApp { app_id } => (
+            "unblock_app_requested",
+            app_id.clone(),
+            None,
+            Some(app_id.clone()),
+            json!({}),
+        ),
+        CoreRpcRequest::BlockWeb { pattern } => (
+            "block_web",
+            pattern.clone(),
+            Some(pattern.clone()),
+            None,
+            json!({}),
+        ),
+        CoreRpcRequest::UnblockWeb { pattern } => (
+            "unblock_web_requested",
+            pattern.clone(),
+            Some(pattern.clone()),
+            None,
+            json!({}),
+        ),
+        CoreRpcRequest::AddUserRule { pattern } => (
+            "add_user_rule",
+            pattern.clone(),
+            Some(pattern.clone()),
+            None,
+            json!({}),
+        ),
+        CoreRpcRequest::DeleteUserRule { pattern } => (
+            "delete_user_rule_requested",
+            pattern.clone(),
+            Some(pattern.clone()),
+            None,
+            json!({}),
+        ),
+        CoreRpcRequest::EnableElement { id } => (
+            "enable_element",
+            id.clone(),
+            id.split('|').next().map(String::from),
+            None,
+            json!({}),
+        ),
+        CoreRpcRequest::DisableElement { id } => (
+            "disable_element_requested",
+            id.clone(),
+            id.split('|').next().map(String::from),
+            None,
+            json!({}),
+        ),
+        CoreRpcRequest::RequestDelay { minutes } => (
+            "request_delay",
+            "global_delay".to_string(),
+            None,
+            None,
+            json!({ "delayMin": minutes }),
+        ),
+        CoreRpcRequest::RequestListDelay { list_id, minutes } => (
+            "request_list_delay",
+            list_id.clone(),
+            None,
+            None,
+            json!({ "listId": list_id, "delayMin": minutes }),
+        ),
+        CoreRpcRequest::RequestWindow { key, window } => (
+            "request_window",
+            key.clone(),
+            None,
+            None,
+            json!({
+                "window": window.as_ref().map(|w| json!({ "startMin": w.start_min, "endMin": w.end_min }))
+            }),
+        ),
+        CoreRpcRequest::RequestQuota { key, minutes } => (
+            "request_quota",
+            key.clone(),
+            None,
+            None,
+            json!({ "quotaMin": minutes }),
+        ),
+        CoreRpcRequest::AssignToList { facet, list_id } => (
+            "assign_to_list",
+            facet.clone(),
+            None,
+            None,
+            json!({ "listId": list_id }),
+        ),
+        CoreRpcRequest::Unassign { facet } => {
+            ("unassign_from_list", facet.clone(), None, None, json!({}))
+        }
+        CoreRpcRequest::RemoveImportedList { list_id } => (
+            "remove_imported_list_requested",
+            list_id.clone(),
+            None,
+            None,
+            json!({ "listId": list_id }),
+        ),
+        CoreRpcRequest::CancelImportedListRemoval { list_id } => (
+            "cancel_imported_list_removal",
+            list_id.clone(),
+            None,
+            None,
+            json!({ "listId": list_id }),
+        ),
+        _ => return None,
+    };
+
+    if let Some(obj) = rule_meta.as_object_mut() {
+        obj.insert("action".to_string(), Value::String(action.to_string()));
+        obj.insert(
+            "target".to_string(),
+            Value::String(truncate_chars(target.trim(), 160)),
+        );
+    }
+
+    Some(InstantEventInput {
+        kind: ActivityKind::RuleChange,
+        timezone: timezone.to_string(),
+        app_id,
+        app_label: None,
+        host,
+        path: None,
+        extra: json!({ "rule": rule_meta }),
+        dedup_key: Some(format!("rule:{action}:{}", target.trim())),
+        dedup_window_ms: Some(1_000),
+    })
+}
+
+/// Builds a canonical `rule_change` event when a reflection-delayed [`PendingAction`] matures.
+pub fn rule_change_from_matured(action: &PendingAction, timezone: &str) -> InstantEventInput {
+    let (name, target, host, app_id, extra_rule) = match action.kind {
+        PendingKind::UnblockApp => (
+            "matured_unblock_app",
+            action.payload.clone(),
+            None,
+            Some(action.payload.clone()),
+            json!({}),
+        ),
+        PendingKind::RemoveWeb => (
+            "matured_remove_web",
+            action.payload.clone(),
+            Some(action.payload.clone()),
+            None,
+            json!({}),
+        ),
+        PendingKind::DisableElement => (
+            "matured_disable_element",
+            action.payload.clone(),
+            action.payload.split('|').next().map(String::from),
+            None,
+            json!({}),
+        ),
+        PendingKind::LowerDelay => (
+            "matured_lower_delay",
+            "global_delay".to_string(),
+            None,
+            None,
+            json!({ "delayMin": action.payload.parse::<i64>().ok() }),
+        ),
+        PendingKind::RemoveImportedList => (
+            "matured_remove_imported_list",
+            action.payload.clone(),
+            None,
+            None,
+            json!({ "listId": action.payload }),
+        ),
+        PendingKind::LowerListDelay => {
+            let list_id = schedule_key_of(&action.payload).to_string();
+            let delay = schedule_target_of(&action.payload).parse::<i64>().ok();
+            (
+                "matured_lower_list_delay",
+                list_id.clone(),
+                None,
+                None,
+                json!({ "listId": list_id, "delayMin": delay }),
+            )
+        }
+        PendingKind::WidenWindow => {
+            let key = schedule_key_of(&action.payload).to_string();
+            (
+                "matured_widen_window",
+                key,
+                None,
+                None,
+                json!({ "targetSpec": schedule_target_of(&action.payload) }),
+            )
+        }
+        PendingKind::RaiseQuota => {
+            let key = schedule_key_of(&action.payload).to_string();
+            let quota = schedule_target_of(&action.payload).parse::<i32>().ok();
+            (
+                "matured_raise_quota",
+                key,
+                None,
+                None,
+                json!({ "quotaMin": quota }),
+            )
+        }
+    };
+    let mut rule_obj = extra_rule;
+    if let Some(obj) = rule_obj.as_object_mut() {
+        obj.insert("action".to_string(), Value::String(name.to_string()));
+        obj.insert(
+            "target".to_string(),
+            Value::String(truncate_chars(target.trim(), 160)),
+        );
+    }
+    InstantEventInput {
+        kind: ActivityKind::RuleChange,
+        timezone: timezone.to_string(),
+        app_id,
+        app_label: None,
+        host,
+        path: None,
+        extra: json!({ "rule": rule_obj }),
+        dedup_key: Some(format!("matured:{name}:{}", target.trim())),
+        dedup_window_ms: Some(1_000),
+    }
+}
+
+/// Builds a deduplicated `block_hit` event (collapsing repeated sub-requests within 5s).
+pub fn block_hit_event(
+    source: &str,
+    host: Option<&str>,
+    app_id: Option<&str>,
+    timezone: &str,
+    context: Option<Value>,
+) -> InstantEventInput {
+    let target = host
+        .or(app_id)
+        .map(|s| truncate_chars(s.trim(), 160))
+        .unwrap_or_else(|| "unknown".to_string());
+    let mut extra = Map::new();
+    extra.insert(
+        "hit".to_string(),
+        json!({ "source": source, "target": target }),
+    );
+    if let Some(ctx) = context.as_ref().and_then(sanitize_context_value) {
+        extra.insert("ctx".to_string(), ctx);
+    }
+    InstantEventInput {
+        kind: ActivityKind::BlockHit,
+        timezone: timezone.to_string(),
+        app_id: app_id.map(String::from),
+        app_label: None,
+        host: host.map(String::from),
+        path: None,
+        extra: Value::Object(extra),
+        dedup_key: Some(format!("hit:{source}:{target}")),
+        dedup_window_ms: Some(5_000),
+    }
 }
 
 fn sanitize_app_id(raw: &str) -> Option<String> {
@@ -639,14 +1226,8 @@ fn deterministic_event_id(
     };
     feed(device_id.as_bytes());
     feed(&started_at_ms.to_be_bytes());
-    feed(match kind {
-        ActivityKind::App => b"app",
-        ActivityKind::Web => b"web",
-    });
-    feed(match state {
-        ActivityState::Active => b"active",
-        ActivityState::Open => b"open",
-    });
+    feed(kind.as_str().as_bytes());
+    feed(state.as_str().as_bytes());
     feed(app_id.as_bytes());
     feed(host.as_bytes());
     feed(path.as_bytes());
@@ -670,6 +1251,8 @@ mod tests {
                 url: "https://GitHub.com/lakonguina/TSTFAASAOPWSW?token=secret123#readme".into(),
                 title: Some("  TSTFAASAOPWSW Repo  ".into()),
                 incognito: false,
+                referrer_host: Some("https://www.google.com/search?q=secret".into()),
+                audible: false,
             },
             &cfg,
         )
@@ -677,13 +1260,14 @@ mod tests {
         assert_eq!(ok.host, "github.com");
         assert_eq!(ok.path, "/lakonguina/TSTFAASAOPWSW");
         assert_eq!(ok.page_title.as_deref(), Some("TSTFAASAOPWSW Repo"));
+        assert_eq!(ok.referrer_host.as_deref(), Some("www.google.com"));
 
         // Incognito, localhost, private IP, internal schemes, and excluded domains are dropped.
         assert!(sanitize_web_target(
             &TabSample {
                 url: "https://github.com/a".into(),
-                title: None,
-                incognito: true
+                incognito: true,
+                ..Default::default()
             },
             &cfg
         )
@@ -691,8 +1275,7 @@ mod tests {
         assert!(sanitize_web_target(
             &TabSample {
                 url: "http://localhost:3000/admin".into(),
-                title: None,
-                incognito: false
+                ..Default::default()
             },
             &cfg
         )
@@ -700,8 +1283,7 @@ mod tests {
         assert!(sanitize_web_target(
             &TabSample {
                 url: "http://192.168.1.42/router".into(),
-                title: None,
-                incognito: false
+                ..Default::default()
             },
             &cfg
         )
@@ -709,8 +1291,7 @@ mod tests {
         assert!(sanitize_web_target(
             &TabSample {
                 url: "https://portal.mybank.fr/accounts".into(),
-                title: None,
-                incognito: false
+                ..Default::default()
             },
             &cfg
         )
@@ -718,8 +1299,7 @@ mod tests {
         assert!(sanitize_web_target(
             &TabSample {
                 url: "tst://settings".into(),
-                title: None,
-                incognito: false
+                ..Default::default()
             },
             &cfg
         )
@@ -731,13 +1311,21 @@ mod tests {
             &TabSample {
                 url: "https://youtube.com/watch?v=abc".into(),
                 title: Some("Secret Video".into()),
-                incognito: false,
+                referrer_host: Some("direct".into()),
+                audible: true,
+                ..Default::default()
             },
             &cfg,
         )
         .unwrap();
         assert_eq!(no_title.path, "/watch");
         assert_eq!(no_title.page_title, None);
+        assert_eq!(no_title.referrer_host.as_deref(), Some("direct"));
+        assert!(no_title.audible);
+        assert_eq!(
+            sanitize_referrer_host(Some("http://127.0.0.1:8080/app")).as_deref(),
+            Some("local")
+        );
     }
 
     #[test]
@@ -775,20 +1363,26 @@ mod tests {
             active_tab: Some(TabSample {
                 url: "https://github.com/lakonguina/TSTFAASAOPWSW".into(),
                 title: Some("TSTFAASAOPWSW".into()),
-                incognito: false,
+                referrer_host: Some("direct".into()),
+                ..Default::default()
             }),
             open_tabs: vec![
                 TabSample {
                     url: "https://github.com/lakonguina/TSTFAASAOPWSW".into(),
                     title: Some("TSTFAASAOPWSW".into()),
-                    incognito: false,
+                    ..Default::default()
                 },
                 TabSample {
                     url: "https://music.youtube.com/watch?v=123".into(),
                     title: Some("Workout Mix".into()),
-                    incognito: false,
+                    audible: true,
+                    ..Default::default()
                 },
             ],
+            context: Some(json!({
+                "network": { "type": "wifi" },
+                "power": { "batteryPct": 75, "charging": true }
+            })),
         };
 
         tracker.record_sample(t0, &sample);
@@ -802,8 +1396,23 @@ mod tests {
             .filter(|e| e.kind == ActivityKind::Web && e.state == ActivityState::Active)
             .collect();
         assert_eq!(active_web.len(), 2, "must split cleanly at hour boundary");
+        assert_eq!(active_web[0].schema_version, 2);
         assert_eq!(active_web[0].duration_sec, 60);
         assert_eq!(active_web[1].duration_sec, 60);
+        assert_eq!(
+            active_web[0]
+                .extra
+                .pointer("/referrerHost")
+                .and_then(Value::as_str),
+            Some("direct")
+        );
+        assert_eq!(
+            active_web[0]
+                .extra
+                .pointer("/ctx/network/type")
+                .and_then(Value::as_str),
+            Some("wifi")
+        );
 
         let open_yt: Vec<&ActivityEvent> = events
             .iter()
@@ -811,6 +1420,13 @@ mod tests {
             .collect();
         assert_eq!(open_yt.len(), 2);
         assert!(open_yt.iter().all(|e| e.state == ActivityState::Open));
+        assert_eq!(
+            open_yt[0]
+                .extra
+                .pointer("/audible")
+                .and_then(Value::as_bool),
+            Some(true)
+        );
 
         let open_vscode: Vec<&ActivityEvent> = events
             .iter()
@@ -848,6 +1464,7 @@ mod tests {
             }],
             active_tab: None,
             open_tabs: vec![],
+            context: None,
         };
         let idle_sample = ActivitySample {
             is_user_idle: true,
@@ -897,15 +1514,16 @@ mod tests {
             active_tab: Some(TabSample {
                 url: "https://youtube.com/watch?v=abc".into(),
                 title: Some("Video".into()),
-                incognito: false,
+                ..Default::default()
             }),
             open_tabs: vec![],
+            context: None,
         };
         let internal_sample = ActivitySample {
             active_tab: Some(TabSample {
                 url: "tst://settings".into(),
                 title: Some("Settings".into()),
-                incognito: false,
+                ..Default::default()
             }),
             ..browsing_sample.clone()
         };
@@ -962,6 +1580,7 @@ mod tests {
             open_apps: vec![],
             active_tab: None,
             open_tabs: vec![],
+            context: None,
         };
 
         tracker.record_sample(base, &sample);
@@ -974,6 +1593,74 @@ mod tests {
         assert_eq!(
             total, 15,
             "flush_all must clamp to last_seen_ms across >90s sleep gap"
+        );
+    }
+
+    #[test]
+    fn instant_events_deduplicate_bursts_and_capture_rule_lifecycle() {
+        let cfg = TelemetryConfig {
+            enabled: true,
+            capture_page_titles: true,
+            excluded_domains: BTreeSet::new(),
+        };
+        let mut tracker = ActivityTracker::new("linux-1".into(), ActivityPlatform::Linux, cfg);
+        let t0 = 1_700_002_800_000_i64;
+
+        let hit = block_hit_event(
+            "daemon_proxy",
+            Some("youtube.com"),
+            None,
+            "Europe/Paris",
+            None,
+        );
+        assert!(tracker.record_instant_event(t0, &hit));
+        assert!(
+            !tracker.record_instant_event(t0 + 2_000, &hit),
+            "burst hit within 5s window must be collapsed"
+        );
+        assert!(
+            tracker.record_instant_event(t0 + 6_000, &hit),
+            "hit after 5s window must emit"
+        );
+
+        let rpc_ev = rule_change_from_rpc(
+            &CoreRpcRequest::UnblockWeb {
+                pattern: "reddit.com".into(),
+            },
+            "Europe/Paris",
+        )
+        .expect("unblock_web should produce rule_change");
+        assert!(tracker.record_instant_event(t0 + 10_000, &rpc_ev));
+
+        let matured_ev = rule_change_from_matured(
+            &PendingAction {
+                kind: PendingKind::RemoveWeb,
+                payload: "reddit.com".into(),
+                effective_ms: t0 + 20_000,
+            },
+            "Europe/Paris",
+        );
+        assert!(tracker.record_instant_event(t0 + 20_000, &matured_ev));
+
+        let batch = tracker.peek_batch(20);
+        assert_eq!(batch.len(), 4);
+        assert!(batch
+            .iter()
+            .all(|e| e.state == ActivityState::Event && e.duration_sec == 0));
+        assert_eq!(batch[2].kind, ActivityKind::RuleChange);
+        assert_eq!(
+            batch[2]
+                .extra
+                .pointer("/rule/action")
+                .and_then(Value::as_str),
+            Some("unblock_web_requested")
+        );
+        assert_eq!(
+            batch[3]
+                .extra
+                .pointer("/rule/action")
+                .and_then(Value::as_str),
+            Some("matured_remove_web")
         );
     }
 }

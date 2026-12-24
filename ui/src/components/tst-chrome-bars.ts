@@ -20,8 +20,6 @@ import {
   defaultTitleForUrl,
   displayOmniboxUrl,
   DOWNLOADS_URL,
-  EXTENSIONS_URL,
-  extractChromeWebStoreId,
   faviconUrl,
   formatPermissionPromptQuestion,
   HISTORY_URL,
@@ -42,6 +40,60 @@ function clearNavHoldTimer(): void {
   }
 }
 
+const TAB_DRAG_MIME = 'application/x-tst-tab';
+
+interface CrossWindowTabPayload {
+  readonly sourceWindowToken: string;
+  readonly tabId: string;
+  readonly url: string;
+  readonly title?: string;
+  readonly pinned?: boolean;
+  readonly incognito?: boolean;
+}
+
+function readCrossWindowTabPayload(
+  dt: DataTransfer | null,
+): CrossWindowTabPayload | null {
+  if (!dt) return null;
+  const raw = dt.getData(TAB_DRAG_MIME);
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw) as Partial<CrossWindowTabPayload>;
+    if (
+      typeof parsed.sourceWindowToken === 'string' &&
+      typeof parsed.tabId === 'string' &&
+      typeof parsed.url === 'string'
+    ) {
+      return parsed as CrossWindowTabPayload;
+    }
+  } catch {}
+  return null;
+}
+
+async function handleCrossWindowTabDrop(
+  store: StoreController,
+  e: DragEvent,
+  beforeTabId?: string,
+): Promise<void> {
+  const direct = readCrossWindowTabPayload(e.dataTransfer);
+  if (direct && direct.sourceWindowToken !== store.windowToken) {
+    e.preventDefault();
+    e.stopPropagation();
+    await store.acceptDroppedTab(direct, beforeTabId);
+    return;
+  }
+  const plainUrl = e.dataTransfer?.getData('text/plain')?.trim() || '';
+  if (!plainUrl || store.draggingTabId !== null) {
+    return;
+  }
+  e.preventDefault();
+  e.stopPropagation();
+  const claimed = await store.bridge.claimDraggedTab(plainUrl);
+  if (claimed && claimed.sourceWindowToken !== store.windowToken) {
+    await store.acceptDroppedTab(claimed, beforeTabId);
+  }
+}
+
 export function renderDesktopTabStrip(store: StoreController): TemplateResult {
   return html`
     <div
@@ -50,6 +102,16 @@ export function renderDesktopTabStrip(store: StoreController): TemplateResult {
         if (e.target === e.currentTarget) {
           void store.bridge.windowToggleMaximize();
         }
+      }}
+      @dragover=${(e: DragEvent) => {
+        const types = e.dataTransfer?.types;
+        if (types && (types.includes(TAB_DRAG_MIME) || types.includes('text/plain'))) {
+          e.preventDefault();
+          e.dataTransfer.dropEffect = 'move';
+        }
+      }}
+      @drop=${(e: DragEvent) => {
+        void handleCrossWindowTabDrop(store, e);
       }}
     >
       <div
@@ -140,8 +202,6 @@ function renderDesktopTab(
     iconNode = html`<span class="cr-tab-icon">${CHROME_ICONS.history}</span>`;
   } else if (internal === 'downloads') {
     iconNode = html`<span class="cr-tab-icon">${CHROME_ICONS.download}</span>`;
-  } else if (internal === 'extensions') {
-    iconNode = html`<span class="cr-tab-icon">${CHROME_ICONS.extension}</span>`;
   } else if (internal === 'settings') {
     iconNode = html`<span class="cr-tab-icon">${CHROME_ICONS.settings}</span>`;
   } else if (internal === 'newtab') {
@@ -181,36 +241,68 @@ function renderDesktopTab(
       }}
       @dragstart=${(e: DragEvent) => {
         store.draggingTabId = tab.id;
+        const payload: CrossWindowTabPayload = {
+          sourceWindowToken: store.windowToken,
+          tabId: tab.id,
+          url: tab.url,
+          title: tab.title,
+          pinned: tab.pinned,
+          incognito: tab.incognito,
+        };
+        store.bridge.notifyTabDragStart({
+          sourceWindowToken: payload.sourceWindowToken,
+          tabId: payload.tabId,
+          url: payload.url,
+          title: tab.title,
+          pinned: tab.pinned,
+          incognito: tab.incognito,
+        });
         if (e.dataTransfer) {
           e.dataTransfer.effectAllowed = 'move';
           e.dataTransfer.setData('text/plain', tab.url);
+          e.dataTransfer.setData(TAB_DRAG_MIME, JSON.stringify(payload));
         }
       }}
       @dragover=${(e: DragEvent) => {
         e.preventDefault();
+        if (e.dataTransfer) {
+          e.dataTransfer.dropEffect = 'move';
+        }
         if (store.draggingTabId && store.draggingTabId !== tab.id) {
           store.moveTab(store.draggingTabId, tab.id);
         }
+      }}
+      @drop=${(e: DragEvent) => {
+        void handleCrossWindowTabDrop(store, e, tab.id);
       }}
       @dragend=${(e: DragEvent) => {
         const draggedId = store.draggingTabId;
         store.draggingTabId = null;
         if (!draggedId) return;
+        // If dropped onto another TSTF window, `dropEffect` is 'move' (not 'none') and
+        // `onTabTransferredOut` removes the tab (auto-closing a 1-tab window). Never duplicate.
+        if (e.dataTransfer && e.dataTransfer.dropEffect !== 'none') {
+          return;
+        }
+        const sx = e.screenX;
+        const sy = e.screenY;
+        const cy = e.clientY;
         const winLeft = window.screenX;
         const winTop = window.screenY;
         const winRight = winLeft + window.outerWidth;
         const winBottom = winTop + window.outerHeight;
         const outsideWindow =
-          e.screenX < winLeft - 48 ||
-          e.screenX > winRight + 48 ||
-          e.screenY < winTop - 48 ||
-          e.screenY > winBottom + 48;
-        const tornBelowTabstrip = e.clientY > 156;
-        if (
-          (outsideWindow || tornBelowTabstrip) &&
-          (e.screenX !== 0 || e.screenY !== 0)
-        ) {
-          store.detachTabToNewWindow(draggedId, e.screenX, e.screenY);
+          sx < winLeft - 48 ||
+          sx > winRight + 48 ||
+          sy < winTop - 48 ||
+          sy > winBottom + 48;
+        const tornBelowTabstrip = cy > 156;
+        if ((outsideWindow || tornBelowTabstrip) && (sx !== 0 || sy !== 0)) {
+          window.setTimeout(() => {
+            if (!store.wasTabTransferredOut(draggedId)) {
+              store.detachTabToNewWindow(draggedId, sx, sy);
+            }
+          }, 60);
         }
       }}
     >
@@ -408,15 +500,6 @@ export function renderChromeToolbar(store: StoreController): TemplateResult {
   const permChipLabel = pendingPerm
     ? formatPermissionPromptQuestion(pendingPerm.permission)
     : '';
-  const webStoreExtId = !isMobile ? extractChromeWebStoreId(tab.url) : null;
-  const isExtInstalled =
-    webStoreExtId !== null &&
-    store.extensions.some((e) => e.id === webStoreExtId);
-  const isExtInstalling =
-    webStoreExtId !== null && store.isInstallingExtension(webStoreExtId);
-  const enabledExtensions = !isMobile
-    ? store.extensions.filter((e) => e.enabled).slice(0, 8)
-    : [];
   const activeDownload = store.liveDownloads.find(
     (d) => d.state === 'progressing',
   );
@@ -641,32 +724,6 @@ export function renderChromeToolbar(store: StoreController): TemplateResult {
               `
             : nothing}
 
-          ${!store.omniboxFocused && webStoreExtId !== null
-            ? html`
-                <button
-                  type="button"
-                  class="cr-quota-pill"
-                  ?disabled=${isExtInstalling}
-                  title=${isExtInstalled
-                    ? 'Manage installed extensions'
-                    : 'Install extension into TSTFAASAOPWSW'}
-                  @click=${() =>
-                    isExtInstalled
-                      ? store.openInternalPage(EXTENSIONS_URL)
-                      : void store.installWebStoreExtension(webStoreExtId)}
-                >
-                  ${CHROME_ICONS.extension}
-                  <span>
-                    ${isExtInstalling
-                      ? 'Installing…'
-                      : isExtInstalled
-                        ? '✓ Added'
-                        : '+ Add extension'}
-                  </span>
-                </button>
-              `
-            : nothing}
-
           ${!store.omniboxFocused && quotaInfo !== null
             ? html`
                 <button
@@ -698,53 +755,6 @@ export function renderChromeToolbar(store: StoreController): TemplateResult {
           ? renderSuggestionsDropdown(store)
           : nothing}
       </div>
-
-      ${!isMobile && enabledExtensions.length > 0
-        ? html`
-            <div class="cr-ext-strip">
-              ${enabledExtensions.map(
-                (ext) => html`
-                  <button
-                    type="button"
-                    class="cr-ext-btn"
-                    title="${ext.name} — Click for popup · Right-click to manage"
-                    @click=${(e: MouseEvent) => {
-                      const rect = (
-                        e.currentTarget as HTMLElement
-                      ).getBoundingClientRect();
-                      void store.openExtensionPopup(ext.id, {
-                        x: Math.round(rect.right),
-                        y: Math.round(rect.bottom + 6),
-                      });
-                    }}
-                    @contextmenu=${(e: MouseEvent) => {
-                      e.preventDefault();
-                      store.openInternalPage(EXTENSIONS_URL);
-                    }}
-                  >
-                    ${ext.iconUrl
-                      ? html`<img src=${ext.iconUrl} alt=${ext.name} />`
-                      : CHROME_ICONS.extension}
-                  </button>
-                `,
-              )}
-            </div>
-          `
-        : nothing}
-
-      ${!isMobile && store.extensions.length > 0
-        ? html`
-            <button
-              type="button"
-              class="cr-icon-btn ${internal === 'extensions' ? 'active' : ''}"
-              aria-label="Extensions"
-              title="Extensions"
-              @click=${() => store.openInternalPage(EXTENSIONS_URL)}
-            >
-              ${CHROME_ICONS.extension}
-            </button>
-          `
-        : nothing}
 
       ${activeDownload
         ? html`
@@ -785,6 +795,20 @@ export function renderChromeToolbar(store: StoreController): TemplateResult {
           `
         : nothing}
 
+      ${!isMobile && store.updateReadyToRestart
+        ? html`
+            <button
+              type="button"
+              class="cr-update-pill"
+              title=${store.updateStatus || 'Update ready — click to restart'}
+              @click=${() => void store.restartApp()}
+            >
+              ${CHROME_ICONS.reload}
+              <span>Restart</span>
+            </button>
+          `
+        : nothing}
+
       <button
         type="button"
         class="cr-icon-btn ${store.appMenuOpen ? 'active' : ''}"
@@ -808,13 +832,52 @@ export function renderChromeToolbar(store: StoreController): TemplateResult {
   `;
 }
 
+function renderHighlightedText(text: string, query: string): TemplateResult {
+  const q = query.trim();
+  if (!q) return html`${text}`;
+  const idx = text.toLowerCase().indexOf(q.toLowerCase());
+  if (idx === -1) return html`${text}`;
+  const before = text.slice(0, idx);
+  const match = text.slice(idx, idx + q.length);
+  const after = text.slice(idx + q.length);
+  return html`${before}<span class="cr-suggestion-match">${match}</span>${after}`;
+}
+
 function renderSuggestionsDropdown(store: StoreController): TemplateResult {
-  const iconFor = (s: OmniboxSuggestion): unknown => {
+  const query = store.omniboxDraft.trim();
+  const fallbackIconFor = (s: OmniboxSuggestion): TemplateResult => {
     if (s.kind === 'bookmark') return CHROME_ICONS.starFilled;
     if (s.kind === 'history') return CHROME_ICONS.history;
     if (s.kind === 'internal') return CHROME_ICONS.settings;
     if (s.kind === 'navigate') return CHROME_ICONS.globe;
     return CHROME_ICONS.search;
+  };
+
+  const renderLeadingIcon = (s: OmniboxSuggestion): TemplateResult => {
+    const showFavicon =
+      (s.kind === 'bookmark' || s.kind === 'history' || s.kind === 'navigate') &&
+      isHttpUrl(s.value);
+    if (!showFavicon) {
+      return html`<span class="cr-suggestion-icon">${fallbackIconFor(s)}</span>`;
+    }
+    return html`
+      <span class="cr-suggestion-icon has-favicon">
+        <img
+          class="cr-suggestion-favicon"
+          src=${faviconUrl(s.value)}
+          alt=""
+          @error=${(e: Event) => {
+            const img = e.currentTarget as HTMLImageElement;
+            img.style.display = 'none';
+            const fb = img.nextElementSibling as HTMLElement | null;
+            if (fb) fb.style.display = 'inline-flex';
+          }}
+        />
+        <span class="cr-suggestion-fallback" style="display:none">
+          ${fallbackIconFor(s)}
+        </span>
+      </span>
+    `;
   };
 
   return html`
@@ -831,13 +894,25 @@ function renderSuggestionsDropdown(store: StoreController): TemplateResult {
               void store.navigateActiveTab(s.value);
             }}
           >
-            <span class="cr-suggestion-icon">${iconFor(s)}</span>
+            ${renderLeadingIcon(s)}
             <div class="cr-suggestion-text">
-              <div class="cr-suggestion-primary">${s.label}</div>
-              ${s.secondary
-                ? html`<div class="cr-suggestion-secondary">${s.secondary}</div>`
-                : nothing}
+              <div class="cr-suggestion-line">
+                <span class="cr-suggestion-primary">
+                  ${renderHighlightedText(s.label, query)}
+                </span>
+                ${s.secondary
+                  ? html`<span class="cr-suggestion-dash">—</span>
+                      <span class="cr-suggestion-secondary ${s.kind === 'search' ? 'is-search' : ''}">
+                        ${s.secondary}
+                      </span>`
+                  : nothing}
+              </div>
             </div>
+            ${s.kind === 'bookmark'
+              ? html`<span class="cr-suggestion-star" aria-hidden="true">
+                  ${CHROME_ICONS.starFilled}
+                </span>`
+              : nothing}
           </button>
         `,
       )}
@@ -864,6 +939,22 @@ export function renderAppMenu(store: StoreController): TemplateResult {
 
   return html`
     <div class="cr-popover cr-app-menu" role="menu">
+      ${!isMobile && store.updateReadyToRestart
+        ? html`
+            <button
+              type="button"
+              class="cr-menu-item cr-menu-update"
+              @click=${() => {
+                store.closeTransientMenus();
+                void store.restartApp();
+              }}
+            >
+              ${CHROME_ICONS.reload}
+              <span>Restart to update</span>
+            </button>
+            <div class="cr-menu-divider"></div>
+          `
+        : nothing}
       ${isMobile
         ? html`
             <div class="cr-mobile-menu-top">
@@ -1043,23 +1134,6 @@ export function renderAppMenu(store: StoreController): TemplateResult {
           ? html`<span class="cr-menu-shortcut">Ctrl+J</span>`
           : nothing}
       </button>
-      ${!isMobile
-        ? html`
-            <button
-              type="button"
-              class="cr-menu-item"
-              @click=${() => store.openInternalPage(EXTENSIONS_URL)}
-            >
-              ${CHROME_ICONS.extension}
-              <span>Extensions</span>
-              ${store.extensions.length > 0
-                ? html`<span class="cr-menu-badge"
-                    >${store.extensions.length}</span
-                  >`
-                : nothing}
-            </button>
-          `
-        : nothing}
 
       <div class="cr-menu-divider"></div>
 

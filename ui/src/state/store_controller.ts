@@ -16,7 +16,6 @@ import type {
   DevicePreset,
   HostInfo,
   InstalledApp,
-  InstalledExtension,
   LiveDownloadProgress,
   LockActionSpec,
   ModalDialogState,
@@ -55,7 +54,6 @@ import {
   defaultTitleForUrl,
   displayOmniboxUrl,
   DOWNLOADS_URL,
-  EXTENSIONS_URL,
   HISTORY_URL,
   hostOf,
   isHttpUrl,
@@ -150,11 +148,9 @@ export class StoreController {
 
   snapshot: Snapshot | null = null;
   installedApps: readonly InstalledApp[] = [];
-  extensions: readonly InstalledExtension[] = [];
   liveDownloads: readonly LiveDownloadProgress[] = [];
   permissionPrompts: readonly PermissionPromptRequest[] = [];
   sitePermissions: SitePermissionsSnapshot = {defaults: {}, overrides: {}};
-  private readonly installingExtIds = new Set<string>();
 
   // Docked split-pane DevTools & Device Emulation Toolbar state (Desktop PC)
   initialized = false;
@@ -165,7 +161,6 @@ export class StoreController {
   deviceWidth = 414;
   deviceHeight = 896;
   deviceZoom: 'fit' | number = 'fit';
-  extensionPopupOpen = false;
 
   // Material You Appearance & Browser preferences
   themeSeed: ThemeSeed = 'sage';
@@ -180,6 +175,8 @@ export class StoreController {
 
   // Secondary torn-off / Ctrl+N windows do not overwrite the primary window's saved tabs
   private isSecondaryWindow = false;
+  readonly windowToken = `win-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+  private readonly transferredOutTabIds = new Set<string>();
 
   tabs: BrowserTab[] = [];
   activeTabId = '';
@@ -592,13 +589,12 @@ export class StoreController {
     this.isSecondaryWindow = params.get('freshWindow') === '1';
     const launchUrlParam = params.get('initialUrl');
 
-    const [hostInfo, meta, snapshot, installedApps, extensions, sitePerms, cloudStatus] =
+    const [hostInfo, meta, snapshot, installedApps, sitePerms, cloudStatus] =
       await Promise.all([
         this.bridge.getHostInfo(),
         this.bridge.getMeta(),
         this.bridge.getSnapshot(),
         this.bridge.getInstalledApps().catch((): InstalledApp[] => []),
-        this.bridge.getExtensions().catch((): InstalledExtension[] => []),
         this.bridge
           .getSitePermissions()
           .catch((): SitePermissionsSnapshot => ({defaults: {}, overrides: {}})),
@@ -609,7 +605,6 @@ export class StoreController {
     this.meta = meta;
     this.snapshot = snapshot;
     this.installedApps = installedApps;
-    this.extensions = extensions;
     this.sitePermissions = sitePerms;
     this.applyCloudStatus(cloudStatus);
 
@@ -644,13 +639,6 @@ export class StoreController {
           void this.refreshSnapshot();
         }
         this.notify();
-      },
-      onExtensionsChanged: (exts) => {
-        this.extensions = exts;
-        this.notify();
-      },
-      onExtensionInstallStatus: (status) => {
-        this.showToast(status);
       },
       onCosmeticScriptUpdated: () => {},
       onSnapshotPushed: (snap) => {
@@ -701,6 +689,14 @@ export class StoreController {
       onCloudStatusChanged: (status) => {
         this.applyCloudStatus(status);
         this.notify();
+      },
+      onTabTransferredOut: (sourceWindowToken, tabId) => {
+        if (sourceWindowToken !== this.windowToken) return;
+        this.transferredOutTabIds.add(tabId);
+        if (this.draggingTabId === tabId) {
+          this.draggingTabId = null;
+        }
+        this.closeTab(tabId);
       },
       onDevToolsStateChanged: (guestId, open) => {
         const matched =
@@ -794,7 +790,12 @@ export class StoreController {
     this.syncAndroidActiveTab();
   }
 
-  get onboardingGateStep(): 'terms' | 'android-usage' | 'desktop-focus' | null {
+  get onboardingGateStep():
+    | 'terms'
+    | 'android-usage'
+    | 'android-context'
+    | 'desktop-focus'
+    | null {
     const cloud = this.cloudStatus;
     if (!cloud?.signedIn) {
       return null;
@@ -812,12 +813,35 @@ export class StoreController {
       return 'android-usage';
     }
     if (
+      this.hostInfo.platform === 'android' &&
+      !this.contextPromptDismissed &&
+      (cloud.notificationAccessGranted === false ||
+        cloud.locationGranted === false)
+    ) {
+      return 'android-context';
+    }
+    if (
       this.hostInfo.platform === 'desktop' &&
       cloud.desktopFocusGranted === false
     ) {
       return 'desktop-focus';
     }
     return null;
+  }
+
+  private contextPromptDismissed = false;
+
+  dismissContextOnboarding(): void {
+    this.contextPromptDismissed = true;
+    this.notify();
+  }
+
+  async openNotificationAccessSettings(): Promise<void> {
+    await this.bridge.openNotificationAccessSettings();
+  }
+
+  async requestLocationPermission(): Promise<void> {
+    await this.bridge.requestLocationPermission();
   }
 
   setTermsCheckboxChecked(checked: boolean): void {
@@ -875,6 +899,8 @@ export class StoreController {
             url: active.url,
             title: active.title,
             incognito: active.incognito,
+            referrerHost: active.referrerHost || 'direct',
+            audible: active.audible,
           }
         : null;
     const openTabs = this.tabs
@@ -883,6 +909,8 @@ export class StoreController {
         url: t.url,
         title: t.title,
         incognito: t.incognito,
+        referrerHost: t.referrerHost || 'direct',
+        audible: t.audible,
       }));
     this.bridge.reportOpenTabs({activeTab, openTabs});
   }
@@ -1118,6 +1146,7 @@ export class StoreController {
       pinned: false,
       incognito,
       devtoolsOpen: false,
+      referrerHost: 'direct',
       internalHistory: [url],
       internalIndex: 0,
     };
@@ -1202,7 +1231,9 @@ export class StoreController {
     this.notify();
 
     if (isNavigableWebUrl(url)) {
-      const blocked = await this.bridge.checkUrlBlocked(url).catch(() => false);
+      const blocked = await this.bridge
+        .checkUrlBlocked(url, !incognito)
+        .catch(() => false);
       if (blocked) {
         this.updateTab(tab.id, {
           blockedUrl: unwrapViewSource(url),
@@ -1234,6 +1265,9 @@ export class StoreController {
     screenX?: number,
     screenY?: number,
   ): void {
+    if (this.transferredOutTabIds.has(tabId)) {
+      return;
+    }
     const tab = this.tabs.find((t) => t.id === tabId);
     if (!tab || this.hostInfo.platform !== 'desktop' || this.tabs.length <= 1) {
       return;
@@ -1241,6 +1275,61 @@ export class StoreController {
     this.closeTransientMenus();
     void this.bridge.openNewWindow(tab.url, screenX, screenY);
     this.closeTab(tabId);
+  }
+
+  wasTabTransferredOut(tabId: string): boolean {
+    return this.transferredOutTabIds.has(tabId);
+  }
+
+  async acceptDroppedTab(
+    payload: {
+      readonly sourceWindowToken: string;
+      readonly tabId: string;
+      readonly url: string;
+      readonly title?: string;
+      readonly pinned?: boolean;
+      readonly incognito?: boolean;
+    },
+    beforeTabId?: string,
+  ): Promise<void> {
+    if (
+      !payload ||
+      payload.sourceWindowToken === this.windowToken ||
+      !payload.tabId
+    ) {
+      return;
+    }
+    const tab = this.makeTabRecord(
+      payload.url || NEW_TAB_URL,
+      this.hostInfo.platform === 'desktop',
+      Boolean(payload.incognito),
+    );
+    const enriched: BrowserTab = {
+      ...tab,
+      title: payload.title?.trim() || tab.title,
+      pinned: Boolean(payload.pinned),
+    };
+    const beforeIdx = beforeTabId
+      ? this.tabs.findIndex((t) => t.id === beforeTabId)
+      : -1;
+    if (beforeIdx !== -1) {
+      this.tabs = [
+        ...this.tabs.slice(0, beforeIdx),
+        enriched,
+        ...this.tabs.slice(beforeIdx),
+      ];
+    } else {
+      this.tabs = [...this.tabs, enriched];
+    }
+    this.activeTabId = enriched.id;
+    this.omniboxDraft = displayOmniboxUrl(enriched.url);
+    this.persistTabs();
+    this.reportOpenTabsForTelemetry();
+    this.notify();
+    await this.bridge.completeTabTransfer(
+      payload.sourceWindowToken,
+      payload.tabId,
+    );
   }
 
   duplicateTab(tabId: string): void {
@@ -1459,7 +1548,9 @@ export class StoreController {
       return;
     }
 
-    const blocked = await this.bridge.checkUrlBlocked(url).catch(() => false);
+    const blocked = await this.bridge
+      .checkUrlBlocked(url, !tab.incognito)
+      .catch(() => false);
     this.updateTab(tab.id, {
       url,
       title: defaultTitleForUrl(url),
@@ -1468,6 +1559,7 @@ export class StoreController {
       blockedUrl: blocked ? unwrapViewSource(url) : null,
       networkError: null,
       sslErrorHost: null,
+      referrerHost: 'direct',
       internalHistory: trimmedStack,
       internalIndex: nextIndex,
     });
@@ -1654,8 +1746,9 @@ export class StoreController {
       this.notify();
       return;
     }
+    const currentTab = this.tabs.find((t) => t.id === tabId);
     const blocked = await this.bridge
-      .checkUrlBlocked(targetUrl)
+      .checkUrlBlocked(targetUrl, !currentTab?.incognito)
       .catch(() => false);
     this.updateTab(tabId, {
       url: targetUrl,
@@ -1936,6 +2029,17 @@ export class StoreController {
       }
     }
 
+    let nextReferrerHost = existing.referrerHost || 'direct';
+    if (urlChanged && isNavigableWebUrl(nextUrl)) {
+      const prevHost = isNavigableWebUrl(existing.url)
+        ? hostOf(existing.url)
+        : '';
+      const destHost = hostOf(nextUrl);
+      if (destHost && destHost !== prevHost) {
+        nextReferrerHost = prevHost || 'direct';
+      }
+    }
+
     this.updateTab(ev.tabId, {
       url: nextUrl,
       title: nextTitle,
@@ -1944,6 +2048,7 @@ export class StoreController {
       canGoBack: ev.canGoBack ?? existing.canGoBack,
       canGoForward: ev.canGoForward ?? existing.canGoForward,
       audible: ev.audible ?? existing.audible,
+      referrerHost: nextReferrerHost,
       internalHistory: nextHistory,
       internalIndex: nextIndex,
       blockedUrl:
@@ -1979,8 +2084,11 @@ export class StoreController {
       }
     }
 
-    if (urlChanged) {
-      this.persistTabs();
+    if (urlChanged || ev.audible !== undefined) {
+      if (urlChanged) {
+        this.persistTabs();
+      }
+      this.reportOpenTabsForTelemetry();
     }
     this.notify();
   }
@@ -2078,20 +2186,6 @@ export class StoreController {
         url: DOWNLOADS_URL,
         keywords: ['downloads', 'tst://downloads', 'chrome://downloads'],
       },
-      ...(this.hostInfo.platform === 'desktop'
-        ? [
-            {
-              label: 'Extensions',
-              url: EXTENSIONS_URL,
-              keywords: [
-                'extensions',
-                'web store',
-                'tst://extensions',
-                'chrome://extensions',
-              ],
-            },
-          ]
-        : []),
       {
         label: 'Settings',
         url: SETTINGS_URL,
@@ -2125,24 +2219,39 @@ export class StoreController {
           seen.add(bm.url.toLowerCase());
           localItems.push({
             kind: 'bookmark',
-            label: bm.title || bm.url,
-            secondary: bm.url,
+            label: bm.title || displayOmniboxUrl(bm.url),
+            secondary: displayOmniboxUrl(bm.url),
             value: bm.url,
           });
         }
         if (localItems.length >= 4) break;
       }
 
-      for (const h of this.snapshot.history) {
-        if (h.toLowerCase().includes(lower) && !seen.has(h.toLowerCase())) {
-          seen.add(h.toLowerCase());
+      const historyEntries =
+        this.snapshot.history_entries &&
+        this.snapshot.history_entries.length > 0
+          ? this.snapshot.history_entries
+          : this.snapshot.history.map((url) => ({
+              url,
+              title: '',
+              visited_ms: 0,
+            }));
+      for (const entry of historyEntries) {
+        const key = entry.url.toLowerCase();
+        if (
+          !seen.has(key) &&
+          (key.includes(lower) || entry.title.toLowerCase().includes(lower))
+        ) {
+          seen.add(key);
+          const cleanUrl = displayOmniboxUrl(entry.url);
           localItems.push({
             kind: 'history',
-            label: h,
-            value: h,
+            label: entry.title.trim() || cleanUrl,
+            secondary: entry.title.trim() ? cleanUrl : undefined,
+            value: entry.url,
           });
         }
-        if (localItems.length >= 6) break;
+        if (localItems.length >= 7) break;
       }
     }
 
@@ -2187,8 +2296,7 @@ export class StoreController {
       this.tabContextMenu !== null ||
       this.navHistoryPopover !== null ||
       this.openBookmarkBarFolder !== null ||
-      this.omniboxFocused ||
-      this.extensionPopupOpen;
+      this.omniboxFocused;
     this.sitePopoverOpen = false;
     this.appMenuOpen = false;
     this.tabContextMenu = null;
@@ -2196,10 +2304,6 @@ export class StoreController {
     this.openBookmarkBarFolder = null;
     this.omniboxFocused = false;
     this.omniboxSuggestions = [];
-    if (this.extensionPopupOpen) {
-      this.extensionPopupOpen = false;
-      void this.bridge.closeExtensionPopup();
-    }
     if (hadAny) {
       this.notify();
     }
@@ -2875,88 +2979,6 @@ export class StoreController {
     savePath?: string,
   ): Promise<void> {
     await this.bridge.downloadControl(id, action, savePath);
-  }
-
-  isInstallingExtension(storeId: string): boolean {
-    return this.installingExtIds.has(storeId);
-  }
-
-  async installWebStoreExtension(storeId: string): Promise<void> {
-    if (this.installingExtIds.has(storeId)) return;
-    this.installingExtIds.add(storeId);
-    this.showToast('Installing extension from Chrome Web Store…');
-    try {
-      this.extensions = await this.bridge.installWebStoreExtension(storeId);
-      const added = this.extensions.find((e) => e.id === storeId);
-      this.showToast(
-        added ? `Added "${added.name}"` : 'Extension installed',
-      );
-    } catch (err) {
-      this.showToast(
-        err instanceof Error ? err.message : 'Extension install failed',
-      );
-    } finally {
-      this.installingExtIds.delete(storeId);
-      this.notify();
-    }
-  }
-
-  async installUnpackedExtension(): Promise<void> {
-    try {
-      const prevCount = this.extensions.length;
-      this.extensions = await this.bridge.installUnpackedExtension();
-      if (this.extensions.length > prevCount) {
-        this.showToast('Unpacked extension loaded');
-      }
-      this.notify();
-    } catch (err) {
-      this.showToast(
-        err instanceof Error ? err.message : 'Could not load unpacked extension',
-      );
-    }
-  }
-
-  async toggleExtension(id: string, enabled: boolean): Promise<void> {
-    try {
-      this.extensions = await this.bridge.toggleExtension(id, enabled);
-      this.notify();
-    } catch (err) {
-      this.showToast(
-        err instanceof Error ? err.message : 'Could not toggle extension',
-      );
-    }
-  }
-
-  async removeExtension(id: string): Promise<void> {
-    this.extensions = await this.bridge.removeExtension(id);
-    this.showToast('Extension removed');
-    this.notify();
-  }
-
-  async openExtensionPopup(
-    id: string,
-    anchor?: {readonly x: number; readonly y: number},
-  ): Promise<void> {
-    if (this.extensionPopupOpen) {
-      this.extensionPopupOpen = false;
-      await this.bridge.closeExtensionPopup();
-      this.notify();
-      return;
-    }
-    this.closeTransientMenus();
-    const activeGuestId =
-      this.inlineDriver?.getWebContentsId(this.activeTabId) ?? null;
-    const opened = await this.bridge.openExtensionPopup(
-      id,
-      activeGuestId,
-      anchor,
-    );
-    if (opened) {
-      this.extensionPopupOpen = true;
-      this.notify();
-    } else {
-      this.openInternalPage(EXTENSIONS_URL);
-    }
   }
 
   async setWebBlocked(pattern: string, blocked: boolean): Promise<void> {

@@ -5,7 +5,7 @@
 //! variant duplication.
 
 use serde::{Deserialize, Serialize};
-use tst_core::telemetry::{ActivityEvent, ActivitySample, TelemetryConfig};
+use tst_core::telemetry::{ActivityEvent, ActivitySample, InstantEventInput, TelemetryConfig};
 use tst_core::{BlocklistPreset, CoreRpcRequest, CoreRpcResponse, ElementRule, ReconcilePlan};
 
 use crate::apps::InstalledApp;
@@ -26,9 +26,16 @@ pub enum DaemonControlRequest {
     SetTelemetryConfig {
         device_id: String,
         config: TelemetryConfig,
+        #[serde(default)]
+        focus_file_path: Option<String>,
+        #[serde(default)]
+        timezone: Option<String>,
     },
     RecordTelemetrySample {
         sample: ActivitySample,
+    },
+    RecordInstantEvent {
+        event: InstantEventInput,
     },
     PeekTelemetryBatch {
         max: usize,

@@ -26,8 +26,6 @@ import {
   BOOKMARKS_URL,
   defaultTitleForUrl,
   DOWNLOADS_URL,
-  EXTENSIONS_URL,
-  extractChromeWebStoreId,
   formatPermissionLabel,
   formatPermissionPromptQuestion,
   HISTORY_URL,
@@ -50,8 +48,6 @@ test('normalizeOmniboxInput maps internal pages, domains, and search queries', (
   assert.equal(normalizeOmniboxInput('tst://blocking'), BLOCKING_URL);
   assert.equal(normalizeOmniboxInput('tst://activity'), ACTIVITY_URL);
   assert.equal(normalizeOmniboxInput('chrome://activity'), ACTIVITY_URL);
-  assert.equal(normalizeOmniboxInput('chrome://extensions'), EXTENSIONS_URL);
-  assert.equal(normalizeOmniboxInput('tst://extensions'), EXTENSIONS_URL);
   assert.equal(normalizeOmniboxInput('chrome://bookmarks'), BOOKMARKS_URL);
   assert.equal(normalizeOmniboxInput('chrome://history'), HISTORY_URL);
   assert.equal(normalizeOmniboxInput('chrome://downloads'), DOWNLOADS_URL);
@@ -83,13 +79,6 @@ test('normalizeOmniboxInput maps internal pages, domains, and search queries', (
     normalizeOmniboxInput('how to focus', 'brave'),
     'https://search.brave.com/search?q=how%20to%20focus',
   );
-  assert.equal(
-    extractChromeWebStoreId(
-      'https://chromewebstore.google.com/detail/ublock-origin-lite/ddkjiahejlhfcafbddmgiahcphecmpfh?hl=fr',
-    ),
-    'ddkjiahejlhfcafbddmgiahcphecmpfh',
-  );
-  assert.equal(extractChromeWebStoreId('https://example.com/detail/abc'), null);
 });
 
 test('hostOf, pathOf, and matchesDomain align with tst_core semantics', () => {
@@ -107,18 +96,12 @@ test('hostOf, pathOf, and matchesDomain align with tst_core semantics', () => {
   assert.equal(parseInternalPage(BOOKMARKS_URL), 'bookmarks');
   assert.equal(parseInternalPage(HISTORY_URL), 'history');
   assert.equal(parseInternalPage(DOWNLOADS_URL), 'downloads');
-  assert.equal(parseInternalPage(EXTENSIONS_URL), 'extensions');
   assert.equal(parseInternalPage(SETTINGS_URL), 'settings');
-  assert.equal(
-    normalizeOmniboxInput('chrome-extension://abcdefghijklmnopabcdefghijklmnop/options.html'),
-    'chrome-extension://abcdefghijklmnopabcdefghijklmnop/options.html',
-  );
   assert.equal(defaultTitleForUrl(BLOCKING_URL), 'Blocking');
   assert.equal(defaultTitleForUrl(ACTIVITY_URL), 'Activity');
   assert.equal(defaultTitleForUrl(BOOKMARKS_URL), 'Bookmarks');
   assert.equal(defaultTitleForUrl(HISTORY_URL), 'History');
   assert.equal(defaultTitleForUrl(DOWNLOADS_URL), 'Downloads');
-  assert.equal(defaultTitleForUrl(EXTENSIONS_URL), 'Extensions');
 });
 
 test('schedule and delay formatters produce crisp Chrome labels', () => {

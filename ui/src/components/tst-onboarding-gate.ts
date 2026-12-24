@@ -1,7 +1,7 @@
 /**
  * @fileoverview Mandatory post-sign-in onboarding gate for Terms of Service,
  * Activity Data Policy consent, and required OS app-tracking permissions
- * (Android Usage Access and GNOME Wayland Focus Bridge).
+ * (Android Usage Access, optional context sensors, and GNOME Wayland Focus Bridge).
  *
  * Follows Modern Web Guidance (`form-factor-adaptation`, `card`): accessible
  * native controls >= 44px, balanced headings, native `<details>` disclosure,
@@ -56,13 +56,13 @@ export function renderOnboardingGate(store: StoreController): TemplateResult {
             <div>
               <strong>What is collected</strong>
               <div class="cr-row-subtitle" style="white-space:normal;text-wrap:pretty">
-                Screen time per application and website, including domain, cleaned URL path, page title, device model, and crash diagnostics.
+                Screen time per application and website, domain, cleaned URL path, referrer domain, page title, rule &amp; block events, device context (network, battery, Bluetooth audio names, passive coarse location, notification app &amp; timestamp), and crash diagnostics.
               </div>
             </div>
             <div>
               <strong>What is never collected</strong>
               <div class="cr-row-subtitle" style="white-space:normal;text-wrap:pretty">
-                Incognito tabs, form inputs, passwords, page contents, cookies, and URL query parameters or access tokens.
+                Incognito tabs, notification message text, form inputs, passwords, page contents, cookies, and URL query parameters or access tokens.
               </div>
             </div>
             <div>
@@ -88,7 +88,7 @@ export function renderOnboardingGate(store: StoreController): TemplateResult {
                 <strong>1. Service scope.</strong> TSTFAASAOPWSW provides self-commitment blocking and cross-device screen-time analytics linked to your Google account. The service is provided as-is without warranty of uninterrupted availability.
               </p>
               <p style="margin:0">
-                <strong>2. Activity &amp; diagnostic data.</strong> When signed in, TSTFAASAOPWSW records foreground and open application durations on your linked PC and Android devices, visited website domains, query-stripped URL paths, and truncated page titles. Technical crash reports and performance traces are processed via Sentry EU to improve stability.
+                <strong>2. Activity &amp; diagnostic data.</strong> When signed in, TSTFAASAOPWSW records foreground and open application durations on your linked PC and Android devices, visited website domains, query-stripped URL paths, referrer domains, truncated page titles, rule changes, block hits, and coarse device context signals. Technical crash reports and performance traces are processed via Sentry EU to improve stability.
               </p>
               <p style="margin:0">
                 <strong>3. Storage &amp; security.</strong> Account metadata is stored in Google Cloud Firestore and activity records in Google Cloud BigQuery in region europe-west1, isolated strictly by your user identifier. Your data is never sold or shared with third-party advertisers.
@@ -190,6 +190,92 @@ export function renderOnboardingGate(store: StoreController): TemplateResult {
               @click=${() => void store.openUsageAccessSettings()}
             >
               Grant Usage access
+            </button>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  if (step === 'android-context') {
+    const cloud = store.cloudStatus;
+    return html`
+      <div class="cr-dialog-scrim" style="z-index:1200">
+        <div
+          class="cr-dialog"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="tst-context-perm-title"
+          style="max-width:460px"
+        >
+          <div style="display:flex;align-items:center;gap:12px">
+            <span class="cr-icon-tile blue" aria-hidden="true">
+              ${CHROME_ICONS.shieldCheck}
+            </span>
+            <h1
+              id="tst-context-perm-title"
+              class="cr-dialog-title"
+              style="margin:0;text-wrap:balance"
+            >
+              Enable context signals
+            </h1>
+          </div>
+
+          <p
+            class="cr-row-subtitle"
+            style="white-space:normal;text-wrap:pretty;font-size:13.5px;margin:0"
+          >
+            Help TSTFAASAOPWSW understand distraction triggers and legitimate contexts (home, commute, notifications).
+          </p>
+
+          <div class="cr-card" style="padding:12px 14px;display:grid;gap:10px">
+            ${cloud?.notificationAccessGranted === false
+              ? html`
+                  <div style="display:flex;align-items:center;justify-content:space-between;gap:12px">
+                    <div>
+                      <div style="font-size:13.5px;font-weight:500">Notification triggers</div>
+                      <div class="cr-row-subtitle" style="white-space:normal">
+                        App name &amp; time only — never message contents.
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      class="cr-btn cr-btn-outline"
+                      @click=${() => void store.openNotificationAccessSettings()}
+                    >
+                      Enable
+                    </button>
+                  </div>
+                `
+              : nothing}
+            ${cloud?.locationGranted === false
+              ? html`
+                  <div style="display:flex;align-items:center;justify-content:space-between;gap:12px">
+                    <div>
+                      <div style="font-size:13.5px;font-weight:500">Coarse location (~110 m)</div>
+                      <div class="cr-row-subtitle" style="white-space:normal">
+                        Passive zero-battery zone only.
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      class="cr-btn cr-btn-outline"
+                      @click=${() => void store.requestLocationPermission()}
+                    >
+                      Allow
+                    </button>
+                  </div>
+                `
+              : nothing}
+          </div>
+
+          <div class="cr-dialog-actions">
+            <button
+              type="button"
+              class="cr-btn cr-btn-primary"
+              @click=${() => store.dismissContextOnboarding()}
+            >
+              Continue
             </button>
           </div>
         </div>

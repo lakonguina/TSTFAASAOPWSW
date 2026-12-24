@@ -7,6 +7,7 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.os.UserManager
 import androidx.webkit.WebViewCompat
+import java.util.TimeZone
 import java.util.concurrent.atomic.AtomicBoolean
 
 data class PolicyReport(val isDeviceOwner: Boolean, val text: String)
@@ -52,6 +53,12 @@ object PolicyManager {
 
     fun reconcile(context: Context): PolicyReport {
         val store = Store.get(context)
+        val maturedEvents = runCatching {
+            store.core.matureWithEventsJson(TimeZone.getDefault().id)
+        }.getOrDefault(emptyList())
+        for (evJson in maturedEvents) {
+            FirebaseCloud.recordInstantEventJson(context, evJson)
+        }
         val nextWake = store.mature()
         val dpm = context.getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager
         val admin = AdminReceiver.componentName(context)

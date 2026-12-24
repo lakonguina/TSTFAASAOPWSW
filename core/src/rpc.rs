@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::catalog::{blocklist_presets, element_catalog, ServiceDef, DELAY_CHOICES_MINUTES};
 use crate::imported::parse_blocklist;
-use crate::model::{Bookmark, Snapshot, Window};
+use crate::model::{Bookmark, PendingAction, Snapshot, Window};
 use crate::store::Store;
 use crate::time;
 use crate::{BlocklistPreset, ElementRule, CORE_VERSION};
@@ -187,14 +187,15 @@ pub struct RpcOutcome {
     pub mutated: bool,
     /// True when OS enforcement (app blocking, firewall/DNS, or cosmetics) changed.
     pub policy_changed: bool,
+    /// Pending actions that matured right before handling this RPC.
+    pub matured_actions: Vec<PendingAction>,
 }
 
 impl Store {
     /// Executes a domain RPC request, maturing any due pending actions first.
     pub fn handle_rpc(&mut self, req: CoreRpcRequest) -> RpcOutcome {
-        let pending_before = self.state().pending.len();
-        self.mature();
-        let matured_any = self.state().pending.len() != pending_before;
+        let (_, matured_actions) = self.mature_with_events(time::now_ms());
+        let matured_any = !matured_actions.is_empty();
         let mut mutated = matured_any;
         let mut policy_changed = matured_any;
         let response = match req {
@@ -514,6 +515,7 @@ impl Store {
             response,
             mutated,
             policy_changed,
+            matured_actions,
         }
     }
 

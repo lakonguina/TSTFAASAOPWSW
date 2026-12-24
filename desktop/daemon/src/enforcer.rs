@@ -21,6 +21,7 @@ pub trait PlatformEnforcer: Send {
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct EnforceReport {
     pub killed_pids: Vec<u32>,
+    pub killed_apps: Vec<String>,
     pub hosts_domains_written: usize,
     pub dns_domains_loaded: usize,
     pub nft_active: bool,
@@ -66,7 +67,7 @@ impl LinuxEnforcer {
         self
     }
 
-    fn find_matching_pids(blocked_apps: &BTreeSet<String>) -> Vec<u32> {
+    fn find_matching_pids(blocked_apps: &BTreeSet<String>) -> Vec<(u32, String)> {
         if blocked_apps.is_empty() {
             return Vec::new();
         }
@@ -102,8 +103,8 @@ impl LinuxEnforcer {
             }
             names.clear();
             collect_pid_names(&entry.path(), &mut names);
-            if names.iter().any(|n| needles.contains(n)) {
-                pids.push(pid);
+            if let Some(matched_app) = names.iter().find(|n| needles.contains(*n)) {
+                pids.push((pid, matched_app.clone()));
             }
         }
         pids
@@ -245,14 +246,18 @@ impl PlatformEnforcer for LinuxEnforcer {
     fn apply(&mut self, plan: &ReconcilePlan) -> io::Result<EnforceReport> {
         let matched = Self::find_matching_pids(&plan.blocked_apps);
         let mut killed = Vec::new();
+        let mut killed_apps = Vec::new();
         if !self.dry_run {
-            for pid in &matched {
+            for (pid, app_name) in &matched {
                 if let Ok(status) = Command::new("kill")
                     .args(["-TERM", &pid.to_string()])
                     .status()
                 {
                     if status.success() {
                         killed.push(*pid);
+                        if !killed_apps.contains(app_name) {
+                            killed_apps.push(app_name.clone());
+                        }
                     }
                 }
             }
@@ -292,6 +297,7 @@ impl PlatformEnforcer for LinuxEnforcer {
 
         Ok(EnforceReport {
             killed_pids: killed,
+            killed_apps,
             hosts_domains_written,
             dns_domains_loaded,
             nft_active,

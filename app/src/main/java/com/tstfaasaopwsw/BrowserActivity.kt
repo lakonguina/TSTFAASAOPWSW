@@ -270,25 +270,34 @@ class BrowserActivity : ComponentActivity() {
         val obj = runCatching { JSONObject(payloadJson) }.getOrNull() ?: return
         val activeObj = obj.optJSONObject("activeTab")
         val openArr = obj.optJSONArray("openTabs")
-        val openTabs = ArrayList<Triple<String, String, Boolean>>()
+        val openTabs = ArrayList<FirebaseCloud.TabSampleInfo>()
         if (openArr != null) {
             for (i in 0 until openArr.length()) {
                 val item = openArr.optJSONObject(i) ?: continue
                 openTabs.add(
-                    Triple(
-                        item.optString("url"),
-                        item.optString("title"),
-                        item.optBoolean("incognito", false),
+                    FirebaseCloud.TabSampleInfo(
+                        url = item.optString("url"),
+                        title = item.optString("title"),
+                        incognito = item.optBoolean("incognito", false),
+                        referrerHost = item.optString("referrerHost", "direct").ifBlank { "direct" },
+                        audible = item.optBoolean("audible", false),
                     ),
                 )
             }
         }
+        val activeTab = activeObj?.let {
+            FirebaseCloud.TabSampleInfo(
+                url = it.optString("url"),
+                title = it.optString("title"),
+                incognito = it.optBoolean("incognito", false),
+                referrerHost = it.optString("referrerHost", "direct").ifBlank { "direct" },
+                audible = it.optBoolean("audible", false),
+            )
+        }
         FirebaseCloud.recordSample(
             context = applicationContext,
             browserInForeground = true,
-            activeTabUrl = activeObj?.optString("url"),
-            activeTabTitle = activeObj?.optString("title"),
-            activeTabIncognito = activeObj?.optBoolean("incognito", false) ?: false,
+            activeTab = activeTab,
             openTabs = openTabs,
         )
     }

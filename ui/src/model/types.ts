@@ -34,7 +34,6 @@ export type InternalPageKind =
   | 'bookmarks'
   | 'history'
   | 'downloads'
-  | 'extensions'
   | 'settings';
 
 /** Dedicated subpage sections inside `tst://settings`. */
@@ -127,20 +126,6 @@ export interface LiveDownloadProgress {
   readonly savePath: string;
 }
 
-/** Installed Chrome Extension metadata on Desktop PC. */
-export interface InstalledExtension {
-  readonly id: string;
-  readonly runtimeId: string | null;
-  readonly name: string;
-  readonly version: string;
-  readonly description: string;
-  readonly iconUrl: string | null;
-  readonly enabled: boolean;
-  readonly source: 'webstore' | 'unpacked';
-  readonly hasPopup: boolean;
-  readonly hasOptions: boolean;
-}
-
 /** Discovered launchable OS application (Android package or Linux `.desktop`). */
 export interface InstalledApp {
   readonly app_id: string;
@@ -218,6 +203,7 @@ export interface BrowserTab {
   readonly pinned: boolean;
   readonly incognito: boolean;
   readonly devtoolsOpen: boolean;
+  readonly referrerHost: string;
   readonly internalHistory: readonly string[];
   readonly internalIndex: number;
 }
@@ -252,6 +238,8 @@ export interface CloudAccountStatus {
   readonly lastSyncMs: number | null;
   readonly lastSyncError: string | null;
   readonly usageAccessGranted?: boolean;
+  readonly notificationAccessGranted?: boolean;
+  readonly locationGranted?: boolean;
   readonly desktopFocusGranted?: boolean;
   readonly desktopFocusNeedsRelogin?: boolean;
   readonly termsAcceptedVersion?: string | null;
@@ -305,11 +293,15 @@ export interface OpenTabsTelemetryPayload {
     readonly url: string;
     readonly title: string;
     readonly incognito: boolean;
+    readonly referrerHost?: string;
+    readonly audible?: boolean;
   } | null;
   readonly openTabs: readonly {
     readonly url: string;
     readonly title: string;
     readonly incognito: boolean;
+    readonly referrerHost?: string;
+    readonly audible?: boolean;
   }[];
 }
 

@@ -26,6 +26,7 @@ import com.google.firebase.FirebaseApp
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.GoogleAuthProvider
 import com.tstfaasaopwsw.core.FfiTelemetryTracker
+import com.tstfaasaopwsw.core.ruleChangeEventFromRpcJson
 import io.sentry.ITransaction
 import io.sentry.Sentry
 import io.sentry.android.core.SentryAndroid
@@ -191,6 +192,12 @@ object FirebaseCloud {
         }
     }
 
+    fun openNotificationAccessSettings(activity: Activity) {
+        runCatching {
+            activity.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+        }
+    }
+
     fun requestDefaultBrowser(activity: Activity) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             val rm = activity.getSystemService(RoleManager::class.java)
@@ -228,6 +235,8 @@ object FirebaseCloud {
             .put("lastSyncMs", if (lastSync > 0L) lastSync else JSONObject.NULL)
             .put("lastSyncError", lastSyncError ?: JSONObject.NULL)
             .put("usageAccessGranted", AppUsage.hasPermission(appCtx))
+            .put("notificationAccessGranted", TstNotificationListener.isEnabled(appCtx))
+            .put("locationGranted", DeviceContext.hasLocationPermission(appCtx))
             .put("desktopFocusGranted", true)
             .put("desktopFocusNeedsRelogin", false)
             .put("termsAcceptedVersion", p.getString(KEY_TERMS_ACCEPTED_VERSION, null) ?: JSONObject.NULL)
@@ -368,24 +377,32 @@ object FirebaseCloud {
         return getStatusJson(appCtx)
     }
 
+    data class TabSampleInfo(
+        val url: String,
+        val title: String,
+        val incognito: Boolean,
+        val referrerHost: String = "direct",
+        val audible: Boolean = false,
+    )
+
     fun recordSample(
         context: Context,
         browserInForeground: Boolean,
-        activeTabUrl: String?,
-        activeTabTitle: String?,
-        activeTabIncognito: Boolean,
-        openTabs: List<Triple<String, String, Boolean>>,
+        activeTab: TabSampleInfo?,
+        openTabs: List<TabSampleInfo>,
     ) {
         val appCtx = context.applicationContext
         val t = ensureTracker(appCtx) ?: return
         val pm = appCtx.getSystemService(Context.POWER_SERVICE) as? PowerManager
         val isIdle = pm != null && !pm.isInteractive
+        val audibleCount = openTabs.count { it.audible }
 
         // External Android apps are swept exclusively via contiguous `UsageEvents` in `syncBlocking`,
         // so `recordSample` only tracks foreground TSTF sessions (zero double-counting).
         val sample = JSONObject()
             .put("isUserIdle", isIdle)
             .put("timezone", TimeZone.getDefault().id)
+            .put("context", DeviceContext.snapshot(appCtx, openTabs.size, audibleCount))
         if (browserInForeground) {
             sample.put(
                 "activeApp",
@@ -398,21 +415,88 @@ object FirebaseCloud {
                 ),
             )
         }
-        if (browserInForeground && !activeTabUrl.isNullOrBlank()) {
+        if (browserInForeground && activeTab != null && activeTab.url.isNotBlank()) {
             sample.put(
                 "activeTab",
                 JSONObject()
-                    .put("url", activeTabUrl)
-                    .put("title", activeTabTitle.orEmpty())
-                    .put("incognito", activeTabIncognito),
+                    .put("url", activeTab.url)
+                    .put("title", activeTab.title)
+                    .put("incognito", activeTab.incognito)
+                    .put("referrerHost", activeTab.referrerHost)
+                    .put("audible", activeTab.audible),
             )
         }
         val tabsArr = JSONArray()
-        for ((url, title, incog) in openTabs) {
-            tabsArr.put(JSONObject().put("url", url).put("title", title).put("incognito", incog))
+        for (tab in openTabs) {
+            tabsArr.put(
+                JSONObject()
+                    .put("url", tab.url)
+                    .put("title", tab.title)
+                    .put("incognito", tab.incognito)
+                    .put("referrerHost", tab.referrerHost)
+                    .put("audible", tab.audible),
+            )
         }
         sample.put("openTabs", tabsArr)
         ioExecutor.execute { runCatching { t.recordSampleJson(sample.toString()) } }
+    }
+
+    fun recordInstantEventJson(context: Context, eventJson: String) {
+        val appCtx = context.applicationContext
+        val t = ensureTracker(appCtx) ?: return
+        ioExecutor.execute { runCatching { t.recordInstantEventJson(eventJson) } }
+    }
+
+    fun recordRuleChangeFromRpc(context: Context, requestJson: String) {
+        val appCtx = context.applicationContext
+        val evJson = runCatching {
+            ruleChangeEventFromRpcJson(requestJson, TimeZone.getDefault().id)
+        }.getOrNull() ?: return
+        recordInstantEventJson(appCtx, evJson)
+    }
+
+    fun recordBlockHit(context: Context, rawUrl: String, source: String = "android_webview") {
+        val appCtx = context.applicationContext
+        val host = runCatching { Uri.parse(rawUrl).host?.trim()?.lowercase().orEmpty() }
+            .getOrDefault("")
+        if (host.isEmpty()) return
+        val extra = JSONObject()
+            .put("hit", JSONObject().put("source", source).put("target", host))
+            .put("ctx", DeviceContext.snapshot(appCtx))
+        val payload = JSONObject()
+            .put("kind", "block_hit")
+            .put("timezone", TimeZone.getDefault().id)
+            .put("host", host)
+            .put("extra", extra)
+            .put("dedupKey", "hit:$source:$host")
+            .put("dedupWindowMs", 5_000L)
+            .toString()
+        recordInstantEventJson(appCtx, payload)
+    }
+
+    fun recordNotificationEvent(
+        context: Context,
+        pkg: String,
+        appLabel: String,
+        category: String?,
+    ) {
+        val appCtx = context.applicationContext
+        if (pkg.isBlank() || !isTermsAccepted(appCtx)) return
+        val notifMeta = JSONObject()
+        if (!category.isNullOrBlank()) notifMeta.put("category", category)
+        val extra = JSONObject()
+            .put("notif", notifMeta)
+            .put("ctx", DeviceContext.snapshot(appCtx))
+        val payload = JSONObject()
+            .put("kind", "notification")
+            .put("timezone", TimeZone.getDefault().id)
+            .put("appId", pkg)
+            .put("appLabel", appLabel.take(120))
+            .put("extra", extra)
+            .put("dedupKey", "notif:$pkg")
+            .put("dedupWindowMs", 2_000L)
+            .toString()
+        recordInstantEventJson(appCtx, payload)
     }
 
     fun syncNowAsync(context: Context, onDone: ((String) -> Unit)? = null) {
@@ -596,7 +680,7 @@ object FirebaseCloud {
                     out.add(
                         JSONObject()
                             .put("eventId", eventId)
-                            .put("schemaVersion", 1)
+                            .put("schemaVersion", 2)
                             .put("deviceId", devId)
                             .put("platform", "android")
                             .put("kind", "app")
@@ -625,6 +709,7 @@ object FirebaseCloud {
 
         val events = usm.queryEvents(sinceMs, nowMs)
         val ev = UsageEvents.Event()
+        var lastUnlockEmitMs = 0L
         while (events.hasNextEvent()) {
             events.getNextEvent(ev)
             val pkg = ev.packageName.orEmpty()
@@ -649,6 +734,36 @@ object FirebaseCloud {
                 UsageEvents.Event.SCREEN_NON_INTERACTIVE,
                 UsageEvents.Event.KEYGUARD_SHOWN -> {
                     closeAllAt(ts)
+                }
+                UsageEvents.Event.SCREEN_INTERACTIVE,
+                UsageEvents.Event.KEYGUARD_HIDDEN -> {
+                    if (ts >= sinceMs && ts - lastUnlockEmitMs >= 5_000L) {
+                        lastUnlockEmitMs = ts
+                        val unlockSrc = if (ev.eventType == UsageEvents.Event.KEYGUARD_HIDDEN) {
+                            "keyguard_hidden"
+                        } else {
+                            "screen_interactive"
+                        }
+                        val unlockExtra = JSONObject()
+                            .put("unlock", JSONObject().put("source", unlockSrc))
+                        if (nowMs - ts in 0L..60_000L) {
+                            unlockExtra.put("ctx", DeviceContext.snapshot(context))
+                        }
+                        out.add(
+                            JSONObject()
+                                .put("eventId", sha256Hex32("android-unlock|$devId|$ts"))
+                                .put("schemaVersion", 2)
+                                .put("deviceId", devId)
+                                .put("platform", "android")
+                                .put("kind", "unlock")
+                                .put("state", "event")
+                                .put("startedAtMs", ts)
+                                .put("endedAtMs", ts)
+                                .put("durationSec", 0)
+                                .put("timezone", tz)
+                                .put("extra", unlockExtra),
+                        )
+                    }
                 }
             }
         }

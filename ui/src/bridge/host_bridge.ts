@@ -14,7 +14,6 @@ import type {
   CoreMeta,
   HostInfo,
   InstalledApp,
-  InstalledExtension,
   LiveDownloadProgress,
   OpenTabsTelemetryPayload,
   PermissionPromptRequest,
@@ -56,13 +55,12 @@ export interface HostEventHandlers {
   onUpdateStatus(status: string): void;
   onHtmlFullscreenChanged?(fullscreen: boolean): void;
   onSslError?(guestId: number, url: string, host: string): void;
-  onExtensionsChanged?(extensions: readonly InstalledExtension[]): void;
-  onExtensionInstallStatus?(status: string): void;
   onPermissionRequest?(req: PermissionPromptRequest): void;
   onPermissionDismissed?(id: string): void;
   onSitePermissionsChanged?(perms: SitePermissionsSnapshot): void;
   onCloudStatusChanged?(status: CloudAccountStatus): void;
   onDevToolsStateChanged?(guestId: number, open: boolean): void;
+  onTabTransferredOut?(sourceWindowToken: string, tabId: string): void;
   onForwardedShortcut?(ev: {
     readonly key: string;
     readonly ctrl: boolean;
@@ -77,7 +75,7 @@ export interface HostBridge {
   getMeta(): Promise<CoreMeta>;
   getSnapshot(): Promise<Snapshot>;
   getInstalledApps(): Promise<InstalledApp[]>;
-  checkUrlBlocked(url: string): Promise<boolean>;
+  checkUrlBlocked(url: string, recordHit?: boolean): Promise<boolean>;
   tickUsage(url: string, seconds: number): Promise<TickOutcome>;
 
   requestDelay(minutes: number): Promise<Snapshot>;
@@ -134,19 +132,6 @@ export interface HostBridge {
     action: 'pause' | 'resume' | 'cancel' | 'show',
     savePath?: string,
   ): Promise<boolean>;
-
-  // Chrome Extensions (Desktop PC; graceful no-ops on Android).
-  getExtensions(): Promise<InstalledExtension[]>;
-  installWebStoreExtension(storeId: string): Promise<InstalledExtension[]>;
-  installUnpackedExtension(): Promise<InstalledExtension[]>;
-  toggleExtension(id: string, enabled: boolean): Promise<InstalledExtension[]>;
-  removeExtension(id: string): Promise<InstalledExtension[]>;
-  openExtensionPopup(
-    id: string,
-    activeGuestId?: number | null,
-    anchor?: {readonly x: number; readonly y: number},
-  ): Promise<boolean>;
-  closeExtensionPopup(): Promise<void>;
   setDeviceEmulation(params: {
     readonly guestId: number;
     readonly enabled: boolean;
@@ -155,6 +140,23 @@ export interface HostBridge {
 
   // Desktop window & guest WebContents controls (no-ops on Android).
   openNewWindow(url?: string, screenX?: number, screenY?: number): Promise<void>;
+  notifyTabDragStart(payload: {
+    readonly sourceWindowToken: string;
+    readonly tabId: string;
+    readonly url: string;
+    readonly title: string;
+    readonly pinned: boolean;
+    readonly incognito: boolean;
+  }): void;
+  claimDraggedTab(url: string): Promise<{
+    readonly sourceWindowToken: string;
+    readonly tabId: string;
+    readonly url: string;
+    readonly title: string;
+    readonly pinned: boolean;
+    readonly incognito: boolean;
+  } | null>;
+  completeTabTransfer(sourceWindowToken: string, tabId: string): Promise<void>;
   windowMinimize(): Promise<void>;
   windowToggleMaximize(): Promise<boolean>;
   windowToggleFullScreen(): Promise<boolean>;
@@ -232,6 +234,8 @@ export interface HostBridge {
   cloudEnableDesktopFocus(): Promise<CloudAccountStatus | null>;
   reportOpenTabs(payload: OpenTabsTelemetryPayload): void;
   openUsageAccessSettings(): Promise<void>;
+  openNotificationAccessSettings(): Promise<void>;
+  requestLocationPermission(): Promise<void>;
   setDefaultBrowser(): Promise<boolean>;
 
   // DEV sandbox actions (only active when `HostInfo.isDev === true`).
@@ -297,6 +301,8 @@ interface AndroidJsInterface {
   ): void;
   reportOpenTabsJson?(payloadJson: string): void;
   openUsageAccessSettings?(): void;
+  openNotificationAccessSettings?(): void;
+  requestLocationPermission?(): void;
   setDefaultBrowser?(): void;
   closeApp?(): void;
 }
@@ -340,8 +346,12 @@ abstract class BaseHostBridge implements HostBridge {
     return this.rpcSnapshot({op: 'get_snapshot'});
   }
 
-  async checkUrlBlocked(url: string): Promise<boolean> {
-    const resp = await this.dispatchCoreRpc({op: 'check_url', url});
+  async checkUrlBlocked(url: string, recordHit = false): Promise<boolean> {
+    const resp = await this.dispatchCoreRpc({
+      op: 'check_url',
+      url,
+      ...(recordHit ? {record_hit: true} : {}),
+    });
     return Boolean(resp['blocked']);
   }
 
@@ -521,34 +531,6 @@ abstract class BaseHostBridge implements HostBridge {
   ): Promise<boolean> {
     return Promise.resolve(false);
   }
-  getExtensions(): Promise<InstalledExtension[]> {
-    return Promise.resolve([]);
-  }
-  installWebStoreExtension(_storeId: string): Promise<InstalledExtension[]> {
-    return Promise.resolve([]);
-  }
-  installUnpackedExtension(): Promise<InstalledExtension[]> {
-    return Promise.resolve([]);
-  }
-  toggleExtension(
-    _id: string,
-    _enabled: boolean,
-  ): Promise<InstalledExtension[]> {
-    return Promise.resolve([]);
-  }
-  removeExtension(_id: string): Promise<InstalledExtension[]> {
-    return Promise.resolve([]);
-  }
-  openExtensionPopup(
-    _id: string,
-    _activeGuestId?: number | null,
-    _anchor?: {readonly x: number; readonly y: number},
-  ): Promise<boolean> {
-    return Promise.resolve(false);
-  }
-  closeExtensionPopup(): Promise<void> {
-    return Promise.resolve();
-  }
   setDeviceEmulation(_params: {
     readonly guestId: number;
     readonly enabled: boolean;
@@ -558,6 +540,27 @@ abstract class BaseHostBridge implements HostBridge {
   }
 
   openNewWindow(_url?: string, _screenX?: number, _screenY?: number): Promise<void> {
+    return Promise.resolve();
+  }
+  notifyTabDragStart(_payload: {
+    readonly sourceWindowToken: string;
+    readonly tabId: string;
+    readonly url: string;
+    readonly title: string;
+    readonly pinned: boolean;
+    readonly incognito: boolean;
+  }): void {}
+  claimDraggedTab(_url: string): Promise<{
+    readonly sourceWindowToken: string;
+    readonly tabId: string;
+    readonly url: string;
+    readonly title: string;
+    readonly pinned: boolean;
+    readonly incognito: boolean;
+  } | null> {
+    return Promise.resolve(null);
+  }
+  completeTabTransfer(_sourceWindowToken: string, _tabId: string): Promise<void> {
     return Promise.resolve();
   }
   windowMinimize(): Promise<void> {
@@ -678,6 +681,12 @@ abstract class BaseHostBridge implements HostBridge {
   openUsageAccessSettings(): Promise<void> {
     return Promise.resolve();
   }
+  openNotificationAccessSettings(): Promise<void> {
+    return Promise.resolve();
+  }
+  requestLocationPermission(): Promise<void> {
+    return Promise.resolve();
+  }
   setDefaultBrowser(): Promise<boolean> {
     return Promise.resolve(false);
   }
@@ -793,55 +802,6 @@ class ElectronHostBridge extends BaseHostBridge {
     });
   }
 
-  override getExtensions(): Promise<InstalledExtension[]> {
-    return this.bridge.invoke<InstalledExtension[]>('get_extensions');
-  }
-
-  override installWebStoreExtension(
-    storeId: string,
-  ): Promise<InstalledExtension[]> {
-    return this.bridge.invoke<InstalledExtension[]>(
-      'install_webstore_extension',
-      {storeId},
-    );
-  }
-
-  override installUnpackedExtension(): Promise<InstalledExtension[]> {
-    return this.bridge.invoke<InstalledExtension[]>(
-      'install_unpacked_extension',
-    );
-  }
-
-  override toggleExtension(
-    id: string,
-    enabled: boolean,
-  ): Promise<InstalledExtension[]> {
-    return this.bridge.invoke<InstalledExtension[]>('toggle_extension', {
-      id,
-      enabled,
-    });
-  }
-
-  override removeExtension(id: string): Promise<InstalledExtension[]> {
-    return this.bridge.invoke<InstalledExtension[]>('remove_extension', {id});
-  }
-
-  override openExtensionPopup(
-    id: string,
-    activeGuestId?: number | null,
-    anchor?: {readonly x: number; readonly y: number},
-  ): Promise<boolean> {
-    return this.bridge.invoke<boolean>('open_extension_popup', {
-      id,
-      activeGuestId: activeGuestId ?? null,
-      anchor: anchor ?? null,
-    });
-  }
-
-  override closeExtensionPopup(): Promise<void> {
-    return this.bridge.invoke<void>('close_extension_popup');
-  }
-
   override setDeviceEmulation(params: {
     readonly guestId: number;
     readonly enabled: boolean;
@@ -856,6 +816,38 @@ class ElectronHostBridge extends BaseHostBridge {
     screenY?: number,
   ): Promise<void> {
     return this.bridge.invoke<void>('open_new_window', {url, screenX, screenY});
+  }
+
+  override notifyTabDragStart(payload: {
+    readonly sourceWindowToken: string;
+    readonly tabId: string;
+    readonly url: string;
+    readonly title: string;
+    readonly pinned: boolean;
+    readonly incognito: boolean;
+  }): void {
+    this.bridge.send?.('tab_drag_start', payload);
+  }
+
+  override claimDraggedTab(url: string): Promise<{
+    readonly sourceWindowToken: string;
+    readonly tabId: string;
+    readonly url: string;
+    readonly title: string;
+    readonly pinned: boolean;
+    readonly incognito: boolean;
+  } | null> {
+    return this.bridge.invoke('claim_dragged_tab', {url});
+  }
+
+  override completeTabTransfer(
+    sourceWindowToken: string,
+    tabId: string,
+  ): Promise<void> {
+    return this.bridge.invoke<void>('complete_tab_transfer', {
+      sourceWindowToken,
+      tabId,
+    });
   }
 
   override windowMinimize(): Promise<void> {
@@ -1042,14 +1034,6 @@ class ElectronHostBridge extends BaseHostBridge {
         'browser:download-progress',
         (item) => handlers.onDownloadProgress?.(item),
       ),
-      this.bridge.on<{readonly extensions: readonly InstalledExtension[]}>(
-        'browser:extensions-changed',
-        ({extensions}) => handlers.onExtensionsChanged?.(extensions),
-      ),
-      this.bridge.on<{readonly status: string}>(
-        'browser:extension-install-status',
-        ({status}) => handlers.onExtensionInstallStatus?.(status),
-      ),
       this.bridge.on<void>('browser:cosmetics-updated', () =>
         handlers.onCosmeticScriptUpdated(),
       ),
@@ -1059,6 +1043,12 @@ class ElectronHostBridge extends BaseHostBridge {
       ),
       this.bridge.on<CloudAccountStatus>('browser:cloud-status', (status) =>
         handlers.onCloudStatusChanged?.(status),
+      ),
+      this.bridge.on<{
+        readonly sourceWindowToken: string;
+        readonly tabId: string;
+      }>('browser:tab-transferred-out', ({sourceWindowToken, tabId}) =>
+        handlers.onTabTransferredOut?.(sourceWindowToken, tabId),
       ),
       this.bridge.on<{readonly fullscreen: boolean}>(
         'browser:fullscreen',
@@ -1339,6 +1329,16 @@ class AndroidHostBridge extends BaseHostBridge {
 
   override openUsageAccessSettings(): Promise<void> {
     this.android.openUsageAccessSettings?.();
+    return Promise.resolve();
+  }
+
+  override openNotificationAccessSettings(): Promise<void> {
+    this.android.openNotificationAccessSettings?.();
+    return Promise.resolve();
+  }
+
+  override requestLocationPermission(): Promise<void> {
+    this.android.requestLocationPermission?.();
     return Promise.resolve();
   }
 

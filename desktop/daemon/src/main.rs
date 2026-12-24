@@ -192,10 +192,17 @@ fn main() -> std::io::Result<()> {
                 } else {
                     meter_running_apps(&mut guard.store, TICK_INTERVAL_SECS as i32)
                 };
-                let pending_before = guard.store.state().pending.len();
+                let (_, matured_actions) = guard.store.mature_with_events(tst_core::time::now_ms());
+                let matured = !matured_actions.is_empty();
+                if matured {
+                    guard.record_matured_rule_changes(&matured_actions);
+                }
                 let plan = guard.store.reconcile();
-                let matured = guard.store.state().pending.len() != pending_before;
-                let _ = guard.enforcer.apply(&plan);
+                if let Ok(report) = guard.enforcer.apply(&plan) {
+                    for killed_app in &report.killed_apps {
+                        guard.record_block_hit("daemon_enforcer", None, Some(killed_app));
+                    }
+                }
                 if metered || matured {
                     let _ = guard.store.save_to_file(&guard.state_path);
                 }
@@ -211,6 +218,31 @@ fn main() -> std::io::Result<()> {
                     let outcome = check_and_apply_deb_update(&cur, &dir, dry_run);
                     eprintln!("tst_daemon auto-update check: {}", outcome.summary());
                 });
+            }
+        }
+    });
+
+    // Dedicated 1s background telemetry loop: refreshes subprocess probes (`loginctl`,
+    // `bluetoothctl`) strictly OUTSIDE `state.lock()` with hard timeouts, then captures
+    // sub-5s window focus switches even when the Electron browser window is closed.
+    let bg_telemetry_state = Arc::clone(&state);
+    thread::spawn(move || {
+        let mut bg_tick: u64 = 0;
+        loop {
+            thread::sleep(Duration::from_secs(1));
+            bg_tick = bg_tick.wrapping_add(1);
+            let cached_locked = if bg_tick == 1 || bg_tick.is_multiple_of(10) {
+                tst_daemon::context::probe_loginctl_locked()
+            } else {
+                None
+            };
+            let cached_bt = if bg_tick == 1 || bg_tick.is_multiple_of(30) {
+                Some(tst_daemon::context::probe_connected_bluetooth_devices())
+            } else {
+                None
+            };
+            if let Ok(mut guard) = bg_telemetry_state.lock() {
+                guard.poll_background_telemetry(cached_locked, cached_bt);
             }
         }
     });

@@ -140,9 +140,13 @@ fn handle_client(mut client: TcpStream, state: &Arc<Mutex<DaemonState>>) -> io::
         .lock()
         .map(|mut guard| {
             guard.store.mature();
-            guard
+            let is_blocked = guard
                 .store
-                .is_host_hard_blocked_in_browser(&host, time::now_minute_of_day())
+                .is_host_hard_blocked_in_browser(&host, time::now_minute_of_day());
+            if is_blocked {
+                guard.record_block_hit("daemon_proxy", Some(&host), None);
+            }
+            is_blocked
         })
         .unwrap_or(false);
 

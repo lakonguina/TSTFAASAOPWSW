@@ -658,11 +658,15 @@ internal class BrowserTab(
     }
 
     private fun emitBlocked(uri: String) {
+        val clean = unwrapViewSource(uri)
+        if (!incognito) {
+            FirebaseCloud.recordBlockHit(activity.applicationContext, clean, "android_webview")
+        }
         emitEvent(
             JSONObject()
                 .put("tabId", tabId)
                 .put("url", uri)
-                .put("blockedUrl", unwrapViewSource(uri))
+                .put("blockedUrl", clean)
                 .put("loading", false)
                 .put("progress", 100),
         )

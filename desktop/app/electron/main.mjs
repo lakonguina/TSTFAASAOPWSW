@@ -40,7 +40,6 @@ import {
   probeSocketOnce,
   systemCandidateSockets,
 } from './daemon_client.mjs';
-import { ExtensionManager } from './extensions.mjs';
 import { DesktopCloudManager } from './cloud.mjs';
 import { buildMergedInstalledApps } from './linux_apps.mjs';
 
@@ -164,14 +163,11 @@ const allowedInsecureHosts = new Set();
 const activeDownloads = new Map();
 /** Pending non-blocking Chrome omnibox permission prompts (`reqId -> entry`). */
 const pendingPermissionRequests = new Map();
-/** Staged Web Store `beginInstallWithManifest3` IDs awaiting `completeInstall`. */
-const stagedWebStoreInstalls = new Set();
 /** Docked split-pane DevTools `WebContentsView` instances keyed by guest WebContents ID. */
 const dockedDevToolsByGuestId = new Map();
 let devtoolsLayoutSeq = 0;
 let askWhereToSave = false;
 let activeSearchEngine = 'google';
-let extensionManager = null;
 
 const DEFAULT_PERMISSION_DECISIONS = {
   popups: 'allow',
@@ -341,28 +337,6 @@ function queueOmniboxPermissionPrompt({
   });
 }
 
-function toManagementExtensionInfo(ext) {
-  return {
-    id: ext.id,
-    name: ext.name,
-    shortName: ext.name,
-    description: ext.description || '',
-    version: ext.version || '1.0',
-    enabled: Boolean(ext.enabled),
-    mayDisable: true,
-    mayEnable: true,
-    isApp: false,
-    type: 'extension',
-    installType: ext.source === 'unpacked' ? 'development' : 'normal',
-    homepageUrl: '',
-    updateUrl: '',
-    offlineEnabled: true,
-    optionsUrl: '',
-    permissions: [],
-    hostPermissions: [],
-  };
-}
-
 function downloadsDir() {
   if (process.env.XDG_DOWNLOAD_DIR && process.env.XDG_DOWNLOAD_DIR.trim()) {
     return process.env.XDG_DOWNLOAD_DIR.trim();
@@ -382,19 +356,22 @@ function isAllowedTabScheme(rawUrl) {
     inner.startsWith('http://') ||
     inner.startsWith('https://') ||
     inner.startsWith('file://') ||
-    inner.startsWith('chrome-extension://') ||
     inner.startsWith('about:')
   );
 }
 
-async function checkUrlBlocked(urlStr) {
+async function checkUrlBlocked(urlStr, recordHit = false) {
   const inner = unwrapViewSource(urlStr);
   if (!inner.startsWith('http://') && !inner.startsWith('https://')) {
     return false;
   }
   try {
     const resp = await daemon.dispatch({ op: 'check_url', url: inner });
-    return Boolean(resp.blocked);
+    const blocked = Boolean(resp.blocked);
+    if (blocked && recordHit) {
+      void cloudManager?.recordBlockHit(inner, 'browser_ui');
+    }
+    return blocked;
   } catch {
     return false;
   }
@@ -495,9 +472,6 @@ async function createBrowserWindow({
   }
   win.on('closed', () => {
     browserWindows.delete(win);
-    if (extensionManager?.activePopup?.hostWin === win) {
-      extensionManager.closePopup();
-    }
     for (const [guestId, entry] of dockedDevToolsByGuestId.entries()) {
       if (entry.hostWin === win) {
         closeDockedDevTools(guestId, false);
@@ -509,16 +483,10 @@ async function createBrowserWindow({
     'will-attach-webview',
     (_event, webPreferences, params) => {
       delete webPreferences.preloadURL;
-      const isExtPage = String(params.src || '').startsWith(
-        'chrome-extension://',
-      );
-      webPreferences.preload = path.join(
-        __dirname,
-        isExtPage ? 'extension_preload.cjs' : 'tab_preload.cjs',
-      );
+      webPreferences.preload = path.join(__dirname, 'tab_preload.cjs');
       webPreferences.nodeIntegration = false;
-      webPreferences.contextIsolation = !isExtPage;
-      webPreferences.sandbox = !isExtPage;
+      webPreferences.contextIsolation = true;
+      webPreferences.sandbox = true;
       webPreferences.backgroundThrottling = false;
       params.partition =
         params.partition === INCOGNITO_PARTITION
@@ -559,7 +527,7 @@ async function configurePartitionSession(
         callback({});
         return;
       }
-      checkUrlBlocked(details.url)
+      checkUrlBlocked(details.url, !isIncognito)
         .then((blocked) => callback(blocked ? { cancel: true } : {}))
         .catch(() => callback({}));
     },
@@ -652,9 +620,6 @@ async function configurePartitionSession(
 
   partSession.setPermissionCheckHandler(
     (_webContents, permission, requestingOrigin) => {
-      if (String(requestingOrigin || '').startsWith('chrome-extension://')) {
-        return true;
-      }
       if (autoAllowedPermissions.has(permission)) {
         return true;
       }
@@ -673,10 +638,6 @@ async function configurePartitionSession(
   partSession.setPermissionRequestHandler(
     (webContents, permission, callback, details) => {
       const reqUrl = details.requestingUrl || webContents?.getURL() || '';
-      if (reqUrl.startsWith('chrome-extension://')) {
-        callback(true);
-        return;
-      }
       if (autoAllowedPermissions.has(permission)) {
         callback(true);
         return;
@@ -778,7 +739,7 @@ async function configureBrowserSession() {
     }
   }
 
-  const [browserSession] = await Promise.all([
+  await Promise.all([
     configurePartitionSession(WEBVIEW_PARTITION, {
       isIncognito: false,
       proxyUrl,
@@ -788,15 +749,6 @@ async function configureBrowserSession() {
       proxyUrl,
     }),
   ]);
-
-  extensionManager = new ExtensionManager({
-    userDataDir: app.getPath('userData'),
-    checkUrlBlocked,
-    onOpenTab: (win, url) => sendToWindow(win, 'browser:new-tab', { url }),
-    onChanged: (extensions) =>
-      broadcastUiEvent('browser:extensions-changed', { extensions }),
-  });
-  await extensionManager.init(browserSession);
 }
 
 async function saveGuestPageAs(contents) {
@@ -1440,7 +1392,7 @@ function registerIpcHandlers() {
     if (req?.op === 'check_url' && typeof req.url === 'string') {
       return {
         status: 'url_check',
-        blocked: await checkUrlBlocked(req.url),
+        blocked: await checkUrlBlocked(req.url, Boolean(req.record_hit)),
       };
     }
     const resp = await daemon.dispatch(req);
@@ -1518,8 +1470,28 @@ function registerIpcHandlers() {
       );
     });
 
+  const parseSemverTuple = (raw) => {
+    const clean = String(raw || '')
+      .trim()
+      .replace(/^desktop-v|^v/i, '')
+      .split(/[-+]/)[0];
+    const parts = clean.split('.').map((p) => Number.parseInt(p, 10));
+    if (parts.length === 0 || Number.isNaN(parts[0])) return null;
+    return [parts[0] || 0, parts[1] || 0, parts[2] || 0];
+  };
+
+  const compareSemver = (a, b) => {
+    const va = parseSemverTuple(a);
+    const vb = parseSemverTuple(b);
+    if (!va || !vb) return 0;
+    for (let i = 0; i < 3; i++) {
+      if (va[i] !== vb[i]) return va[i] > vb[i] ? 1 : -1;
+    }
+    return 0;
+  };
+
   let debInstallWatchTimer = null;
-  const watchDebInstallCompletion = () => {
+  const watchDebInstallCompletion = (targetVersion = null) => {
     if (debInstallWatchTimer) {
       clearInterval(debInstallWatchTimer);
       debInstallWatchTimer = null;
@@ -1533,7 +1505,10 @@ function registerIpcHandlers() {
         return;
       }
       const installedVer = await getInstalledDebVersion();
-      if (installedVer && installedVer !== APP_VERSION) {
+      const reachedTarget = targetVersion
+        ? Boolean(installedVer && compareSemver(installedVer, targetVersion) >= 0)
+        : Boolean(installedVer && compareSemver(installedVer, APP_VERSION) > 0);
+      if (reachedTarget) {
         clearInterval(debInstallWatchTimer);
         debInstallWatchTimer = null;
         broadcastUiEvent('browser:update-status', {
@@ -1543,29 +1518,40 @@ function registerIpcHandlers() {
     }, 3000);
   };
 
+  // Proactively detect silent background .deb updates so the toolbar immediately offers Restart.
+  const checkPendingRestartFromDisk = async () => {
+    if (IS_DEV) return;
+    const installedVer = await getInstalledDebVersion();
+    if (installedVer && compareSemver(installedVer, APP_VERSION) > 0) {
+      broadcastUiEvent('browser:update-status', {
+        status: `Updated to v${installedVer} — restart app to apply`,
+      });
+    }
+  };
+  setTimeout(() => void checkPendingRestartFromDisk(), 5000);
+  setInterval(() => void checkPendingRestartFromDisk(), 120_000);
+
   ipcMain.handle('tst:check_for_updates', async () => {
     const { mode } = await daemon.resolveActiveSocket(false);
-    if (mode === 'daemon') {
-      const installedVer = await getInstalledDebVersion();
-      if (installedVer && installedVer !== APP_VERSION) {
-        return `Updated to v${installedVer} — restart app to apply`;
-      }
-    }
     const op = mode === 'daemon' ? 'check_update' : 'check_standalone_update';
     const resp = await daemon.dispatch({ op }, 25_000);
     const o = resp.outcome;
     if (o.kind === 'up_to_date') {
-      if (o.current_version && o.current_version !== APP_VERSION) {
-        return `Updated to v${o.current_version} — restart app to apply`;
+      if (o.current_version && compareSemver(o.current_version, APP_VERSION) > 0) {
+        const msg = `Updated to v${o.current_version} — restart app to apply`;
+        broadcastUiEvent('browser:update-status', { status: msg });
+        return msg;
       }
       return `Up to date (v${o.current_version})`;
     }
     if (o.kind === 'installing') {
-      watchDebInstallCompletion();
+      watchDebInstallCompletion(o.target_version);
       return `Installing update v${o.target_version} in background…`;
     }
     if (o.kind === 'app_image_updated') {
-      return `Updated to v${o.target_version} — restart app to apply`;
+      const msg = `Updated to v${o.target_version} — restart app to apply`;
+      broadcastUiEvent('browser:update-status', { status: msg });
+      return msg;
     }
     if (o.kind === 'available') {
       return `Update v${o.target_version} available on GitHub Releases`;
@@ -1745,186 +1731,6 @@ function registerIpcHandlers() {
     },
   );
 
-  // Chrome Extensions & Chrome Web Store 1-click installation (Desktop PC)
-  ipcMain.handle('tst:get_extensions', () =>
-    extensionManager ? extensionManager.listExtensions() : [],
-  );
-
-  ipcMain.handle('tst:install_webstore_extension', async (_e, { storeId }) => {
-    if (!extensionManager) return [];
-    const browserSession = session.fromPartition(WEBVIEW_PARTITION);
-    return extensionManager.installFromWebStore(storeId, browserSession);
-  });
-
-  ipcMain.handle('tst:install_unpacked_extension', async (event) => {
-    if (!extensionManager) return [];
-    const hostWin = ownerWindowFor(event.sender);
-    const browserSession = session.fromPartition(WEBVIEW_PARTITION);
-    return extensionManager.installUnpacked(hostWin, browserSession);
-  });
-
-  ipcMain.handle('tst:toggle_extension', async (_e, { id, enabled }) => {
-    if (!extensionManager) return [];
-    const browserSession = session.fromPartition(WEBVIEW_PARTITION);
-    return extensionManager.setEnabled(id, Boolean(enabled), browserSession);
-  });
-
-  ipcMain.handle('tst:remove_extension', (_e, { id }) => {
-    if (!extensionManager) return [];
-    const browserSession = session.fromPartition(WEBVIEW_PARTITION);
-    return extensionManager.remove(id, browserSession);
-  });
-
-  ipcMain.handle(
-    'tst:open_extension_popup',
-    (event, { id, activeGuestId = null, anchor = null } = {}) => {
-      if (!extensionManager) return false;
-      const hostWin = ownerWindowFor(event.sender);
-      const browserSession = session.fromPartition(WEBVIEW_PARTITION);
-      return extensionManager.openPopup(id, hostWin, browserSession, {
-        activeGuestId,
-        anchor,
-      });
-    },
-  );
-
-  ipcMain.handle('tst:close_extension_popup', () => {
-    extensionManager?.closePopup();
-  });
-
-  ipcMain.handle('tst:ext-context', () => ({
-    activeGuestId: extensionManager?.lastActiveGuestId ?? null,
-  }));
-
-  ipcMain.handle(
-    'tst:ext-open-tab',
-    async (event, { url, active = true, extOrigin = '' } = {}) => {
-      let targetUrl = String(url || '').trim();
-      if (targetUrl && !/^[a-z][a-z0-9+.-]*:/i.test(targetUrl) && extOrigin) {
-        targetUrl = `${extOrigin.replace(/\/+$/, '')}/${targetUrl.replace(/^\/+/, '')}`;
-      }
-      if (!targetUrl || !isAllowedTabScheme(targetUrl)) {
-        return { id: 0, url: '' };
-      }
-      if (await checkUrlBlocked(targetUrl)) {
-        return { id: 0, url: targetUrl };
-      }
-      const hostWin =
-        extensionManager?.activePopup?.hostWin ?? ownerWindowFor(event.sender);
-      if (active) {
-        extensionManager?.closePopup();
-      }
-      sendToWindow(hostWin, 'browser:new-tab', { url: targetUrl });
-      return { id: Date.now() % 100000, url: targetUrl };
-    },
-  );
-
-  ipcMain.handle('tst:ext-close-tabs', () => true);
-
-  ipcMain.on('tst:ext-popup-autoresize', (_event, { width, height } = {}) => {
-    if (Number.isFinite(width) && Number.isFinite(height)) {
-      extensionManager?.resizeActivePopup(width, height);
-    }
-  });
-
-  // Chrome Web Store `chrome.webstorePrivate` & `chrome.management` RPC (origin-locked)
-  ipcMain.handle('tst:cws-rpc', async (event, { op, args } = {}) => {
-    const senderUrl = event.senderFrame?.url || event.sender.getURL() || '';
-    let trusted = false;
-    try {
-      const parsed = new URL(senderUrl);
-      trusted =
-        parsed.protocol === 'https:' &&
-        (parsed.hostname === 'chromewebstore.google.com' ||
-          (parsed.hostname === 'chrome.google.com' &&
-            parsed.pathname.startsWith('/webstore')));
-    } catch {}
-    if (!trusted || !extensionManager) {
-      throw new Error('Unauthorized webstorePrivate caller');
-    }
-
-    const browserSession = session.fromPartition(WEBVIEW_PARTITION);
-    const hostWin = ownerWindowFor(event.sender);
-
-    if (op === 'getExtensionStatus') {
-      const targetId = String(args?.id ?? '').toLowerCase();
-      const found = extensionManager
-        .listExtensions()
-        .find((e) => e.id === targetId);
-      if (!found) return 'installable';
-      return found.enabled ? 'enabled' : 'disabled';
-    }
-
-    if (op === 'beginInstall') {
-      const targetId = String(args?.id ?? '').toLowerCase();
-      if (!/^[a-p]{32}$/.test(targetId)) {
-        return 'invalid_id';
-      }
-      stagedWebStoreInstalls.add(targetId);
-      sendToWindow(hostWin, 'browser:extension-install-status', {
-        status: 'Installing extension from Chrome Web Store…',
-      });
-      return '';
-    }
-
-    if (op === 'completeInstall') {
-      const targetId = String(args?.id ?? '').toLowerCase();
-      stagedWebStoreInstalls.delete(targetId);
-      try {
-        const list = await extensionManager.installFromWebStore(
-          targetId,
-          browserSession,
-        );
-        const added = list.find((e) => e.id === targetId);
-        sendToWindow(hostWin, 'browser:extension-install-status', {
-          status: added ? `Added "${added.name}"` : 'Extension installed',
-        });
-        return added ? toManagementExtensionInfo(added) : null;
-      } catch (err) {
-        const msg = err?.message || 'unknown error';
-        sendToWindow(hostWin, 'browser:extension-install-status', {
-          status: `Extension install failed: ${msg}`,
-        });
-        throw new Error(msg);
-      }
-    }
-
-    if (op === 'getAllExtensions') {
-      return extensionManager.listExtensions().map(toManagementExtensionInfo);
-    }
-
-    if (op === 'getExtensionInfo') {
-      const targetId = String(args?.id ?? '').toLowerCase();
-      const found = extensionManager
-        .listExtensions()
-        .find((e) => e.id === targetId);
-      if (!found) throw new Error('Failed to find extension');
-      return toManagementExtensionInfo(found);
-    }
-
-    if (op === 'setEnabled') {
-      const targetId = String(args?.id ?? '').toLowerCase();
-      const list = await extensionManager.setEnabled(
-        targetId,
-        Boolean(args?.enabled),
-        browserSession,
-      );
-      const updated = list.find((e) => e.id === targetId);
-      return updated ? toManagementExtensionInfo(updated) : null;
-    }
-
-    if (op === 'uninstall') {
-      const targetId = String(args?.id ?? '').toLowerCase();
-      extensionManager.remove(targetId, browserSession);
-      sendToWindow(hostWin, 'browser:extension-install-status', {
-        status: 'Extension removed',
-      });
-      return true;
-    }
-
-    return null;
-  });
-
   ipcMain.handle('tst:guest_action', async (event, { guestId, action }) => {
     if (action === 'close-devtools') {
       const idNum = Number(guestId);
@@ -2054,6 +1860,44 @@ function registerIpcHandlers() {
         screenX,
         screenY,
       });
+    },
+  );
+  let activeDraggedTab = null;
+  ipcMain.on('tst:tab_drag_start', (_event, payload = {}) => {
+    if (payload && payload.sourceWindowToken && payload.tabId) {
+      activeDraggedTab = {
+        sourceWindowToken: String(payload.sourceWindowToken),
+        tabId: String(payload.tabId),
+        url: String(payload.url || ''),
+        title: String(payload.title || ''),
+        pinned: Boolean(payload.pinned),
+        incognito: Boolean(payload.incognito),
+        tsMs: Date.now(),
+      };
+    }
+  });
+  ipcMain.handle('tst:claim_dragged_tab', (_event, { url } = {}) => {
+    if (!activeDraggedTab || Date.now() - activeDraggedTab.tsMs > 20_000) {
+      activeDraggedTab = null;
+      return null;
+    }
+    if (url && activeDraggedTab.url && String(url) !== activeDraggedTab.url) {
+      return null;
+    }
+    const found = activeDraggedTab;
+    activeDraggedTab = null;
+    return found;
+  });
+  ipcMain.handle(
+    'tst:complete_tab_transfer',
+    (_event, { sourceWindowToken, tabId } = {}) => {
+      activeDraggedTab = null;
+      if (sourceWindowToken && tabId) {
+        broadcastUiEvent('browser:tab-transferred-out', {
+          sourceWindowToken: String(sourceWindowToken),
+          tabId: String(tabId),
+        });
+      }
     },
   );
   ipcMain.handle('tst:window_minimize', (event) =>

@@ -15,7 +15,7 @@ class TickReceiver : BroadcastReceiver() {
                     .onFailure { FirebaseCloud.recordNonFatal(app, it, "tick_reconcile") }
                 Updater.checkInBackground(app)
                 ImportedLists.refreshInBackground(app)
-                FirebaseCloud.recordSample(app, false, null, null, false, emptyList())
+                FirebaseCloud.recordSample(app, false, null, emptyList())
                 FirebaseCloud.syncNowAsync(app)
             } finally {
                 pending.finish()

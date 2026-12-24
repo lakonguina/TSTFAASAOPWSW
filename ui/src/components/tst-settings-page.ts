@@ -24,7 +24,6 @@ import {formatCountdown, formatDelay} from '../utils/format.ts';
 import {
   BLOCKING_URL,
   CORE_SITE_PERMISSIONS,
-  EXTENSIONS_URL,
   formatPermissionLabel,
   SEARCH_ENGINES,
 } from '../utils/url.ts';
@@ -407,6 +406,49 @@ function renderAccountSettings(store: StoreController): TemplateResult {
           `
         : nothing}
 
+      ${store.hostInfo.platform === 'android' &&
+      cloud.notificationAccessGranted === false
+        ? html`
+            <div class="cr-row" style="justify-content:space-between;gap:12px">
+              <div class="cr-row-body">
+                <div class="cr-row-title">Notification triggers</div>
+                <div class="cr-row-subtitle" style="white-space:normal;text-wrap:pretty">
+                  Records only which app sent a notification and when (never message text).
+                </div>
+              </div>
+              <button
+                type="button"
+                class="cr-btn cr-btn-outline"
+                style="flex-shrink:0"
+                @click=${() => void store.openNotificationAccessSettings()}
+              >
+                Enable
+              </button>
+            </div>
+          `
+        : nothing}
+
+      ${store.hostInfo.platform === 'android' && cloud.locationGranted === false
+        ? html`
+            <div class="cr-row" style="justify-content:space-between;gap:12px">
+              <div class="cr-row-body">
+                <div class="cr-row-title">Coarse location context</div>
+                <div class="cr-row-subtitle" style="white-space:normal;text-wrap:pretty">
+                  Passive ~110 m zone only (0% extra battery) to separate home, work, and commute.
+                </div>
+              </div>
+              <button
+                type="button"
+                class="cr-btn cr-btn-outline"
+                style="flex-shrink:0"
+                @click=${() => void store.requestLocationPermission()}
+              >
+                Allow
+              </button>
+            </div>
+          `
+        : nothing}
+
       ${cloud.isDefaultBrowser === false
         ? html`
             <div class="cr-row" style="justify-content:space-between;gap:12px">
@@ -541,27 +583,6 @@ function renderSearchAndStartupSettings(
                   store.setAskDownloadPath(!store.askDownloadPath)}
               ></button>
             </div>
-
-            <button
-              type="button"
-              class="cr-row clickable"
-              style="width:100%;border:0;background:transparent;text-align:left"
-              @click=${() => store.openInternalPage(EXTENSIONS_URL)}
-            >
-              <span class="cr-icon-tile surface" aria-hidden="true">
-                ${CHROME_ICONS.extension}
-              </span>
-              <div class="cr-row-body">
-                <div class="cr-row-title">Manage Chrome Extensions</div>
-                <div class="cr-row-subtitle">
-                  ${store.extensions.length}
-                  ${store.extensions.length === 1
-                    ? 'extension installed'
-                    : 'extensions installed'}
-                </div>
-              </div>
-              <span aria-hidden="true">${CHROME_ICONS.chevronRight}</span>
-            </button>
           `
         : nothing}
     </div>

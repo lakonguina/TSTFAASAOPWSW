@@ -1551,11 +1551,17 @@ impl Store {
     }
 
     pub fn mature_at(&mut self, now_ms: i64) -> Option<i64> {
+        self.mature_with_events(now_ms).0
+    }
+
+    /// Applies due pending actions at `now_ms`, returning both the next remaining due
+    /// instant and the exact list of actions that just matured (for telemetry emission).
+    pub fn mature_with_events(&mut self, now_ms: i64) -> (Option<i64>, Vec<PendingAction>) {
         let due = self.pending_mut().take_due(now_ms);
         if !due.is_empty() {
-            self.apply_due(due);
+            self.apply_due(due.clone());
         }
-        self.pending_mut().next_due()
+        (self.pending_mut().next_due(), due)
     }
 
     fn apply_due(&mut self, due: Vec<PendingAction>) {

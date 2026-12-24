@@ -15,10 +15,8 @@ export const ACTIVITY_URL = 'tst://activity';
 export const BOOKMARKS_URL = 'tst://bookmarks';
 export const HISTORY_URL = 'tst://history';
 export const DOWNLOADS_URL = 'tst://downloads';
-export const EXTENSIONS_URL = 'tst://extensions';
 export const SETTINGS_URL = 'tst://settings';
 export const GOOGLE_SEARCH_PREFIX = 'https://www.google.com/search?q=';
-export const CHROME_WEB_STORE_URL = 'https://chromewebstore.google.com/';
 
 /** Supported Omnibox search engine definitions. */
 export const SEARCH_ENGINES: Readonly<
@@ -104,9 +102,6 @@ export function parseInternalPage(url: string): InternalPageKind | null {
   if (trimmed === DOWNLOADS_URL || trimmed.startsWith(`${DOWNLOADS_URL}/`)) {
     return 'downloads';
   }
-  if (trimmed === EXTENSIONS_URL || trimmed.startsWith(`${EXTENSIONS_URL}/`)) {
-    return 'extensions';
-  }
   if (trimmed === SETTINGS_URL || trimmed.startsWith(`${SETTINGS_URL}/`)) {
     return 'settings';
   }
@@ -130,7 +125,7 @@ export function isHttpUrl(url: string): boolean {
  */
 export function isNavigableWebUrl(url: string): boolean {
   const trimmed = url.trim();
-  if (/^(file:\/\/|chrome-extension:\/\/)/i.test(trimmed)) {
+  if (/^file:\/\//i.test(trimmed)) {
     return true;
   }
   return /^https?:\/\//i.test(unwrapViewSource(trimmed));
@@ -195,7 +190,7 @@ export function looksLikeUrl(input: string): boolean {
   if (!s || /\s/.test(s)) {
     return false;
   }
-  if (/^(https?:\/\/|view-source:|file:\/\/|chrome-extension:\/\/|tst:\/\/|about:)/i.test(s)) {
+  if (/^(https?:\/\/|view-source:|file:\/\/|tst:\/\/|about:)/i.test(s)) {
     return true;
   }
   if (/^localhost(:\d+)?(\/.*)?$/i.test(s)) {
@@ -230,13 +225,6 @@ export function normalizeOmniboxInput(
     lower.startsWith(`${ACTIVITY_URL}/`)
   ) {
     return ACTIVITY_URL;
-  }
-  if (
-    lower === 'chrome://extensions' ||
-    lower === EXTENSIONS_URL ||
-    lower.startsWith(`${EXTENSIONS_URL}/`)
-  ) {
-    return EXTENSIONS_URL;
   }
   if (
     lower === 'chrome://bookmarks' ||
@@ -275,7 +263,7 @@ export function normalizeOmniboxInput(
         : `https://${inner}`;
     return `view-source:${normalizedInner}`;
   }
-  if (/^(https?:\/\/|file:\/\/|chrome-extension:\/\/)/i.test(s)) {
+  if (/^(https?:\/\/|file:\/\/)/i.test(s)) {
     return s;
   }
   if (/^localhost(:\d+)?(\/.*)?$/i.test(s)) {
@@ -309,9 +297,6 @@ export function defaultTitleForUrl(url: string): string {
   if (internal === 'downloads') {
     return 'Downloads';
   }
-  if (internal === 'extensions') {
-    return 'Extensions';
-  }
   if (internal === 'settings') {
     return 'Settings';
   }
@@ -340,31 +325,4 @@ export function faviconUrl(urlOrDomain: string): string {
     return '';
   }
   return `https://www.google.com/s2/favicons?sz=64&domain=${encodeURIComponent(host)}`;
-}
-
-/**
- * Extracts a 32-character Chrome Web Store extension ID (`[a-p]{32}`) when
- * `url` is a Chrome Web Store extension detail page, else `null`.
- */
-export function extractChromeWebStoreId(rawUrl: string): string | null {
-  if (!isHttpUrl(rawUrl)) {
-    return null;
-  }
-  try {
-    const parsed = new URL(rawUrl);
-    const host = parsed.hostname.toLowerCase();
-    const isWebStore =
-      host === 'chromewebstore.google.com' ||
-      (host === 'chrome.google.com' &&
-        parsed.pathname.toLowerCase().startsWith('/webstore'));
-    if (!isWebStore) {
-      return null;
-    }
-    const match = /\/detail\/(?:[^/]+\/)?([a-p]{32})(?:\/|$)/i.exec(
-      parsed.pathname,
-    );
-    return match ? match[1].toLowerCase() : null;
-  } catch {
-    return null;
-  }
 }

@@ -80,6 +80,10 @@ export class DesktopCloudManager {
 
     this.sampleTimer = null;
     this.syncTimer = null;
+    this.focusWatcher = null;
+    this.focusDebounceTimer = null;
+    this.samplingInFlight = false;
+    this.samplePending = false;
     this.screenLocked = false;
     this._onPowerLock = () => {
       this.screenLocked = true;
@@ -87,6 +91,7 @@ export class DesktopCloudManager {
     };
     this._onPowerUnlock = () => {
       this.screenLocked = false;
+      void this.recordUnlockEvent().catch(() => {});
       void this.sampleNow().catch(() => {});
     };
   }
@@ -389,6 +394,8 @@ export class DesktopCloudManager {
       lastSyncMs: this.lastSyncMs || null,
       lastSyncError: this.lastSyncError,
       usageAccessGranted: true,
+      notificationAccessGranted: true,
+      locationGranted: true,
       desktopFocusGranted: this.desktopFocusGranted,
       desktopFocusNeedsRelogin: this.desktopFocusNeedsRelogin,
       termsAcceptedVersion: this.prefs.termsAcceptedVersion,
@@ -403,7 +410,8 @@ export class DesktopCloudManager {
       activeTab: payload.activeTab ?? null,
       openTabs: Array.isArray(payload.openTabs) ? payload.openTabs : [],
     };
-    const nextKey = `${this.latestTabs.activeTab?.url || ''}|${this.latestTabs.openTabs.length}`;
+    const audibleCount = this.latestTabs.openTabs.filter((t) => Boolean(t?.audible)).length;
+    const nextKey = `${this.latestTabs.activeTab?.url || ''}|${this.latestTabs.openTabs.length}|${audibleCount}`;
     if (nextKey !== this.lastActiveTabKey) {
       this.lastActiveTabKey = nextKey;
       void this.sampleNow().catch(() => {});
@@ -430,11 +438,73 @@ export class DesktopCloudManager {
     this.syncTimer = setInterval(() => {
       this.syncNow().catch(() => {});
     }, SYNC_INTERVAL_MS);
+    this.#startFocusWatcher();
+  }
+
+  #startFocusWatcher() {
+    if (this.focusWatcher) return;
+    const focusDir = path.dirname(this.gnomeFocusPath);
+    const focusBase = path.basename(this.gnomeFocusPath);
+    try {
+      fs.mkdirSync(focusDir, { recursive: true });
+      this.focusWatcher = fs.watch(focusDir, (_eventType, filename) => {
+        if (filename && filename !== focusBase) return;
+        if (this.focusDebounceTimer) clearTimeout(this.focusDebounceTimer);
+        this.focusDebounceTimer = setTimeout(() => {
+          this.focusDebounceTimer = null;
+          void this.sampleNow().catch(() => {});
+        }, 350);
+      });
+      this.focusWatcher.on('error', () => {});
+    } catch {}
+  }
+
+  async recordUnlockEvent() {
+    if (!this.auth || !this.isTermsAccepted()) return;
+    await this.daemon.dispatch({
+      op: 'record_instant_event',
+      event: {
+        kind: 'unlock',
+        timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC',
+        extra: { unlock: { source: 'power_monitor' } },
+        dedupKey: 'unlock:linux',
+        dedupWindowMs: 5_000,
+      },
+    });
+  }
+
+  async recordBlockHit(rawUrl, source = 'browser_ui') {
+    if (!this.auth || !this.isTermsAccepted()) return;
+    let host = '';
+    try {
+      host = new URL(rawUrl).hostname.toLowerCase();
+    } catch {
+      return;
+    }
+    if (!host) return;
+    await this.daemon
+      .dispatch({
+        op: 'record_instant_event',
+        event: {
+          kind: 'block_hit',
+          timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC',
+          host,
+          extra: { hit: { source, target: host } },
+          dedupKey: `hit:${source}:${host}`,
+          dedupWindowMs: 5_000,
+        },
+      })
+      .catch(() => {});
   }
 
   async shutdown() {
     if (this.sampleTimer) clearInterval(this.sampleTimer);
     if (this.syncTimer) clearInterval(this.syncTimer);
+    if (this.focusDebounceTimer) clearTimeout(this.focusDebounceTimer);
+    try {
+      this.focusWatcher?.close();
+    } catch {}
+    this.focusWatcher = null;
     try {
       powerMonitor.off('lock-screen', this._onPowerLock);
       powerMonitor.off('suspend', this._onPowerLock);
@@ -451,6 +521,8 @@ export class DesktopCloudManager {
     const resp = await this.daemon.dispatch({
       op: 'set_telemetry_config',
       device_id: this.deviceId,
+      focus_file_path: this.gnomeFocusPath,
+      timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC',
       config: {
         enabled: Boolean(this.auth && this.isTermsAccepted()),
         capturePageTitles: true,
@@ -770,34 +842,47 @@ export class DesktopCloudManager {
 
   async sampleNow() {
     if (!this.auth || !this.isTermsAccepted()) return;
-    let isIdle = this.screenLocked;
-    if (!isIdle) {
-      try {
-        isIdle = powerMonitor.getSystemIdleTime() >= IDLE_THRESHOLD_SECS;
-      } catch {}
+    if (this.samplingInFlight) {
+      this.samplePending = true;
+      return;
     }
+    this.samplingInFlight = true;
+    try {
+      let isIdle = this.screenLocked;
+      if (!isIdle) {
+        try {
+          isIdle = powerMonitor.getSystemIdleTime() >= IDLE_THRESHOLD_SECS;
+        } catch {}
+      }
 
-    const winState = this.getWindowState();
-    const isTstFocused = Boolean(winState?.isFocused);
-    const activeApp = isTstFocused
-      ? { appId: 'tstfaasaopwsw', appLabel: 'TSTFAASAOPWSW' }
-      : await this.#readExternalFocusedApp();
+      const winState = this.getWindowState();
+      const isTstFocused = Boolean(winState?.isFocused);
+      const activeApp = isTstFocused
+        ? { appId: 'tstfaasaopwsw', appLabel: 'TSTFAASAOPWSW' }
+        : await this.#readExternalFocusedApp();
 
-    const sample = {
-      isUserIdle: isIdle,
-      timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC',
-      activeApp,
-      openApps: [{ appId: 'tstfaasaopwsw', appLabel: 'TSTFAASAOPWSW' }],
-      activeTab: isTstFocused ? this.latestTabs.activeTab : null,
-      openTabs: this.latestTabs.openTabs,
-    };
+      const sample = {
+        isUserIdle: isIdle,
+        timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC',
+        activeApp,
+        openApps: [{ appId: 'tstfaasaopwsw', appLabel: 'TSTFAASAOPWSW' }],
+        activeTab: isTstFocused ? this.latestTabs.activeTab : null,
+        openTabs: this.latestTabs.openTabs,
+      };
 
-    const resp = await this.daemon.dispatch({
-      op: 'record_telemetry_sample',
-      sample,
-    });
-    if (typeof resp?.queued_count === 'number') {
-      this.queuedEvents = resp.queued_count;
+      const resp = await this.daemon.dispatch({
+        op: 'record_telemetry_sample',
+        sample,
+      });
+      if (typeof resp?.queued_count === 'number') {
+        this.queuedEvents = resp.queued_count;
+      }
+    } finally {
+      this.samplingInFlight = false;
+      if (this.samplePending) {
+        this.samplePending = false;
+        void this.sampleNow().catch(() => {});
+      }
     }
   }
 

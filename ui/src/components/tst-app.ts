@@ -55,7 +55,6 @@ import {
   renderBlockingPage,
   renderBookmarksPage,
   renderDownloadsPage,
-  renderExtensionsPage,
   renderHistoryPage,
 } from './tst-pages.ts';
 import {renderActivityPage} from './tst-activity-page.ts';
@@ -227,7 +226,6 @@ export class TstAppElement extends LitElement implements InlineWebviewDriver {
       this.store.tabContextMenu !== null ||
       this.store.navHistoryPopover !== null ||
       this.store.openBookmarkBarFolder !== null ||
-      this.store.extensionPopupOpen ||
       this.store.dialog.kind !== 'none';
 
     const layoutKey = `${activeGuestId ?? 'none'}|${bounds ? `${bounds.x},${bounds.y},${bounds.width},${bounds.height}` : 'hidden'}|${occluded}`;
@@ -905,8 +903,7 @@ export class TstAppElement extends LitElement implements InlineWebviewDriver {
         this.store.appMenuOpen ||
         this.store.tabContextMenu !== null ||
         this.store.navHistoryPopover !== null ||
-        this.store.openBookmarkBarFolder !== null ||
-        this.store.extensionPopupOpen
+        this.store.openBookmarkBarFolder !== null
       ) {
         this.store.closeTransientMenus();
       } else if (this.store.findBarOpen) {
@@ -934,7 +931,6 @@ export class TstAppElement extends LitElement implements InlineWebviewDriver {
       this.store.tabContextMenu !== null ||
       this.store.navHistoryPopover !== null ||
       this.store.openBookmarkBarFolder !== null ||
-      this.store.extensionPopupOpen ||
       this.store.omniboxFocused;
 
     const showDockedDevtools =
@@ -970,11 +966,25 @@ export class TstAppElement extends LitElement implements InlineWebviewDriver {
             e.preventDefault();
           }
         }}
-        @drop=${(e: DragEvent) => {
+        @drop=${async (e: DragEvent) => {
           if (this.store.draggingTabId) return;
           e.preventDefault();
           const dt = e.dataTransfer;
           if (!dt) return;
+          const rawTab = dt.getData('application/x-tst-tab');
+          if (rawTab) {
+            try {
+              const parsed = JSON.parse(rawTab);
+              if (
+                parsed?.sourceWindowToken &&
+                parsed.sourceWindowToken !== this.store.windowToken &&
+                parsed.tabId
+              ) {
+                await this.store.acceptDroppedTab(parsed);
+                return;
+              }
+            } catch {}
+          }
           const file = dt.files?.[0] as (File & {path?: string}) | undefined;
           if (file?.path) {
             const encoded = encodeURI(`file://${file.path}`);
@@ -985,7 +995,13 @@ export class TstAppElement extends LitElement implements InlineWebviewDriver {
             dt.getData('text/uri-list') || dt.getData('text/plain')
           ).trim();
           if (droppedText) {
-            void this.store.openTab(droppedText.split('\n')[0], true);
+            const firstUrl = droppedText.split('\n')[0];
+            const claimed = await this.store.bridge.claimDraggedTab(firstUrl);
+            if (claimed && claimed.sourceWindowToken !== this.store.windowToken) {
+              await this.store.acceptDroppedTab(claimed);
+              return;
+            }
+            void this.store.openTab(firstUrl, true);
           }
         }}
       >
@@ -1164,11 +1180,9 @@ export class TstAppElement extends LitElement implements InlineWebviewDriver {
                             ? renderHistoryPage(this.store)
                             : internalKind === 'downloads'
                               ? renderDownloadsPage(this.store)
-                              : internalKind === 'extensions'
-                                ? renderExtensionsPage(this.store)
-                                : internalKind === 'settings'
-                                  ? renderSettingsPage(this.store)
-                                  : nothing}
+                              : internalKind === 'settings'
+                                ? renderSettingsPage(this.store)
+                                : nothing}
 
               ${renderFindBar(this.store)}
 

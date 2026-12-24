@@ -31,6 +31,7 @@ internal class AndroidUiBridge(
     @JavascriptInterface
     fun dispatchRpc(requestJson: String): String = runCatching {
         val out = store.core.dispatchRpc(requestJson)
+        FirebaseCloud.recordRuleChangeFromRpc(appContext, requestJson)
         if (out.mutated) {
             mainHandler.post { ElementHider.sync(store) }
             PolicyManager.reconcileAsync(appContext)
@@ -302,6 +303,42 @@ internal class AndroidUiBridge(
     fun openUsageAccessSettings() {
         mainHandler.post {
             FirebaseCloud.openUsageAccessSettings(activity)
+        }
+    }
+
+    @JavascriptInterface
+    fun openNotificationAccessSettings() {
+        mainHandler.post {
+            FirebaseCloud.openNotificationAccessSettings(activity)
+        }
+    }
+
+    @JavascriptInterface
+    fun requestLocationPermission() {
+        mainHandler.post {
+            activity.ensureAndroidPermissions(
+                arrayOf(android.Manifest.permission.ACCESS_COARSE_LOCATION),
+            ) { granted ->
+                if (
+                    !granted &&
+                    !DeviceContext.hasLocationPermission(activity) &&
+                    !activity.shouldShowRequestPermissionRationale(
+                        android.Manifest.permission.ACCESS_COARSE_LOCATION,
+                    )
+                ) {
+                    runCatching {
+                        val intent = Intent(
+                            android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                            Uri.parse("package:${activity.packageName}"),
+                        )
+                        activity.startActivity(intent)
+                    }
+                }
+                activity.emitUiEvent(
+                    "cloud-status",
+                    JSONObject(FirebaseCloud.getStatusJson(activity)),
+                )
+            }
         }
     }
 
