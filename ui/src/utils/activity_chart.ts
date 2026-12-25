@@ -75,9 +75,9 @@ export function niceDurationScale(maxSec: number): number {
 }
 
 /**
- * Picks at most `maxTicks` evenly distributed indices in `[0, count - 1]`,
- * always including first and last when `count >= 2`, so X-axis labels never
- * overlap or truncate.
+ * Picks at most `maxTicks` evenly spaced indices in `[0, count - 1]`,
+ * enforcing a uniform integer stride (`>= 2` when downsampling) and a minimum
+ * final-tick gap so X-axis date/hour labels never collide or overlap.
  */
 export function pickAxisTickIndices(count: number, maxTicks = 6): number[] {
   if (count <= 0) return [];
@@ -86,16 +86,18 @@ export function pickAxisTickIndices(count: number, maxTicks = 6): number[] {
   if (count <= limit) {
     return Array.from({length: count}, (_, i) => i);
   }
+  const step = Math.max(2, Math.ceil((count - 1) / (limit - 1)));
   const indices: number[] = [];
-  const intervals = limit - 1;
-  for (let i = 0; i <= intervals; i++) {
-    const idx = Math.round((i * (count - 1)) / intervals);
-    if (indices[indices.length - 1] !== idx) {
-      indices.push(idx);
-    }
+  for (let idx = 0; idx < count - 1; idx += step) {
+    indices.push(idx);
   }
-  if (indices[indices.length - 1] !== count - 1) {
-    indices[indices.length - 1] = count - 1;
+  const lastTarget = count - 1;
+  const prev = indices[indices.length - 1] ?? 0;
+  const minEndGap = Math.max(2, Math.ceil(step * 0.65));
+  if (lastTarget - prev < minEndGap && indices.length > 1) {
+    indices[indices.length - 1] = lastTarget;
+  } else {
+    indices.push(lastTarget);
   }
   return indices;
 }

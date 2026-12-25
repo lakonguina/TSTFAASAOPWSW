@@ -13,7 +13,7 @@ import android.os.Build
  *
  * Android does not allow refusing the install of a specific package *before* it happens.
  * The workaround: watch new apps and apply the policy the instant they appear. The window
- * is on the order of a millisecond — the app is frozen before it can be opened.
+ * is on the order of a millisecond; the app is frozen before it can be opened.
  *
  * Two cases, reusing [Store]'s commitment mechanics as-is:
  *   - package declared "never installable" (e.g. Instagram) → frozen, and it stays frozen;

@@ -165,6 +165,16 @@ class BrowserActivity : ComponentActivity() {
             settings.setSupportZoom(false)
             addJavascriptInterface(AndroidUiBridge(this@BrowserActivity, store), "doraboraAndroid")
             webViewClient = object : WebViewClient() {
+                override fun shouldOverrideUrlLoading(
+                    view: WebView,
+                    request: WebResourceRequest,
+                ): Boolean {
+                    val uri = request.url
+                    // Never allow the privileged UI WebView (holding `doraboraAndroid`) to navigate
+                    // off the local bundled asset origin.
+                    return uri.scheme != "https" || uri.host != "appassets.androidplatform.net"
+                }
+
                 override fun shouldInterceptRequest(
                     view: WebView,
                     request: WebResourceRequest,

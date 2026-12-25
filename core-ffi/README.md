@@ -1,4 +1,4 @@
-# `core-ffi` — Bridge UniFFI Rust → Android (Kotlin)
+# `core-ffi`: Bridge UniFFI Rust -> Android (Kotlin)
 
 Expose l'intégralité du cœur métier Rust ([`core/`](../core)) au projet Android Kotlin (`com.dorabora.core`) sans maintenir de fichier `.udl` séparé.
 

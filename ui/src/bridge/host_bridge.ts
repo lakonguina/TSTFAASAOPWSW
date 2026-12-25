@@ -101,7 +101,11 @@ export interface HostBridge {
   requestListDelay(listId: string, minutes: number | null): Promise<Snapshot>;
   requestWindow(key: string, window: WindowRule | null): Promise<Snapshot>;
   requestQuota(key: string, minutes: number | null): Promise<Snapshot>;
-  importBlocklistUrl(name: string, url: string): Promise<Snapshot>;
+  importBlocklistUrl(
+    name: string,
+    url: string,
+    targetListId?: string,
+  ): Promise<Snapshot>;
   removeImportedList(listId: string): Promise<Snapshot>;
   cancelImportedListRemoval(listId: string): Promise<Snapshot>;
   upsertService(service: ServiceDef): Promise<Snapshot>;
@@ -142,6 +146,7 @@ export interface HostBridge {
   }): Promise<void>;
 
   // Desktop window & guest WebContents controls (no-ops on Android).
+  registerWindowToken(windowToken: string): void;
   openNewWindow(url?: string, screenX?: number, screenY?: number): Promise<void>;
   notifyTabDragStart(payload: {
     readonly sourceWindowToken: string;
@@ -521,7 +526,11 @@ abstract class BaseHostBridge implements HostBridge {
 
   abstract getHostInfo(): Promise<HostInfo>;
   abstract getInstalledApps(): Promise<InstalledApp[]>;
-  abstract importBlocklistUrl(name: string, url: string): Promise<Snapshot>;
+  abstract importBlocklistUrl(
+    name: string,
+    url: string,
+    targetListId?: string,
+  ): Promise<Snapshot>;
   abstract openDownloadsFolder(): Promise<void>;
   abstract fetchSearchSuggestions(query: string): Promise<string[]>;
   abstract checkForUpdates(): Promise<string>;
@@ -556,6 +565,7 @@ abstract class BaseHostBridge implements HostBridge {
     return Promise.resolve();
   }
 
+  registerWindowToken(_windowToken: string): void {}
   openNewWindow(_url?: string, _screenX?: number, _screenY?: number): Promise<void> {
     return Promise.resolve();
   }
@@ -749,8 +759,16 @@ class ElectronHostBridge extends BaseHostBridge {
     return this.bridge.invoke<InstalledApp[]>('get_installed_apps');
   }
 
-  override importBlocklistUrl(name: string, url: string): Promise<Snapshot> {
-    return this.bridge.invoke<Snapshot>('import_blocklist_url', {name, url});
+  override importBlocklistUrl(
+    name: string,
+    url: string,
+    targetListId?: string,
+  ): Promise<Snapshot> {
+    return this.bridge.invoke<Snapshot>('import_blocklist_url', {
+      name,
+      url,
+      targetListId: targetListId ?? null,
+    });
   }
 
   override openDownloadsFolder(): Promise<void> {
@@ -826,6 +844,10 @@ class ElectronHostBridge extends BaseHostBridge {
     readonly mobile: boolean;
   }): Promise<void> {
     return this.bridge.invoke<void>('set_device_emulation', params);
+  }
+
+  override registerWindowToken(windowToken: string): void {
+    this.bridge.send?.('register_window_token', {windowToken});
   }
 
   override openNewWindow(
@@ -1153,7 +1175,11 @@ class AndroidHostBridge extends BaseHostBridge {
     return JSON.parse(this.android.getInstalledAppsJson()) as InstalledApp[];
   }
 
-  override async importBlocklistUrl(name: string, url: string): Promise<Snapshot> {
+  override async importBlocklistUrl(
+    name: string,
+    url: string,
+    _targetListId?: string,
+  ): Promise<Snapshot> {
     const raw = this.android.importBlocklistUrlJson(name, url);
     const parsed = JSON.parse(raw) as Record<string, unknown>;
     if (parsed['status'] === 'error') {

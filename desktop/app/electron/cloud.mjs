@@ -40,6 +40,61 @@ const EXTERNAL_BROWSER_CANDIDATES = [
 const IDLE_THRESHOLD_SECS = 60;
 const SAMPLE_INTERVAL_MS = 15_000;
 const SYNC_INTERVAL_MS = 15 * 60 * 1000;
+const MAX_CALLBACK_BODY_BYTES = 64 * 1024;
+const DEFAULT_FETCH_TIMEOUT_MS = 10_000;
+const SHUTDOWN_FETCH_TIMEOUT_MS = 2_500;
+const TRANSIENT_NET_CODES = new Set([
+  'ETIMEDOUT',
+  'ENETUNREACH',
+  'EHOSTUNREACH',
+  'ENOTFOUND',
+  'EAI_AGAIN',
+  'ECONNRESET',
+  'ECONNREFUSED',
+  'EPIPE',
+  'UND_ERR_CONNECT_TIMEOUT',
+  'UND_ERR_HEADERS_TIMEOUT',
+  'UND_ERR_SOCKET',
+]);
+
+function isAllowedCloudApiUrl(raw) {
+  if (!raw) return true;
+  try {
+    const parsed = new URL(raw);
+    if (parsed.protocol === 'https:' && parsed.hostname) return true;
+    if (
+      process.env.DORABORA_DEV === '1' &&
+      parsed.protocol === 'http:' &&
+      (parsed.hostname === '127.0.0.1' || parsed.hostname === 'localhost')
+    ) {
+      return true;
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+function isTransientNetworkError(err) {
+  if (!err || typeof err !== 'object') return false;
+  if (err.name === 'AbortError' || err.name === 'TimeoutError') return true;
+  if (typeof err.code === 'string' && TRANSIENT_NET_CODES.has(err.code)) return true;
+  if (err.name === 'TypeError' && typeof err.message === 'string' && err.message.includes('fetch failed')) {
+    return true;
+  }
+  if (err.cause && isTransientNetworkError(err.cause)) return true;
+  if (Array.isArray(err.errors) && err.errors.some((sub) => isTransientNetworkError(sub))) {
+    return true;
+  }
+  return false;
+}
+
+function safeEqualString(a, b) {
+  if (typeof a !== 'string' || typeof b !== 'string') return false;
+  const bufA = Buffer.from(a, 'utf8');
+  const bufB = Buffer.from(b, 'utf8');
+  return bufA.length === bufB.length && crypto.timingSafeEqual(bufA, bufB);
+}
 
 export class DesktopCloudManager {
   constructor({
@@ -361,7 +416,8 @@ export class DesktopCloudManager {
   }
 
   apiBaseUrl() {
-    return (this.prefs.apiUrl || DEFAULT_CLOUD_API_URL).trim().replace(/\/+$/, '');
+    const candidate = (this.prefs.apiUrl || DEFAULT_CLOUD_API_URL).trim().replace(/\/+$/, '');
+    return isAllowedCloudApiUrl(candidate) ? candidate : DEFAULT_CLOUD_API_URL;
   }
 
   isDefaultBrowser() {
@@ -551,7 +607,7 @@ export class DesktopCloudManager {
         await this.samplePromise.catch(() => {});
       }
       await this.daemon.dispatch({ op: 'flush_telemetry' });
-      await this.syncNow();
+      await this.syncNow({ timeoutMs: SHUTDOWN_FETCH_TIMEOUT_MS });
     } catch {}
   }
 
@@ -657,12 +713,30 @@ export class DesktopCloudManager {
           return;
         }
         if (req.method === 'POST' && req.url === '/callback') {
+          if (!allowedOrigin) {
+            res.writeHead(403);
+            res.end('forbidden_origin');
+            return;
+          }
           const chunks = [];
-          req.on('data', (c) => chunks.push(c));
+          let totalBytes = 0;
+          let aborted = false;
+          req.on('data', (c) => {
+            totalBytes += c.length;
+            if (totalBytes > MAX_CALLBACK_BODY_BYTES) {
+              aborted = true;
+              res.writeHead(413, corsHeaders);
+              res.end('payload_too_large');
+              req.destroy();
+              return;
+            }
+            chunks.push(c);
+          });
           req.on('end', () => {
+            if (aborted) return;
             try {
               const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
-              if (body.state !== stateNonce || !body.uid || !body.refreshToken) {
+              if (!safeEqualString(body.state, stateNonce) || !body.uid || !body.refreshToken) {
                 res.writeHead(400, corsHeaders);
                 res.end('invalid_state');
                 return;
@@ -730,7 +804,7 @@ export class DesktopCloudManager {
     return status;
   }
 
-  async getFreshIdToken() {
+  async getFreshIdToken(timeoutMs = DEFAULT_FETCH_TIMEOUT_MS) {
     if (!this.auth) return null;
     if (this.auth.idToken && Date.now() < this.auth.expiresAtMs) {
       return this.auth.idToken;
@@ -748,6 +822,7 @@ export class DesktopCloudManager {
               grant_type: 'refresh_token',
               refresh_token: refreshToken,
             }),
+            signal: AbortSignal.timeout(timeoutMs),
           },
         );
         const json = await res.json().catch(() => ({}));
@@ -774,7 +849,10 @@ export class DesktopCloudManager {
 
   async updatePrefs(patch) {
     if (typeof patch.apiUrl === 'string') {
-      this.prefs.apiUrl = patch.apiUrl.trim().replace(/\/+$/, '');
+      const cleanApiUrl = patch.apiUrl.trim().replace(/\/+$/, '');
+      if (isAllowedCloudApiUrl(cleanApiUrl)) {
+        this.prefs.apiUrl = cleanApiUrl;
+      }
     }
     if (typeof patch.telemetryEnabled === 'boolean') {
       this.prefs.telemetryEnabled = patch.telemetryEnabled;
@@ -807,9 +885,12 @@ export class DesktopCloudManager {
             capturePageTitles: this.prefs.capturePageTitles,
             excludedDomains: this.prefs.excludedDomains,
           }),
+          signal: AbortSignal.timeout(DEFAULT_FETCH_TIMEOUT_MS),
         });
       } catch (err) {
-        Sentry.captureException(err, { tags: { area: 'cloud_profile' } });
+        if (!isTransientNetworkError(err)) {
+          Sentry.captureException(err, { tags: { area: 'cloud_profile' } });
+        }
       }
     }
     const status = this.getStatus();
@@ -836,6 +917,7 @@ export class DesktopCloudManager {
           appVersion: this.appVersion,
           timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC',
         }),
+        signal: AbortSignal.timeout(DEFAULT_FETCH_TIMEOUT_MS),
       });
       if (!res.ok) {
         throw new Error(`Device registration failed (HTTP ${res.status})`);
@@ -855,7 +937,9 @@ export class DesktopCloudManager {
         this.onStatusChange?.(this.getStatus());
       }
     } catch (err) {
-      Sentry.captureException(err, { tags: { area: 'cloud_register' } });
+      if (!isTransientNetworkError(err)) {
+        Sentry.captureException(err, { tags: { area: 'cloud_register' } });
+      }
     }
   }
 
@@ -949,16 +1033,16 @@ export class DesktopCloudManager {
     return this.samplePromise;
   }
 
-  syncNow() {
+  syncNow({ timeoutMs = DEFAULT_FETCH_TIMEOUT_MS } = {}) {
     if (!this.syncPromise) {
-      this.syncPromise = this.#syncNowOnce().finally(() => {
+      this.syncPromise = this.#syncNowOnce(timeoutMs).finally(() => {
         this.syncPromise = null;
       });
     }
     return this.syncPromise;
   }
 
-  async #syncNowOnce() {
+  async #syncNowOnce(timeoutMs = DEFAULT_FETCH_TIMEOUT_MS) {
     const api = this.apiBaseUrl();
     if (!this.auth || !api || !this.isTermsAccepted()) {
       return this.getStatus();
@@ -966,7 +1050,7 @@ export class DesktopCloudManager {
     try {
       await this.sampleNow().catch(() => {});
       await this.daemon.dispatch({ op: 'flush_telemetry' });
-      const token = await this.getFreshIdToken();
+      const token = await this.getFreshIdToken(timeoutMs);
       if (!token) return this.getStatus();
 
       for (let round = 0; round < 10; round++) {
@@ -988,6 +1072,7 @@ export class DesktopCloudManager {
             osVersion: `${os.type()} ${os.release()}`,
             events,
           }),
+          signal: AbortSignal.timeout(timeoutMs),
         });
         const json = await res.json().catch(() => ({}));
         if (!res.ok) {
@@ -1019,8 +1104,12 @@ export class DesktopCloudManager {
       this.lastSyncMs = Date.now();
       this.lastSyncError = null;
     } catch (err) {
-      this.lastSyncError = err instanceof Error ? err.message : String(err);
-      Sentry.captureException(err, { tags: { area: 'cloud_sync' } });
+      if (isTransientNetworkError(err)) {
+        this.lastSyncError = 'Offline (will retry)';
+      } else {
+        this.lastSyncError = err instanceof Error ? err.message : String(err);
+        Sentry.captureException(err, { tags: { area: 'cloud_sync' } });
+      }
     }
     const status = this.getStatus();
     this.onStatusChange?.(status);

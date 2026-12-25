@@ -206,7 +206,7 @@ export function renderModalDialog(store: StoreController): TemplateResult {
 
           <div>
             <div class="cr-row-subtitle" style="margin-bottom:4px">
-              Daily time limit (minutes per day — leave blank for no limit)
+              Daily time limit (minutes per day, leave blank for no limit)
             </div>
             <input
               type="number"
@@ -240,14 +240,81 @@ export function renderModalDialog(store: StoreController): TemplateResult {
     const currentMin = isList
       ? (snap.list_delays[dialog.listId] ?? null)
       : snap.delay_minutes;
+    const draftMin = store.dialogDelayDraft;
+    const targetEffectiveMin = draftMin ?? snap.delay_minutes;
+    const targetLabel =
+      draftMin === null
+        ? `Same as default (${formatDelay(snap.delay_minutes, store.isDevSandbox)})`
+        : formatDelay(draftMin, store.isDevSandbox);
+    const effectiveWaitLabel = formatDelay(
+      targetEffectiveMin,
+      store.isDevSandbox,
+    );
+    const isUnchanged = draftMin === currentMin;
+
+    if (store.dialogDelayConfirming) {
+      return html`
+        <div class="cr-dialog-scrim" @click=${onBackdropClick}>
+          <div
+            class="cr-dialog"
+            role="alertdialog"
+            aria-modal="true"
+            aria-labelledby="cr-confirm-delay-title"
+          >
+            <h1 id="cr-confirm-delay-title" class="cr-dialog-title">
+              Confirm ${effectiveWaitLabel} unlock wait time?
+            </h1>
+            <div class="cr-row-subtitle" style="font-size:13px">
+              ${dialog.title}
+            </div>
+
+            <div class="cr-confirm-banner is-delayed">
+              ${CHROME_ICONS.lock}
+              <div>
+                <strong>Applies immediately.</strong> Once set, you will have to
+                wait <strong>${effectiveWaitLabel}</strong> before unlocking
+                rules, lowering this timer, or uninstalling Dorabora.
+              </div>
+            </div>
+
+            <div class="cr-dialog-actions">
+              <button
+                type="button"
+                class="cr-btn cr-btn-outline"
+                autofocus
+                @click=${() => store.cancelDialogDelayConfirm()}
+              >
+                Back
+              </button>
+              <button
+                type="button"
+                class="cr-btn cr-btn-primary"
+                @click=${() => void store.confirmDialogDelay()}
+              >
+                Confirm ${effectiveWaitLabel}
+              </button>
+            </div>
+          </div>
+        </div>
+      `;
+    }
 
     return html`
       <div class="cr-dialog-scrim" @click=${onBackdropClick}>
-        <div class="cr-dialog">
-          <h2 class="cr-dialog-title">${dialog.title}</h2>
+        <form
+          class="cr-dialog"
+          aria-labelledby="cr-delay-dialog-title"
+          @submit=${(e: Event) => {
+            e.preventDefault();
+            void store.stageOrApplyDialogDelay();
+          }}
+        >
+          <h1 id="cr-delay-dialog-title" class="cr-dialog-title">
+            ${dialog.title}
+          </h1>
           <div class="cr-row-subtitle">
-            Increasing wait time applies right away. Lowering it waits out your
-            current timer.
+            Choose a wait time, then click Apply to confirm. Increasing wait
+            time applies right away; lowering it waits out your current timer.
           </div>
 
           <div class="cr-chip-grid">
@@ -255,11 +322,11 @@ export function renderModalDialog(store: StoreController): TemplateResult {
               ? html`
                   <button
                     type="button"
-                    class="cr-choice-chip ${currentMin === null
+                    class="cr-choice-chip ${draftMin === null &&
+                    store.dialogDelayCustomText === ''
                       ? 'selected'
                       : ''}"
-                    @click=${() =>
-                      void store.requestListDelay(dialog.listId!, null)}
+                    @click=${() => store.selectDialogDelayDraft(null)}
                   >
                     Same as default (${formatDelay(
                       snap.delay_minutes,
@@ -272,11 +339,11 @@ export function renderModalDialog(store: StoreController): TemplateResult {
               (m) => html`
                 <button
                   type="button"
-                  class="cr-choice-chip ${currentMin === m ? 'selected' : ''}"
-                  @click=${() =>
-                    isList
-                      ? void store.requestListDelay(dialog.listId!, m)
-                      : void store.requestDelay(m)}
+                  class="cr-choice-chip ${draftMin === m &&
+                  store.dialogDelayCustomText === ''
+                    ? 'selected'
+                    : ''}"
+                  @click=${() => store.selectDialogDelayDraft(m)}
                 >
                   ${formatDelay(m, store.isDevSandbox)}
                 </button>
@@ -284,33 +351,20 @@ export function renderModalDialog(store: StoreController): TemplateResult {
             )}
           </div>
 
-          <form
-            style="display:flex;gap:8px;align-items:center"
-            @submit=${(e: Event) => {
-              e.preventDefault();
-              const input = (
-                e.currentTarget as HTMLFormElement
-              ).elements.namedItem('customMin') as HTMLInputElement;
-              const val = Number(input.value.trim());
-              if (Number.isFinite(val) && val >= 0) {
-                const rounded = Math.round(val);
-                if (isList) {
-                  void store.requestListDelay(dialog.listId!, rounded);
-                } else {
-                  void store.requestDelay(rounded);
-                }
-              }
-            }}
-          >
+          <div style="display:flex;gap:8px;align-items:center">
             <input
               type="number"
               min="0"
               name="customMin"
               class="cr-input"
               placeholder="Custom minutes…"
+              .value=${store.dialogDelayCustomText}
+              @input=${(e: Event) =>
+                store.setDialogDelayCustomText(
+                  (e.target as HTMLInputElement).value,
+                )}
             />
-            <button type="submit" class="cr-btn cr-btn-tonal">Apply</button>
-          </form>
+          </div>
 
           <div class="cr-dialog-actions">
             <button
@@ -318,10 +372,17 @@ export function renderModalDialog(store: StoreController): TemplateResult {
               class="cr-btn cr-btn-outline"
               @click=${() => store.closeDialog()}
             >
-              Close
+              Cancel
+            </button>
+            <button
+              type="submit"
+              class="cr-btn cr-btn-primary"
+              ?disabled=${isUnchanged}
+            >
+              ${targetEffectiveMin > 0 ? `Apply (${targetLabel})` : 'Apply'}
             </button>
           </div>
-        </div>
+        </form>
       </div>
     `;
   }

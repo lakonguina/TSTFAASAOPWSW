@@ -22,7 +22,7 @@
 /desktop/app/dist/
 /desktop/app/release/
 
-# Secrets de signature & config Firebase projet — NE JAMAIS committer
+# Secrets de signature & config Firebase projet: NE JAMAIS committer
 /keystore.properties
 /release.keystore
 *.jks

@@ -210,16 +210,22 @@ function renderInteractiveBarChart(options: {
 
                 <div class="cr-chart-xaxis" aria-hidden="true">
                   ${tickIndices.map((idx, pos) => {
+                    const isFirst = pos === 0 && items.length > 1;
+                    const isLast =
+                      pos === tickIndices.length - 1 && items.length > 1;
                     const pct =
                       items.length <= 1
                         ? 50
-                        : ((idx + 0.5) / items.length) * 100;
-                    const edgeClass =
-                      pos === 0
-                        ? 'is-first'
-                        : pos === tickIndices.length - 1
-                          ? 'is-last'
-                          : '';
+                        : isFirst
+                          ? 0
+                          : isLast
+                            ? 100
+                            : ((idx + 0.5) / items.length) * 100;
+                    const edgeClass = isFirst
+                      ? 'is-first'
+                      : isLast
+                        ? 'is-last'
+                        : '';
                     return html`
                       <span
                         class="cr-chart-xtick ${edgeClass}"
@@ -330,7 +336,7 @@ export function renderActivityDashboard(
       <div class="cr-card" style="padding:14px 16px">
         <div class="cr-row-subtitle">Total active time</div>
         <div style="font-size:22px;font-weight:600;margin-top:4px;font-variant-numeric:tabular-nums">
-          ${data ? formatDuration(data.totals.totalSec) : '—'}
+          ${data ? formatDuration(data.totals.totalSec) : '-'}
         </div>
         <div class="cr-row-subtitle" style="margin-top:2px">
           ${data ? `${data.totals.segmentCount} segments` : ''}
@@ -339,7 +345,7 @@ export function renderActivityDashboard(
       <div class="cr-card" style="padding:14px 16px">
         <div class="cr-row-subtitle">PC</div>
         <div style="font-size:22px;font-weight:600;margin-top:4px;font-variant-numeric:tabular-nums">
-          ${data ? formatDuration(data.totals.linuxSec) : '—'}
+          ${data ? formatDuration(data.totals.linuxSec) : '-'}
         </div>
         <div class="cr-row-subtitle" style="margin-top:2px">
           ${data ? formatPct(data.totals.linuxSec, data.totals.totalSec) : ''}
@@ -348,7 +354,7 @@ export function renderActivityDashboard(
       <div class="cr-card" style="padding:14px 16px">
         <div class="cr-row-subtitle">Android</div>
         <div style="font-size:22px;font-weight:600;margin-top:4px;font-variant-numeric:tabular-nums">
-          ${data ? formatDuration(data.totals.androidSec) : '—'}
+          ${data ? formatDuration(data.totals.androidSec) : '-'}
         </div>
         <div class="cr-row-subtitle" style="margin-top:2px">
           ${data ? formatPct(data.totals.androidSec, data.totals.totalSec) : ''}
@@ -359,7 +365,7 @@ export function renderActivityDashboard(
         <div style="font-size:20px;font-weight:600;margin-top:4px;font-variant-numeric:tabular-nums">
           ${data
             ? `${formatDuration(data.totals.webSec)} / ${formatDuration(data.totals.appSec)}`
-            : '—'}
+            : '-'}
         </div>
         <div class="cr-row-subtitle" style="margin-top:2px">
           Websites vs native apps
@@ -394,7 +400,7 @@ export function renderActivityDashboard(
         seriesBLabel: 'Android',
         items: dailyItems,
         activeIndex: store.hoveredDailyIndex,
-        maxTicks: 5,
+        maxTicks: 4,
         store,
       })}
       ${renderInteractiveBarChart({

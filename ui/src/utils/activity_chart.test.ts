@@ -26,18 +26,32 @@ test('niceDurationScale and formatters return clean human durations', () => {
   assert.equal(niceDurationScale(90000), 90000);
 });
 
-test('pickAxisTickIndices prevents crowded or truncated x-axis labels', () => {
-  assert.deepEqual(pickAxisTickIndices(1, 6), [0]);
-  assert.deepEqual(pickAxisTickIndices(5, 6), [0, 1, 2, 3, 4]);
-  const thirty = pickAxisTickIndices(30, 6);
-  assert.equal(thirty.length <= 6, true);
-  assert.equal(thirty[0], 0);
-  assert.equal(thirty[thirty.length - 1], 29);
+test('pickAxisTickIndices prevents crowded or overlapping x-axis labels', () => {
+  assert.deepEqual(pickAxisTickIndices(1, 4), [0]);
+  assert.deepEqual(pickAxisTickIndices(4, 4), [0, 1, 2, 3]);
+  assert.deepEqual(pickAxisTickIndices(7, 4), [0, 2, 4, 6]);
+
+  for (const span of [7, 14, 30, 90]) {
+    const ticks = pickAxisTickIndices(span, 4);
+    assert.equal(ticks[0], 0);
+    assert.equal(ticks[ticks.length - 1], span - 1);
+    assert.equal(ticks.length <= 4, true);
+    for (let i = 1; i < ticks.length; i++) {
+      assert.equal(
+        ticks[i] - ticks[i - 1] >= 2,
+        true,
+        `expected >=2 gap for span=${span}, got ${JSON.stringify(ticks)}`,
+      );
+    }
+  }
 
   const hourly = pickAxisTickIndices(24, 7);
   assert.equal(hourly[0], 0);
   assert.equal(hourly[hourly.length - 1], 23);
   assert.equal(hourly.length <= 7, true);
+  for (let i = 1; i < hourly.length; i++) {
+    assert.equal(hourly[i] - hourly[i - 1] >= 3, true);
+  }
 });
 
 test('buildDailySeries fills missing days continuously across selected window', () => {

@@ -1,0 +1,6 @@
+[Unit]
+Description=Dorabora anti-tamper watchdog (restarts daemon if stopped while locked)
+
+[Service]
+Type=oneshot
+ExecStart=/bin/sh -c 'if [ ! -f /var/lib/dorabora/uninstall_authorized ]; then systemctl is-active --quiet dorabora-daemon.service || { systemctl unmask dorabora-daemon.service 2>/dev/null || true; systemctl enable --now dorabora-daemon.service 2>/dev/null || true; }; fi'

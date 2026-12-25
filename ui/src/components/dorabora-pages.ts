@@ -65,6 +65,7 @@ export function renderWebsiteIconTile(domain: string | null): TemplateResult {
     <span class="cr-icon-tile surface">
       <img
         src=${faviconUrl(domain)}
+        referrerpolicy="no-referrer"
         alt=""
         width="22"
         height="22"
@@ -115,7 +116,7 @@ export function renderMaterialSearchField(
 }
 
 // =============================================================================
-// 1. `dorabora://blocking` — Lists-Only Blocking Page
+// 1. `dorabora://blocking`: Lists-Only Blocking Page
 // =============================================================================
 
 export function renderBlockingPage(store: StoreController): TemplateResult {
@@ -156,6 +157,16 @@ export function renderBlockingPage(store: StoreController): TemplateResult {
           >
             ${CHROME_ICONS.add}
             <span>New list</span>
+          </button>
+          <button
+            type="button"
+            class="cr-icon-btn"
+            aria-label="Refresh installed apps & rules"
+            title="Refresh installed apps & rules"
+            ?disabled=${store.blockingRefreshing}
+            @click=${() => void store.refreshBlockingPage(true)}
+          >
+            ${CHROME_ICONS.reload}
           </button>
           <button
             type="button"
@@ -296,6 +307,16 @@ function renderListDetailPage(
             ${CHROME_ICONS.back}
           </button>
           <h1 class="cr-page-title">${displayName}</h1>
+          <button
+            type="button"
+            class="cr-icon-btn"
+            aria-label="Refresh installed apps & rules"
+            title="Refresh installed apps & rules"
+            ?disabled=${store.blockingRefreshing}
+            @click=${() => void store.refreshBlockingPage(true)}
+          >
+            ${CHROME_ICONS.reload}
+          </button>
           ${!list.is_default && !isImported
             ? html`
                 <button
@@ -497,9 +518,14 @@ function renderListMemberRow(
   } else if (facet.startsWith('app:')) {
     const appId = facet.slice(4);
     const foundApp = store.installedApps.find((a) => a.app_id === appId);
+    const matchedService = snap.services.find(
+      (s) => s.packages.includes(appId) || s.linux_apps.includes(appId),
+    );
     leadingTile = foundApp
       ? renderAppIconTile(foundApp)
-      : html`<span class="cr-icon-tile surface">${CHROME_ICONS.apps}</span>`;
+      : matchedService?.domain
+        ? renderWebsiteIconTile(matchedService.domain)
+        : html`<span class="cr-icon-tile surface">${CHROME_ICONS.apps}</span>`;
   } else if (facet.startsWith('web:')) {
     leadingTile = renderWebsiteIconTile(facet.slice(4));
   } else if (facet.startsWith('elem:')) {
@@ -599,7 +625,19 @@ function renderDraftListRulePicker(
 ): TemplateResult {
   const draft = store.listDraftMembers;
   const alreadyInList = new Set(snap.list_members[listId] ?? []);
-  const selectedCount = [...draft].filter((f) => !alreadyInList.has(f)).length;
+  const otherListNameByFacet = new Map<string, string>();
+  for (const other of snap.rule_lists) {
+    if (other.source_url !== null || other.id === listId) continue;
+    const otherName = displayListName(other);
+    for (const member of snap.list_members[other.id] ?? []) {
+      if (!otherListNameByFacet.has(member)) {
+        otherListNameByFacet.set(member, otherName);
+      }
+    }
+  }
+  const selectedCount = [...draft].filter(
+    (f) => !alreadyInList.has(f) && !otherListNameByFacet.has(f),
+  ).length;
 
   const tab = store.listRulePickerTab;
   const q = store.listRulePickerQuery;
@@ -626,8 +664,45 @@ function renderDraftListRulePicker(
       !webServices.some((s) => s.domain === customCleanPattern));
 
   const qLower = trimmedQuery.toLowerCase();
-  const filteredApps = store.installedApps.filter((a) => {
-    const isSys = isSystemUtilityApp(a.app_id, a.label, store.hostInfo.platform);
+  interface PickerAppItem {
+    readonly app: InstalledApp;
+    readonly installed: boolean;
+    readonly fallbackDomain: string | null;
+  }
+  const coveredAppIds = new Set<string>();
+  const coveredLabels = new Set<string>();
+  const allPickerApps: PickerAppItem[] = [];
+  for (const inst of store.installedApps) {
+    coveredAppIds.add(inst.app_id.toLowerCase());
+    coveredLabels.add(inst.label.trim().toLowerCase());
+    allPickerApps.push({app: inst, installed: true, fallbackDomain: null});
+  }
+  for (const svc of snap.services) {
+    const candidates =
+      store.hostInfo.platform === 'android' ? svc.packages : svc.linux_apps;
+    if (candidates.length === 0) continue;
+    const anyAlreadyInstalled =
+      candidates.some((id) => coveredAppIds.has(id.toLowerCase())) ||
+      coveredLabels.has(svc.label.trim().toLowerCase());
+    if (anyAlreadyInstalled) continue;
+    const primaryId = candidates[0]!;
+    coveredAppIds.add(primaryId.toLowerCase());
+    coveredLabels.add(svc.label.trim().toLowerCase());
+    allPickerApps.push({
+      app: {app_id: primaryId, label: svc.label},
+      installed: false,
+      fallbackDomain: svc.domain,
+    });
+  }
+  allPickerApps.sort((a, b) => {
+    if (a.installed !== b.installed) return a.installed ? -1 : 1;
+    return a.app.label.localeCompare(b.app.label);
+  });
+
+  const filteredApps = allPickerApps.filter(({app: a, installed}) => {
+    const isSys =
+      installed &&
+      isSystemUtilityApp(a.app_id, a.label, store.hostInfo.platform);
     const af = `app:${a.app_id}`;
     if (
       isSys &&
@@ -675,7 +750,7 @@ function renderDraftListRulePicker(
         tab === 'websites'
           ? 'Search websites, feeds, or type any URL (e.g. x.com/explore)…'
           : tab === 'apps'
-            ? 'Search installed apps…'
+            ? 'Search installed or popular addictive apps…'
             : 'Search blocklists (e.g. Porn, Gambling, Social)…',
         q,
         (next) => store.setListRulePickerQuery(next),
@@ -747,6 +822,7 @@ function renderDraftListRulePicker(
                 ? (() => {
                     const customFacet = `web:${customCleanPattern}`;
                     const inList = alreadyInList.has(customFacet);
+                    const inOther = otherListNameByFacet.get(customFacet);
                     const inDraft = draft.has(customFacet);
                     return html`
                       <div class="cr-row">
@@ -760,15 +836,17 @@ function renderDraftListRulePicker(
                           class="cr-choice-chip ${inList || inDraft
                             ? 'selected'
                             : ''}"
-                          ?disabled=${inList}
+                          ?disabled=${inList || Boolean(inOther)}
                           @click=${() =>
                             store.toggleDraftListFacet(customFacet)}
                         >
                           ${inList
                             ? '✓ In list'
-                            : inDraft
-                              ? '✓ Selected'
-                              : '+ Add URL'}
+                            : inOther
+                              ? `In "${inOther}"`
+                              : inDraft
+                                ? '✓ Selected'
+                                : '+ Add URL'}
                         </button>
                       </div>
                     `;
@@ -785,6 +863,7 @@ function renderDraftListRulePicker(
                     const domain = svc.domain!;
                     const webFacet = `web:${domain}`;
                     const webInList = alreadyInList.has(webFacet);
+                    const webInOther = otherListNameByFacet.get(webFacet);
                     const webInDraft = draft.has(webFacet);
                     const elems = store.meta.element_catalog.filter(
                       (e) => e.site === domain,
@@ -801,14 +880,16 @@ function renderDraftListRulePicker(
                           class="cr-choice-chip ${webInList || webInDraft
                             ? 'selected'
                             : ''}"
-                          ?disabled=${webInList}
+                          ?disabled=${webInList || Boolean(webInOther)}
                           @click=${() => store.toggleDraftListFacet(webFacet)}
                         >
                           ${webInList
                             ? '✓ In list'
-                            : webInDraft
-                              ? '✓ Whole site'
-                              : '+ Whole site'}
+                            : webInOther
+                              ? `In "${webInOther}"`
+                              : webInDraft
+                                ? '✓ Whole site'
+                                : '+ Whole site'}
                         </button>
                         ${elems.length > 0
                           ? html`
@@ -816,6 +897,8 @@ function renderDraftListRulePicker(
                                 ${elems.map((e) => {
                                   const ef = `elem:${e.site}|${e.name}`;
                                   const elemInList = alreadyInList.has(ef);
+                                  const elemInOther =
+                                    otherListNameByFacet.get(ef);
                                   const elemInDraft = draft.has(ef);
                                   return html`
                                     <button
@@ -825,15 +908,18 @@ function renderDraftListRulePicker(
                                         ? 'selected'
                                         : ''}"
                                       style="height:28px;font-size:12px;padding:0 10px"
-                                      ?disabled=${elemInList}
+                                      ?disabled=${elemInList ||
+                                      Boolean(elemInOther)}
                                       @click=${() =>
                                         store.toggleDraftListFacet(ef)}
                                     >
-                                      ${elemInList
-                                        ? '✓ '
-                                        : elemInDraft
-                                          ? '✓ '
-                                          : '+ '}Hide ${e.name}
+                                      ${elemInOther
+                                        ? `Hide ${e.name} · In "${elemInOther}"`
+                                        : `${
+                                            elemInList || elemInDraft
+                                              ? '✓ '
+                                              : '+ '
+                                          }Hide ${e.name}`}
                                     </button>
                                   `;
                                 })}
@@ -849,43 +935,58 @@ function renderDraftListRulePicker(
               ? html`<div class="cr-row">
                   <span class="cr-row-subtitle">No matching apps.</span>
                 </div>`
-              : filteredApps.map((app) => {
+              : filteredApps.map(({app, installed, fallbackDomain}) => {
                   const af = `app:${app.app_id}`;
                   const inList = alreadyInList.has(af);
+                  const inOther = otherListNameByFacet.get(af);
+                  const lockedElsewhere = inList || Boolean(inOther);
                   const inDraft = draft.has(af);
-                  const isSys = isSystemUtilityApp(
-                    app.app_id,
-                    app.label,
-                    store.hostInfo.platform,
-                  );
+                  const isSys =
+                    installed &&
+                    isSystemUtilityApp(
+                      app.app_id,
+                      app.label,
+                      store.hostInfo.platform,
+                    );
                   return html`
                     <div
-                      class="cr-row ${inList ? '' : 'clickable'}"
+                      class="cr-row ${lockedElsewhere ? '' : 'clickable'}"
                       @click=${() => {
-                        if (!inList) {
+                        if (!lockedElsewhere) {
                           store.toggleDraftListFacet(af);
                         }
                       }}
                     >
-                      ${renderAppIconTile(app)}
+                      ${installed
+                        ? renderAppIconTile(app)
+                        : fallbackDomain
+                          ? renderWebsiteIconTile(fallbackDomain)
+                          : renderAppIconTile(app)}
                       <div class="cr-row-body">
                         <div class="cr-row-title">${app.label}</div>
                         ${isSys
                           ? html`<div class="cr-row-subtitle">System tool</div>`
-                          : nothing}
+                          : !installed
+                            ? html`<div class="cr-row-subtitle">
+                                Not installed · Pre-block
+                              </div>`
+                            : nothing}
                       </div>
-                      <span
+                      <button
+                        type="button"
                         class="cr-choice-chip ${inList || inDraft
                           ? 'selected'
                           : ''}"
-                        style="display:inline-flex;align-items:center"
+                        ?disabled=${lockedElsewhere}
                       >
                         ${inList
                           ? '✓ In list'
-                          : inDraft
-                            ? '✓ Selected'
-                            : '+ Select'}
-                      </span>
+                          : inOther
+                            ? `In "${inOther}"`
+                            : inDraft
+                              ? '✓ Selected'
+                              : '+ Select'}
+                      </button>
                     </div>
                   `;
                 })
@@ -900,15 +1001,19 @@ function renderDraftListRulePicker(
                   const inList = existingImp
                     ? alreadyInList.has(`import:${existingImp.id}`)
                     : false;
+                  const inOther = existingImp
+                    ? otherListNameByFacet.get(`import:${existingImp.id}`)
+                    : undefined;
+                  const lockedElsewhere = inList || Boolean(inOther);
                   const inDraft = draft.has(facet);
                   const count = existingImp
                     ? (snap.list_import_counts[existingImp.id] ?? 0)
                     : 0;
                   return html`
                     <div
-                      class="cr-row ${inList ? '' : 'clickable'}"
+                      class="cr-row ${lockedElsewhere ? '' : 'clickable'}"
                       @click=${() => {
-                        if (!inList) {
+                        if (!lockedElsewhere) {
                           store.toggleDraftListFacet(facet);
                         }
                       }}
@@ -924,31 +1029,36 @@ function renderDraftListRulePicker(
                             : 'Ready-made website blocklist'}
                         </div>
                       </div>
-                      <span
+                      <button
+                        type="button"
                         class="cr-choice-chip ${inList || inDraft
                           ? 'selected'
                           : ''}"
-                        style="display:inline-flex;align-items:center"
+                        ?disabled=${lockedElsewhere}
                       >
                         ${inList
                           ? '✓ In list'
-                          : inDraft
-                            ? '✓ Selected'
-                            : '+ Select'}
-                      </span>
+                          : inOther
+                            ? `In "${inOther}"`
+                            : inDraft
+                              ? '✓ Selected'
+                              : '+ Select'}
+                      </button>
                     </div>
                   `;
                 })}
                 ${otherImported.map((imp) => {
                   const facet = `import:${imp.id}`;
                   const inList = alreadyInList.has(facet);
+                  const inOther = otherListNameByFacet.get(facet);
+                  const lockedElsewhere = inList || Boolean(inOther);
                   const inDraft = draft.has(facet);
                   const count = snap.list_import_counts[imp.id] ?? 0;
                   return html`
                     <div
-                      class="cr-row ${inList ? '' : 'clickable'}"
+                      class="cr-row ${lockedElsewhere ? '' : 'clickable'}"
                       @click=${() => {
-                        if (!inList) {
+                        if (!lockedElsewhere) {
                           store.toggleDraftListFacet(facet);
                         }
                       }}
@@ -962,18 +1072,21 @@ function renderDraftListRulePicker(
                           ${count.toLocaleString()} sites · ${imp.source_url}
                         </div>
                       </div>
-                      <span
+                      <button
+                        type="button"
                         class="cr-choice-chip ${inList || inDraft
                           ? 'selected'
                           : ''}"
-                        style="display:inline-flex;align-items:center"
+                        ?disabled=${lockedElsewhere}
                       >
                         ${inList
                           ? '✓ In list'
-                          : inDraft
-                            ? '✓ Selected'
-                            : '+ Move here'}
-                      </span>
+                          : inOther
+                            ? `In "${inOther}"`
+                            : inDraft
+                              ? '✓ Selected'
+                              : '+ Select'}
+                      </button>
                     </div>
                   `;
                 })}
@@ -1010,7 +1123,7 @@ function renderDraftListRulePicker(
 }
 
 // =============================================================================
-// 2. `dorabora://bookmarks` — Full-Screen Bookmarks Manager
+// 2. `dorabora://bookmarks`: Full-Screen Bookmarks Manager
 // =============================================================================
 
 export function renderBookmarksPage(store: StoreController): TemplateResult {
@@ -1216,7 +1329,7 @@ export function renderBookmarksPage(store: StoreController): TemplateResult {
 }
 
 // =============================================================================
-// 3. `dorabora://history` — Timestamped Day-Grouped Browsing History
+// 3. `dorabora://history`: Timestamped Day-Grouped Browsing History
 // =============================================================================
 
 export function renderHistoryPage(store: StoreController): TemplateResult {
@@ -1345,7 +1458,7 @@ export function renderHistoryPage(store: StoreController): TemplateResult {
 }
 
 // =============================================================================
-// 4. `dorabora://downloads` — Live Progress & Downloads Manager
+// 4. `dorabora://downloads`: Live Progress & Downloads Manager
 // =============================================================================
 
 export function renderDownloadsPage(store: StoreController): TemplateResult {

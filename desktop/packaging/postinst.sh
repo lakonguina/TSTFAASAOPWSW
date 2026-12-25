@@ -50,6 +50,7 @@ if [ -d /run/systemd/system ] && command -v systemctl >/dev/null 2>&1; then
   systemctl daemon-reload || true
   systemctl enable dorabora-daemon.service || true
   systemctl restart dorabora-daemon.service || true
+  systemctl enable --now dorabora-watchdog.timer || true
 fi
 
 exit 0

@@ -192,6 +192,7 @@ export class StoreController {
   omniboxSuggestions: readonly OmniboxSuggestion[] = [];
   omniboxSelectedIndex = 0;
   private suggestionSeq = 0;
+  private readonly tabNavSeq = new Map<string, number>();
 
   // Chrome Popovers & Full-Screen Internal Pages (`dorabora://blocking`, `dorabora://bookmarks`, etc.)
   sitePopoverOpen = false;
@@ -243,6 +244,10 @@ export class StoreController {
   // Modal dialog & ephemeral feedback
   dialog: ModalDialogState = {kind: 'none'};
   dialogScheduleHoursEnabled = false;
+  dialogDelayDraft: number | null = 0;
+  dialogDelayCustomText = '';
+  dialogDelayConfirming = false;
+  blockingRefreshing = false;
   hoverUrl = '';
   toastMessage = '';
   nowMs = Date.now();
@@ -609,6 +614,8 @@ export class StoreController {
     this.sitePermissions = sitePerms;
     this.applyCloudStatus(cloudStatus);
 
+    this.bridge.registerWindowToken(this.windowToken);
+
     void this.bridge.setBrowserPrefs({
       askDownloadPath: this.askDownloadPath,
       searchEngine: this.searchEngine,
@@ -792,7 +799,19 @@ export class StoreController {
     ) {
       return;
     }
-    window.requestAnimationFrame(() => {
+    if (!this.omniboxFocused) {
+      this.omniboxFocused = true;
+      this.omniboxSelectedIndex = 0;
+      this.omniboxDraft = displayOmniboxUrl(this.activeTab.url);
+      this.notify();
+    }
+    const tryFocus = (): void => {
+      const active = document.activeElement as HTMLElement | null;
+      if (active && active.id !== 'cr-omnibox-input') {
+        try {
+          active.blur();
+        } catch {}
+      }
       const input = document.getElementById(
         'cr-omnibox-input',
       ) as HTMLInputElement | null;
@@ -800,7 +819,19 @@ export class StoreController {
         input.focus();
         input.select();
       }
-    });
+    };
+    queueMicrotask(tryFocus);
+    window.requestAnimationFrame(tryFocus);
+    window.setTimeout(() => {
+      if (!this.omniboxFocused) return;
+      const input = document.getElementById(
+        'cr-omnibox-input',
+      ) as HTMLInputElement | null;
+      if (input && document.activeElement !== input) {
+        input.focus();
+        input.select();
+      }
+    }, 28);
   }
 
   private applyCloudStatus(status: CloudAccountStatus | null): void {
@@ -897,7 +928,7 @@ export class StoreController {
       this.applyCloudStatus(status);
       if (status?.desktopFocusNeedsRelogin) {
         this.showToast(
-          'Extension installed — log out and back in once to activate tracking',
+          'Extension installed. Log out and back in once to activate tracking',
         );
       } else if (status?.desktopFocusGranted) {
         this.showToast('Desktop app tracking enabled');
@@ -1242,26 +1273,37 @@ export class StoreController {
     } else {
       this.tabs = [...this.tabs, tab];
     }
+    const isNewTabPage = parseInternalPage(url) === 'newtab';
     if (activate) {
       this.activeTabId = tab.id;
       this.mobileTabsOpen = false;
       this.closeTransientMenus();
       this.omniboxDraft = displayOmniboxUrl(url);
+      if (
+        isNewTabPage &&
+        this.hostInfo.platform === 'desktop' &&
+        this.onboardingGateStep === null
+      ) {
+        this.omniboxFocused = true;
+        this.omniboxSelectedIndex = 0;
+      }
     }
     this.persistTabs();
     this.reportOpenTabsForTelemetry();
     this.notify();
 
-    if (activate && parseInternalPage(url) === 'newtab') {
+    if (activate && isNewTabPage) {
       this.focusOmniboxInput();
     }
 
     if (isNavigableWebUrl(url)) {
+      const navSeq = (this.tabNavSeq.get(tab.id) ?? 0) + 1;
+      this.tabNavSeq.set(tab.id, navSeq);
       const blocked = await this.bridge
         .checkUrlBlocked(url, !incognito)
         .catch(() => false);
       const live = this.tabs.find((t) => t.id === tab.id);
-      if (!live || live.url !== url) {
+      if (!live || this.tabNavSeq.get(tab.id) !== navSeq) {
         return;
       }
       if (blocked) {
@@ -1506,15 +1548,18 @@ export class StoreController {
     }
     if (remaining.length === 0) {
       this.tabs = [];
+      this.notify();
       if (!this.isSecondaryWindow) {
         void this.bridge.saveTabs([NEW_TAB_URL], 0).catch(() => {});
       }
       void this.bridge.windowClose();
-      window.setTimeout(() => {
-        if (this.tabs.length === 0) {
-          void this.bridge.windowClose();
-        }
-      }, 120);
+      for (const retryMs of [120, 320]) {
+        window.setTimeout(() => {
+          if (this.tabs.length === 0) {
+            void this.bridge.windowClose();
+          }
+        }, retryMs);
+      }
       return;
     }
     this.tabs = remaining;
@@ -1547,12 +1592,26 @@ export class StoreController {
   }
 
   goHome(): void {
-    void this.navigateActiveTab(NEW_TAB_URL);
+    void this.navigateActiveTab(NEW_TAB_URL).then(() => {
+      this.focusOmniboxInput();
+    });
+  }
+
+  commitOmniboxSuggestion(suggestion: OmniboxSuggestion): void {
+    if (suggestion.kind === 'tab' && suggestion.tabId) {
+      this.selectTab(suggestion.tabId);
+      return;
+    }
+    void this.navigateActiveTab(suggestion.value);
   }
 
   async navigateActiveTab(rawInput: string): Promise<void> {
     const url = normalizeOmniboxInput(rawInput, this.searchEngine);
     const tab = this.activeTab;
+    const targetTabId = tab.id;
+    const navSeq = (this.tabNavSeq.get(targetTabId) ?? 0) + 1;
+    this.tabNavSeq.set(targetTabId, navSeq);
+
     this.closeTransientMenus();
     this.omniboxFocused = false;
     this.omniboxSuggestions = [];
@@ -1566,7 +1625,7 @@ export class StoreController {
     const nextIndex = trimmedStack.length - 1;
 
     if (parseInternalPage(url) !== null) {
-      this.updateTab(tab.id, {
+      this.updateTab(targetTabId, {
         url,
         title: defaultTitleForUrl(url),
         loading: false,
@@ -1581,24 +1640,20 @@ export class StoreController {
       this.persistTabs();
       this.syncAndroidActiveTab();
       this.notify();
+      if (parseInternalPage(url) === 'newtab') {
+        this.focusOmniboxInput();
+      }
       return;
     }
 
-    const targetTabId = tab.id;
-    const prevTabUrl = tab.url;
-    const blocked = await this.bridge
-      .checkUrlBlocked(url, !tab.incognito)
-      .catch(() => false);
-    const live = this.tabs.find((t) => t.id === targetTabId);
-    if (!live || live.url !== prevTabUrl) {
-      return;
-    }
+    // Optimistically reflect target URL & loading state immediately so background SPA events
+    // (e.g. music.youtube.com history/media ticks) never stall or revert the Omnibox.
     this.updateTab(targetTabId, {
       url,
       title: defaultTitleForUrl(url),
-      loading: !blocked,
-      progress: blocked ? 100 : 15,
-      blockedUrl: blocked ? unwrapViewSource(url) : null,
+      loading: true,
+      progress: 15,
+      blockedUrl: null,
       networkError: null,
       sslErrorHost: null,
       audible: false,
@@ -1606,6 +1661,23 @@ export class StoreController {
       internalHistory: trimmedStack,
       internalIndex: nextIndex,
     });
+    this.notify();
+
+    const blocked = await this.bridge
+      .checkUrlBlocked(url, !tab.incognito)
+      .catch(() => false);
+    const live = this.tabs.find((t) => t.id === targetTabId);
+    if (!live || this.tabNavSeq.get(targetTabId) !== navSeq) {
+      return;
+    }
+    if (blocked) {
+      this.updateTab(targetTabId, {
+        url,
+        loading: false,
+        progress: 100,
+        blockedUrl: unwrapViewSource(url),
+      });
+    }
     this.persistTabs();
     this.reportOpenTabsForTelemetry();
     this.notify();
@@ -1676,6 +1748,10 @@ export class StoreController {
         this.utilityReturnTabId = this.activeTabId;
       }
       void this.openTab(targetUrl, true);
+    }
+
+    if (targetKind === 'blocking') {
+      void this.refreshInstalledApps();
     }
 
     if (targetKind === 'activity' && this.cloudStatus?.signedIn) {
@@ -1849,10 +1925,47 @@ export class StoreController {
     void this.restoreTabHistoryEntry(tab.id, targetUrl);
   }
 
+  async refreshInstalledApps(): Promise<void> {
+    try {
+      const apps = await this.bridge.getInstalledApps();
+      this.installedApps = apps;
+      this.notify();
+    } catch {}
+  }
+
+  async refreshBlockingPage(showToast = false): Promise<void> {
+    if (this.blockingRefreshing) return;
+    this.blockingRefreshing = true;
+    this.notify();
+    try {
+      const [snap, apps] = await Promise.all([
+        this.bridge.getSnapshot(),
+        this.bridge
+          .getInstalledApps()
+          .catch((): readonly InstalledApp[] => this.installedApps),
+      ]);
+      this.installedApps = apps;
+      this.applySnapshot(snap);
+      if (showToast) {
+        this.showToast('Apps & rules refreshed');
+      }
+    } finally {
+      this.blockingRefreshing = false;
+      this.notify();
+    }
+  }
+
   reloadOrStop(): void {
     const tab = this.activeTab;
-    if (parseInternalPage(tab.url) !== null) {
-      void this.refreshSnapshot();
+    const internalKind = parseInternalPage(tab.url);
+    if (internalKind !== null) {
+      if (internalKind === 'blocking') {
+        void this.refreshBlockingPage(true);
+      } else if (internalKind === 'activity' && this.cloudStatus?.signedIn) {
+        void this.loadActivityOverview({flush: true});
+      } else {
+        void this.refreshSnapshot();
+      }
       return;
     }
     if (tab.networkError !== null || tab.sslErrorHost !== null) {
@@ -2200,20 +2313,58 @@ export class StoreController {
     const lower = q.toLowerCase();
     const localItems: OmniboxSuggestion[] = [];
     const seen = new Set<string>();
+    const seenHosts = new Set<string>();
 
     const searchLabel = `${SEARCH_ENGINES[this.searchEngine].label} Search`;
     const isUrl = looksLikeUrl(q);
+    const directHost = isUrl ? hostOf(q) : '';
     localItems.push({
       kind: isUrl ? 'navigate' : 'search',
       label: q,
-      secondary: isUrl ? hostOf(q) || 'Open website' : searchLabel,
+      secondary: isUrl ? directHost || 'Open website' : searchLabel,
       value: q,
+      faviconDomain: directHost || undefined,
     });
     seen.add(q.toLowerCase());
+    if (directHost) {
+      seenHosts.add(directHost);
+    }
 
     const formatCleanSecondary = (rawUrl: string): string =>
       displayOmniboxUrl(rawUrl).replace(/^https?:\/\//i, '').replace(/\/$/, '');
 
+    // 1. Matching open tabs in other slots ("Switch to this tab" like Chrome)
+    for (const openTab of this.tabs) {
+      if (
+        openTab.id === this.activeTabId ||
+        parseInternalPage(openTab.url) !== null ||
+        !isHttpUrl(openTab.url)
+      ) {
+        continue;
+      }
+      const tabKey = openTab.url.toLowerCase();
+      const tabHost = hostOf(openTab.url);
+      if (
+        !seen.has(tabKey) &&
+        (tabKey.includes(lower) ||
+          openTab.title.toLowerCase().includes(lower) ||
+          tabHost.startsWith(lower))
+      ) {
+        seen.add(tabKey);
+        const cleanUrl = formatCleanSecondary(openTab.url);
+        localItems.push({
+          kind: 'tab',
+          label: openTab.title.trim() || cleanUrl,
+          secondary: cleanUrl,
+          value: openTab.url,
+          faviconDomain: tabHost || undefined,
+          tabId: openTab.id,
+        });
+        if (localItems.length >= 3) break;
+      }
+    }
+
+    // 2. Internal dorabora:// / chrome:// pages
     const internalRoutes: ReadonlyArray<{
       readonly label: string;
       readonly url: string;
@@ -2267,6 +2418,7 @@ export class StoreController {
       }
     }
 
+    // 3. Bookmarks & History (with site favicons)
     if (this.snapshot) {
       const sortedBookmarks = [...this.snapshot.bookmarks].sort((a, b) => {
         const aHost = hostOf(a.url).startsWith(lower) ? 0 : 1;
@@ -2280,15 +2432,18 @@ export class StoreController {
           !seen.has(bm.url.toLowerCase())
         ) {
           seen.add(bm.url.toLowerCase());
+          const bmHost = hostOf(bm.url);
+          if (bmHost) seenHosts.add(bmHost);
           const cleanUrl = formatCleanSecondary(bm.url);
           localItems.push({
             kind: 'bookmark',
             label: bm.title || cleanUrl,
             secondary: cleanUrl,
             value: bm.url,
+            faviconDomain: bmHost || undefined,
           });
         }
-        if (localItems.length >= 4) break;
+        if (localItems.length >= 5) break;
       }
 
       const historyEntries =
@@ -2312,15 +2467,89 @@ export class StoreController {
           (key.includes(lower) || entry.title.toLowerCase().includes(lower))
         ) {
           seen.add(key);
+          const hHost = hostOf(entry.url);
+          if (hHost) seenHosts.add(hHost);
           const cleanUrl = formatCleanSecondary(entry.url);
           localItems.push({
             kind: 'history',
             label: entry.title.trim() || cleanUrl,
             secondary: entry.title.trim() ? cleanUrl : undefined,
             value: entry.url,
+            faviconDomain: hHost || undefined,
           });
         }
-        if (localItems.length >= 7) break;
+        if (localItems.length >= 6) break;
+      }
+    }
+
+    // 4. Chrome-style Navigational Domain Suggestions (with crisp site favicons even before first visit)
+    const popularSites: Array<{
+      readonly label: string;
+      readonly domain: string;
+      readonly aliases?: readonly string[];
+    }> = [
+      {label: 'YouTube', domain: 'youtube.com', aliases: ['yt']},
+      {label: 'YouTube Music', domain: 'music.youtube.com', aliases: ['yt music']},
+      {label: 'Google Docs', domain: 'docs.google.com', aliases: ['docs', 'gdocs']},
+      {label: 'Google Drive', domain: 'drive.google.com', aliases: ['drive', 'gdrive']},
+      {label: 'Google Sheets', domain: 'sheets.google.com', aliases: ['sheets']},
+      {label: 'Gmail', domain: 'mail.google.com', aliases: ['gmail', 'mail']},
+      {label: 'Google Calendar', domain: 'calendar.google.com', aliases: ['calendar']},
+      {label: 'Google Maps', domain: 'maps.google.com', aliases: ['maps']},
+      {label: 'GitHub', domain: 'github.com'},
+      {label: 'ChatGPT', domain: 'chatgpt.com', aliases: ['openai']},
+      {label: 'Claude', domain: 'claude.ai', aliases: ['anthropic']},
+      {label: 'Wikipedia', domain: 'wikipedia.org', aliases: ['wiki']},
+      {label: 'Notion', domain: 'notion.so'},
+      {label: 'Figma', domain: 'figma.com'},
+      {label: 'Stack Overflow', domain: 'stackoverflow.com'},
+      {label: 'Amazon', domain: 'amazon.fr'},
+      {label: 'Le Monde', domain: 'lemonde.fr'},
+      {label: 'Hacker News', domain: 'news.ycombinator.com'},
+    ];
+    if (this.snapshot) {
+      for (const svc of this.snapshot.services) {
+        if (
+          svc.domain &&
+          !popularSites.some((p) => p.domain === svc.domain)
+        ) {
+          popularSites.push({label: svc.label, domain: svc.domain});
+        }
+      }
+    }
+    const blockedSet = new Set(this.snapshot?.effective_blocked_web ?? []);
+    const matchedSites = popularSites
+      .filter((site) => {
+        if (seenHosts.has(site.domain) || blockedSet.has(site.domain)) {
+          return false;
+        }
+        const labelLow = site.label.toLowerCase();
+        const domLow = site.domain.toLowerCase();
+        return (
+          domLow.startsWith(lower) ||
+          labelLow.startsWith(lower) ||
+          labelLow.split(/\s+/).some((w) => w.startsWith(lower)) ||
+          (site.aliases?.some((a) => a.startsWith(lower)) ?? false)
+        );
+      })
+      .sort((a, b) => {
+        const aDom = a.domain.startsWith(lower) ? 0 : 1;
+        const bDom = b.domain.startsWith(lower) ? 0 : 1;
+        return aDom - bDom;
+      });
+    for (const site of matchedSites.slice(0, 2)) {
+      const siteUrl = `https://${site.domain}`;
+      if (!seen.has(siteUrl)) {
+        seen.add(siteUrl);
+        seen.add(site.domain);
+        seenHosts.add(site.domain);
+        localItems.push({
+          kind: 'navigate',
+          label: site.label,
+          secondary: site.domain,
+          value: siteUrl,
+          faviconDomain: site.domain,
+        });
       }
     }
 
@@ -2339,13 +2568,17 @@ export class StoreController {
     const merged = [...localItems];
     for (const term of remote) {
       const clean = term.trim();
-      if (clean && !seen.has(clean.toLowerCase())) {
-        seen.add(clean.toLowerCase());
+      const cleanLow = clean.toLowerCase();
+      if (clean && !seen.has(cleanLow)) {
+        seen.add(cleanLow);
+        const remoteIsUrl = looksLikeUrl(clean);
+        const remoteHost = remoteIsUrl ? hostOf(clean) : '';
         merged.push({
-          kind: 'search',
+          kind: remoteIsUrl ? 'navigate' : 'search',
           label: clean,
-          secondary: searchLabel,
-          value: clean,
+          secondary: remoteIsUrl ? remoteHost || clean : searchLabel,
+          value: remoteIsUrl ? `https://${remoteHost || clean}` : clean,
+          faviconDomain: remoteHost || undefined,
         });
       }
       if (merged.length >= 8) break;
@@ -2413,6 +2646,7 @@ export class StoreController {
     this.listDraftMembers = new Set();
     this.listRulePickerQuery = '';
     this.listRulePickerOpen = true;
+    void this.refreshInstalledApps();
     this.notify();
   }
 
@@ -2560,8 +2794,81 @@ export class StoreController {
       this.dialogScheduleHoursEnabled = Boolean(
         this.snapshot?.windows[dialog.key],
       );
+    } else if (dialog.kind === 'delay') {
+      this.dialogDelayDraft =
+        dialog.listId !== null
+          ? (this.snapshot?.list_delays[dialog.listId] ?? null)
+          : (this.snapshot?.delay_minutes ?? 0);
+      this.dialogDelayCustomText = '';
+      this.dialogDelayConfirming = false;
     }
     this.notify();
+  }
+
+  selectDialogDelayDraft(minutes: number | null): void {
+    this.dialogDelayDraft = minutes;
+    this.dialogDelayCustomText = '';
+    this.dialogDelayConfirming = false;
+    this.notify();
+  }
+
+  setDialogDelayCustomText(raw: string): void {
+    this.dialogDelayCustomText = raw;
+    this.dialogDelayConfirming = false;
+    const trimmed = raw.trim();
+    if (trimmed === '') {
+      if (this.dialog.kind === 'delay') {
+        this.dialogDelayDraft =
+          this.dialog.listId !== null
+            ? (this.snapshot?.list_delays[this.dialog.listId] ?? null)
+            : (this.snapshot?.delay_minutes ?? 0);
+      }
+    } else {
+      const parsed = Number(trimmed);
+      if (Number.isFinite(parsed) && parsed >= 0) {
+        this.dialogDelayDraft = Math.round(parsed);
+      }
+    }
+    this.notify();
+  }
+
+  cancelDialogDelayConfirm(): void {
+    this.dialogDelayConfirming = false;
+    this.notify();
+  }
+
+  async stageOrApplyDialogDelay(): Promise<void> {
+    if (this.dialog.kind !== 'delay' || !this.snapshot) {
+      return;
+    }
+    const currentRaw =
+      this.dialog.listId !== null
+        ? (this.snapshot.list_delays[this.dialog.listId] ?? null)
+        : this.snapshot.delay_minutes;
+    if (this.dialogDelayDraft === currentRaw) {
+      this.closeDialog();
+      return;
+    }
+    const targetEffective =
+      this.dialogDelayDraft ?? this.snapshot.delay_minutes;
+    if (targetEffective > 0) {
+      this.dialogDelayConfirming = true;
+      this.notify();
+      return;
+    }
+    await this.confirmDialogDelay();
+  }
+
+  async confirmDialogDelay(): Promise<void> {
+    if (this.dialog.kind !== 'delay') {
+      return;
+    }
+    this.dialogDelayConfirming = false;
+    if (this.dialog.listId !== null) {
+      await this.requestListDelay(this.dialog.listId, this.dialogDelayDraft);
+    } else {
+      await this.requestDelay(this.dialogDelayDraft ?? 0);
+    }
   }
 
   setDialogScheduleHoursEnabled(enabled: boolean): void {
@@ -2788,7 +3095,7 @@ export class StoreController {
     if (!snap) return;
     if (snap.blocked_web.includes(pattern)) {
       void this.setWebBlocked(pattern, true);
-      this.showToast('Unlock cancelled — stays blocked');
+      this.showToast('Unlock cancelled. Stays blocked');
       return;
     }
     const label = displayLabel || pattern;
@@ -2813,18 +3120,22 @@ export class StoreController {
       .replace(/^www\./i, '')
       .replace(/\/+$/, '');
     if (!clean) return;
+    const targetListId = listId ?? this.openedListId ?? 'default';
+    const facet = `web:${clean}`;
+    for (const other of snap.rule_lists) {
+      if (other.source_url !== null || other.id === targetListId) continue;
+      if ((snap.list_members[other.id] ?? []).includes(facet)) {
+        this.showToast(`Already in list "${displayListName(other)}"`);
+        return;
+      }
+    }
     if (snap.blocked_web.includes(clean)) {
       void this.setWebBlocked(clean, true);
-      if (listId && listId !== 'default') {
-        void this.assignFacetToList(`web:${clean}`, listId);
-      }
-      this.showToast('Unlock cancelled — stays blocked');
+      this.showToast('Unlock cancelled. Stays blocked');
       return;
     }
-    const targetListId = listId ?? 'default';
     const delayMin =
-      snap.list_delays[targetListId] ??
-      effectiveDelayForFacet(`web:${clean}`, snap);
+      snap.list_delays[targetListId] ?? snap.delay_minutes;
     this.openDialog({
       kind: 'confirm-lock',
       title: `Block ${clean}?`,
@@ -2832,7 +3143,7 @@ export class StoreController {
       delayMinutes: delayMin,
       isSystemTool: false,
       confirmLabel: clean.includes('/') ? 'Block page' : 'Block website',
-      action: {op: 'path', pattern: clean, listId},
+      action: {op: 'path', pattern: clean, listId: targetListId},
     });
   }
 
@@ -2842,7 +3153,7 @@ export class StoreController {
     if (!snap) return;
     if (snap.blocked_apps.includes(appId)) {
       void this.setAppBlocked(appId, true);
-      this.showToast('Unlock cancelled — stays blocked');
+      this.showToast('Unlock cancelled. Stays blocked');
       return;
     }
     const found = this.installedApps.find((a) => a.app_id === appId);
@@ -2865,7 +3176,7 @@ export class StoreController {
     if (!snap) return;
     if (snap.enabled_elements.includes(elemId)) {
       void this.setElementEnabled(elemId, true);
-      this.showToast('Unlock cancelled — stays hidden');
+      this.showToast('Unlock cancelled. Stays hidden');
       return;
     }
     const [site, rawName] = elemId.split('|');
@@ -2889,10 +3200,10 @@ export class StoreController {
         await this.setWebBlocked(action.pattern, true);
         this.showToast(`Blocked ${action.pattern}`);
       } else if (action.op === 'path') {
-        await this.addPathRule(action.pattern);
         if (action.listId && action.listId !== 'default') {
           await this.assignFacetToList(`web:${action.pattern}`, action.listId);
         }
+        await this.addPathRule(action.pattern);
       } else if (action.op === 'app') {
         await this.setAppBlocked(action.appId, true);
         this.showToast('App blocked');
@@ -2920,11 +3231,15 @@ export class StoreController {
             await this.assignFacetToList(f, action.listId);
             continue;
           }
+          // Assign the facet to the target list BEFORE locking so it never lands in Default
+          // when Default has a stricter unlock wait time, window, or daily quota.
+          await this.assignFacetToList(f, action.listId);
           if (f.startsWith('web:')) {
             const pattern = f.slice(4);
             if (!this.snapshot?.blocked_web.includes(pattern)) {
               if (pattern.includes('/')) {
-                await this.bridge.addUserRule(pattern);
+                const snap = await this.bridge.addUserRule(pattern);
+                this.applySnapshot(snap);
               } else {
                 await this.setWebBlocked(pattern, true);
               }
@@ -2940,7 +3255,6 @@ export class StoreController {
           ) {
             await this.setAppBlocked(f.slice(4), true);
           }
-          await this.assignFacetToList(f, action.listId);
         }
         this.cancelListRulePicker();
         this.showToast('List saved');
@@ -3221,12 +3535,21 @@ export class StoreController {
     const cleanUrl = url.trim();
     this.showToast('Downloading blocklist…');
     try {
-      let snap = await this.bridge.importBlocklistUrl(name, cleanUrl);
+      let snap = await this.bridge.importBlocklistUrl(
+        name,
+        cleanUrl,
+        targetListId,
+      );
       if (targetListId && targetListId !== 'default') {
         const created = [...snap.rule_lists]
           .reverse()
           .find((l) => l.source_url === cleanUrl);
-        if (created) {
+        if (
+          created &&
+          !(snap.list_members[targetListId] ?? []).includes(
+            `import:${created.id}`,
+          )
+        ) {
           snap = await this.bridge.assignToList(
             `import:${created.id}`,
             targetListId,
@@ -3246,7 +3569,7 @@ export class StoreController {
   async cancelImportedListRemoval(listId: string): Promise<void> {
     const snap = await this.bridge.cancelImportedListRemoval(listId);
     this.applySnapshot(snap);
-    this.showToast('Unlock cancelled — stays blocked');
+    this.showToast('Unlock cancelled. Stays blocked');
   }
 
   async removeImportedList(listId: string): Promise<void> {

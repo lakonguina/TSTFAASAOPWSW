@@ -1,57 +1,44 @@
 # Dorabora
 
-*The Software To Fight Algorithms As Strong As Optimus Prime Without Sheer Willpower.*
+Quit the screen. Win the decade.
 
-What if I told you that tomorrow you had to fight Optimus Prime bare-handed? You'd say
-that's about the dumbest idea possible — you're going to get crushed. That's exactly what
-you do every time you pick up your phone or sit at your PC. You're fighting algorithms
-(Twitter/X, Instagram, YouTube, notifications…) as strong as a 30-meter robot. You just
-underestimate them, because they have no physical body — they're purely digital.
+Dorabora is a browser and system-level blocker for Linux and Android that makes it impossible to bypass your own rules on impulse. Blocking takes one click; unlocking always enforces your chosen wait time across apps, websites, feeds, and uninstallation.
 
-So don't fight them every day. Commit your devices *for* you, once.
+- Website & installers: [dorabora.web.app](https://dorabora.web.app)
+- Uninstall guide: [dorabora.web.app/uninstall](https://dorabora.web.app/uninstall)
 
-## Architecture (1 Rust Core + 1 Unified Chrome Material 3 UI)
+## Run locally
 
-A cross-platform self-discipline Chromium browser & system blocker (**Android** + **Linux PC**)
-built on a single shared Rust domain engine and a single shared Google `Lit` + Material 3 WebUI:
+### Prerequisites
 
-- **`core/` & `core-ffi/` (Rust)** — Shared domain engine (`Store`, one-way reflection delay,
-  schedules, daily quotas, rule lists, imported hosts blocklists, URL matching, `document_start`
-  cosmetic script builder, and canonical JSON RPC dispatcher).
-- **`ui/` (`Lit 3` + TypeScript + Material 3)** — Single Chrome Refresh interface shared 100%
-  across PC and Android:
-  - **Site Controls (`tune` icon in Omnibox)** for 1-click site/path blocking & feed hiding.
-  - **Chrome Side Panel** (right drawer on PC / sliding bottom sheet on Android) for live
-    *Blocking* (`Lists`, `Websites`, `Apps`), *Bookmarks*, *History*, and *Downloads* alongside the open page.
-  - **`dorabora://newtab` & `dorabora://settings`** (`chrome://settings` layout) for global commitment,
-    Material You *Appearance* (*Sage* default), installed applications, DNS firewall lockdown, and auto-updates.
-- **`rules/` & `cosmetics.json`** — Shared CSP-immune `document_start` CSS/JS rules hiding
-  feeds, Shorts, Reels, comments, thumbnails, and sidebars.
-- **Thin Native Enforcement Hosts (Zero UI logic)**:
-  - **`app/` (Android)** — Device Owner (`DevicePolicyManager` app freeze + default browser
-    lock) + Always-On local DNS `VpnService` + native 120Hz Chromium `WebView` tab pool.
-  - **`desktop/` (Linux PC)** — Privileged `systemd` daemon (`dorabora_daemon`: `nftables` DNS
-    redirect + `/etc/hosts` + process enforcer) + Electron Chromium `<webview>` host, packaged
-    for 1-click `.deb` / `.AppImage` installation.
+- Rust (`cargo`, `rustfmt`, `clippy`)
+- Node.js 22+ and `pnpm` 10+
+- For Android builds: JDK 17+, Android SDK & NDK, `cargo-ndk`, Rust targets `aarch64-linux-android` and `x86_64-linux-android`
 
-## Build & Run
+### Rust core & shared UI tests
 
-### Shared UI & Rust Core Tests
 ```bash
+pnpm --dir ui install
 cargo test --workspace
 ./scripts/build-ui.sh
 ```
 
-### Linux PC (Local DEV Mode — isolated `≤30s` delay sandbox)
+### Linux PC (local dev mode, isolated sandbox with <=30s max unlock delay)
+
 ```bash
 pnpm --dir ui install
 pnpm --dir desktop/app install
 pnpm --dir desktop/app dev
 ```
 
+Build `.deb` and `.AppImage` packages locally:
+
+```bash
+pnpm --dir desktop/app run dist
+```
+
 ### Android
-Requires JDK 17+, Rust (`aarch64-linux-android`, `x86_64-linux-android`), `cargo-ndk`, and
-Android NDK:
+
 ```bash
 pnpm --dir ui install
 ./scripts/build-android-core.sh
@@ -59,7 +46,14 @@ pnpm --dir ui install
 adb install -r app/build/outputs/apk/debug/app-debug.apk
 ```
 
-Device Owner on a freshly reset phone (no Google account):
-`adb shell dpm set-device-owner com.dorabora/.AdminReceiver`
-Escape hatch:
-`adb shell dpm remove-active-admin com.dorabora/.AdminReceiver`
+Enable Device Owner on a fresh phone (no accounts signed in):
+
+```bash
+adb shell dpm set-device-owner com.dorabora/.AdminReceiver
+```
+
+Remove Device Owner in local testing:
+
+```bash
+adb shell dpm remove-active-admin com.dorabora/.AdminReceiver
+```

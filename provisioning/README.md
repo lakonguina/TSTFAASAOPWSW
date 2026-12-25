@@ -1,7 +1,7 @@
 # Device Owner enrollment (QR provisioning)
 
 Turns a **factory-reset** phone into a Device Owner install with no `adb` and no Google
-account — the frictionless alternative to `dpm set-device-owner`. The setup wizard downloads
+account, as the frictionless alternative to `dpm set-device-owner`. The setup wizard downloads
 the signed release APK, verifies its signing certificate against the checksum below, installs
 it, and makes it Device Owner.
 
@@ -29,13 +29,13 @@ Print or display `qr.png` for step 4.
 
 ## Fields
 
-- `PROVISIONING_DEVICE_ADMIN_COMPONENT_NAME` — `com.dorabora/.AdminReceiver`.
-- `PROVISIONING_DEVICE_ADMIN_SIGNATURE_CHECKSUM` — base64url (no padding) SHA-256 of the
+- `PROVISIONING_DEVICE_ADMIN_COMPONENT_NAME`: `com.dorabora/.AdminReceiver`.
+- `PROVISIONING_DEVICE_ADMIN_SIGNATURE_CHECKSUM`: base64url (no padding) SHA-256 of the
   **release signing certificate**. The wizard refuses the APK unless its signature matches.
-- `PROVISIONING_DEVICE_ADMIN_PACKAGE_DOWNLOAD_LOCATION` — the latest signed release APK
+- `PROVISIONING_DEVICE_ADMIN_PACKAGE_DOWNLOAD_LOCATION`: the latest signed release APK
   (`app-release.apk`), published by `.github/workflows/release.yml` on a `vN` tag.
-- `PROVISIONING_LEAVE_ALL_SYSTEM_APPS_ENABLED` — keep the stock apps (browser, settings…).
-- `PROVISIONING_SKIP_ENCRYPTION` — keep device encryption on.
+- `PROVISIONING_LEAVE_ALL_SYSTEM_APPS_ENABLED`: keep the stock apps (browser, settings…).
+- `PROVISIONING_SKIP_ENCRYPTION`: keep device encryption on.
 
 ## When the signing key changes
 

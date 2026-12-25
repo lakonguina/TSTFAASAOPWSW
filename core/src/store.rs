@@ -49,11 +49,10 @@ impl Store {
     }
 
     pub fn from_state(state: StoreState) -> Self {
-        let services_seeded = !state.services.is_empty();
         let mut s = Self {
             state,
             import_cache: None,
-            services_seeded,
+            services_seeded: false,
             dev_delay_seconds_cap: None,
         };
         s.ensure_default_list();
@@ -535,6 +534,7 @@ impl Store {
         if self.effective_delay_for(&key) <= 0 {
             self.state.blocked_apps.remove(pkg);
             self.state.install_blocked.remove(pkg);
+            self.cleanup_inactive_facet_membership(&key);
         } else if self.pending_unblock_at(pkg).is_none() && self.state.blocked_apps.contains(pkg) {
             let eff = self.effective_instant_for(&key, now_ms);
             self.pending_mut().add(PendingKind::UnblockApp, pkg, eff);
@@ -558,6 +558,7 @@ impl Store {
         let key = ScheduleKeys::web(pattern);
         if self.effective_delay_for(&key) <= 0 {
             self.state.blocked_web.remove(pattern);
+            self.cleanup_inactive_facet_membership(&key);
         } else if self.pending_web_removal_at(pattern).is_none()
             && self.state.blocked_web.contains(pattern)
         {
@@ -583,6 +584,7 @@ impl Store {
         let key = ScheduleKeys::elem(id);
         if self.effective_delay_for(&key) <= 0 {
             self.state.enabled_elements.remove(id);
+            self.cleanup_inactive_facet_membership(&key);
         } else if self.pending_element_at(id).is_none() && self.state.enabled_elements.contains(id)
         {
             let eff = self.effective_instant_for(&key, now_ms);
@@ -940,17 +942,33 @@ impl Store {
             .unwrap_or_else(|| DEFAULT_LIST_ID.to_string())
     }
 
+    fn cleanup_inactive_facet_membership(&mut self, facet: &str) {
+        if !self.active_facets().contains(facet) {
+            self.state.rule_members.remove(facet);
+        }
+    }
+
     fn can_reassign_facet(&self, facet: &str, target_list: &str) -> bool {
+        if !self
+            .state
+            .rule_lists
+            .iter()
+            .any(|l| !l.is_imported() && l.id == target_list)
+            && target_list != DEFAULT_LIST_ID
+        {
+            return false;
+        }
         let old_list = self.list_id_of(facet);
         if old_list == target_list {
             return true;
         }
-        let old_delay = self.effective_delay_min(&old_list);
-        if old_delay <= 0 {
+        // Any rule that is not yet active/locked can freely be placed into any target list
+        // before locking, even if the Default list carries a stricter delay, window, or quota.
+        if !self.active_facets().contains(facet) {
             return true;
         }
-        // Prevent escaping a stricter reflection delay, window, or quota via list reassignment.
-        if self.effective_delay_min(target_list) < old_delay {
+        let old_delay = self.effective_delay_min(&old_list);
+        if old_delay > 0 && self.effective_delay_min(target_list) < old_delay {
             return false;
         }
         let old_key = ScheduleKeys::list(&old_list);
@@ -983,6 +1001,27 @@ impl Store {
 
     pub fn unassign(&mut self, facet: &str) {
         self.assign_to_list(facet, DEFAULT_LIST_ID);
+    }
+
+    /// Assigns a freshly created imported blocklist to its requested parent list at creation time,
+    /// bypassing the anti-escape guard since this is initial placement rather than loosening.
+    pub fn assign_new_import_to_list(&mut self, import_id: &str, parent_list_id: &str) {
+        if parent_list_id == DEFAULT_LIST_ID {
+            self.state
+                .rule_members
+                .remove(&ScheduleKeys::import(import_id));
+            return;
+        }
+        if self
+            .state
+            .rule_lists
+            .iter()
+            .any(|l| !l.is_imported() && l.id == parent_list_id)
+        {
+            self.state
+                .rule_members
+                .insert(ScheduleKeys::import(import_id), parent_list_id.to_string());
+        }
     }
 
     pub fn active_facets(&self) -> BTreeSet<String> {
@@ -1650,8 +1689,29 @@ impl Store {
     // -------------------------------------------------------------------------
 
     pub fn service_defs(&mut self) -> Vec<ServiceDef> {
-        if !self.services_seeded && self.state.services.is_empty() {
-            self.state.services = default_services();
+        if !self.services_seeded {
+            if self.state.services.is_empty() {
+                self.state.services = default_services();
+            } else {
+                for builtin in default_services() {
+                    if let Some(existing) =
+                        self.state.services.iter_mut().find(|s| s.id == builtin.id)
+                    {
+                        for pkg in builtin.packages {
+                            if !existing.packages.contains(&pkg) {
+                                existing.packages.push(pkg);
+                            }
+                        }
+                        for app in builtin.linux_apps {
+                            if !existing.linux_apps.contains(&app) {
+                                existing.linux_apps.push(app);
+                            }
+                        }
+                    } else {
+                        self.state.services.push(builtin);
+                    }
+                }
+            }
             self.services_seeded = true;
         }
         self.state.services.clone()
@@ -1697,15 +1757,22 @@ impl Store {
                 PendingKind::UnblockApp => {
                     self.state.blocked_apps.remove(&action.payload);
                     self.state.install_blocked.remove(&action.payload);
+                    let key = ScheduleKeys::app(&action.payload);
+                    self.cleanup_inactive_facet_membership(&key);
                 }
                 PendingKind::RemoveWeb => {
                     self.state.blocked_web.remove(&action.payload);
                     if self.state.user_rules.contains(&action.payload) {
                         self.purge_user_rule_object(&action.payload);
+                    } else {
+                        let key = ScheduleKeys::web(&action.payload);
+                        self.cleanup_inactive_facet_membership(&key);
                     }
                 }
                 PendingKind::DisableElement => {
                     self.state.enabled_elements.remove(&action.payload);
+                    let key = ScheduleKeys::elem(&action.payload);
+                    self.cleanup_inactive_facet_membership(&key);
                 }
                 PendingKind::LowerDelay => {
                     if let Ok(d) = action.payload.parse::<i64>() {
@@ -1948,4 +2015,37 @@ fn window_loosens(old: Option<Window>, new: Option<Window>) -> bool {
 
 fn quota_loosens(old: Option<i32>, new: Option<i32>) -> bool {
     new.unwrap_or(i32::MAX) > old.unwrap_or(i32::MAX)
+}
+
+#[cfg(test)]
+mod list_assignment_tests {
+    use super::*;
+
+    #[test]
+    fn unlocked_app_can_be_assigned_to_custom_list_even_when_default_list_is_stricter() {
+        let mut store = Store::new();
+        let custom_id = store.create_list("Focus", None);
+        // Default list has a 60m override + daily quota, while custom list has 0m wait.
+        store.request_list_delay_at(DEFAULT_LIST_ID, Some(60), 1_000);
+        store.request_quota_at(&ScheduleKeys::list(DEFAULT_LIST_ID), Some(30), 1_000);
+        store.request_list_delay_at(&custom_id, Some(0), 1_000);
+
+        store.assign_to_list("app:com.discord", &custom_id);
+        store.block_app_at("com.discord", 1_000);
+
+        assert_eq!(store.list_id_of("app:com.discord"), custom_id);
+        assert!(store
+            .members_of(&custom_id)
+            .contains(&"app:com.discord".to_string()));
+        assert!(!store
+            .members_of(DEFAULT_LIST_ID)
+            .contains(&"app:com.discord".to_string()));
+
+        // Once locked inside a stricter list, reassigning to a looser list stays blocked.
+        store.request_list_delay_at(&custom_id, Some(120), 2_000);
+        let looser_id = store.create_list("Looser", None);
+        store.request_list_delay_at(&looser_id, Some(5), 2_000);
+        store.assign_to_list("app:com.discord", &looser_id);
+        assert_eq!(store.list_id_of("app:com.discord"), custom_id);
+    }
 }

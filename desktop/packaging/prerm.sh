@@ -4,10 +4,32 @@
 
 set -eu
 
-if [ "${1:-}" = "remove" ]; then
-  STATE_FILE="/var/lib/dorabora/state.json"
-  AUTH_FILE="/var/lib/dorabora/uninstall_authorized"
+ACTION="${1:-}"
+STATE_FILE="/var/lib/dorabora/state.json"
+AUTH_FILE="/var/lib/dorabora/uninstall_authorized"
 
+unlock_immutable_files() {
+  if command -v chattr >/dev/null 2>&1; then
+    for f in \
+      /usr/bin/dorabora_daemon \
+      /lib/systemd/system/dorabora-daemon.service \
+      /lib/systemd/system/dorabora-watchdog.service \
+      /lib/systemd/system/dorabora-watchdog.timer \
+      /var/lib/dpkg/info/dorabora.prerm \
+      /etc/hosts; do
+      [ -e "$f" ] && chattr -i "$f" 2>/dev/null || true
+    done
+  fi
+}
+
+if [ "$ACTION" = "upgrade" ]; then
+  # Allow legitimate package upgrades to replace protected files cleanly;
+  # postinst + dorabora_daemon immediately re-apply immutability afterwards.
+  unlock_immutable_files
+  exit 0
+fi
+
+if [ "$ACTION" = "remove" ] || [ "$ACTION" = "purge" ] || [ "$ACTION" = "deconfigure" ]; then
   if [ -f "$STATE_FILE" ] && [ ! -f "$AUTH_FILE" ]; then
     HAS_DELAY="no"
     if command -v python3 >/dev/null 2>&1; then
@@ -19,8 +41,15 @@ try:
     ld = max([int(v or 0) for v in (s.get("list_delays") or {}).values()] or [0])
     print("yes" if max(d, ld) > 0 and not s.get("uninstall_authorized") else "no")
 except Exception:
-    print("no")
-' "$STATE_FILE" 2>/dev/null || echo "no")"
+    print("yes")
+' "$STATE_FILE" 2>/dev/null || echo "yes")"
+    else
+      # POSIX fallback when python3 is unavailable: fail closed if a non-zero delay is present.
+      if grep -Eq '"delay_minutes"[[:space:]]*:[[:space:]]*[1-9]' "$STATE_FILE" 2>/dev/null; then
+        if ! grep -Eq '"uninstall_authorized"[[:space:]]*:[[:space:]]*true' "$STATE_FILE" 2>/dev/null; then
+          HAS_DELAY="yes"
+        fi
+      fi
     fi
 
     if [ "$HAS_DELAY" = "yes" ]; then
@@ -33,7 +62,10 @@ except Exception:
     fi
   fi
 
+  unlock_immutable_files
   if [ -d /run/systemd/system ] && command -v systemctl >/dev/null 2>&1; then
+    systemctl stop dorabora-watchdog.timer dorabora-watchdog.service || true
+    systemctl disable dorabora-watchdog.timer dorabora-watchdog.service || true
     systemctl stop dorabora-daemon.service || true
     systemctl disable dorabora-daemon.service || true
   fi

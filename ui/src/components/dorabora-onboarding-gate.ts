@@ -235,7 +235,7 @@ export function renderOnboardingGate(store: StoreController): TemplateResult {
                     <div>
                       <div style="font-size:13.5px;font-weight:500">Notification triggers</div>
                       <div class="cr-row-subtitle" style="white-space:normal">
-                        App name &amp; time only — never message contents.
+                        App name &amp; time only, never message contents.
                       </div>
                     </div>
                     <button

@@ -31,9 +31,16 @@ import io.sentry.ITransaction
 import io.sentry.Sentry
 import io.sentry.android.core.SentryAndroid
 import io.sentry.protocol.User
+import java.io.EOFException
 import java.io.File
+import java.io.InterruptedIOException
+import java.net.ConnectException
 import java.net.HttpURLConnection
+import java.net.NoRouteToHostException
+import java.net.SocketException
+import java.net.SocketTimeoutException
 import java.net.URL
+import java.net.UnknownHostException
 import java.security.MessageDigest
 import java.util.TimeZone
 import java.util.UUID
@@ -73,6 +80,31 @@ object FirebaseCloud {
 
     private class HttpStatusException(val code: Int, val body: String) :
         IllegalStateException("HTTP $code: $body")
+
+    private fun isTransientNetworkError(t: Throwable): Boolean {
+        var cur: Throwable? = t
+        while (cur != null) {
+            if (
+                cur is UnknownHostException ||
+                cur is SocketTimeoutException ||
+                cur is ConnectException ||
+                cur is NoRouteToHostException ||
+                cur is SocketException ||
+                cur is InterruptedIOException ||
+                cur is EOFException
+            ) {
+                return true
+            }
+            cur = cur.cause
+        }
+        return false
+    }
+
+    private fun isAllowedApiUrl(raw: String): Boolean {
+        if (raw.isEmpty()) return true
+        val parsed = runCatching { URL(raw) }.getOrNull() ?: return false
+        return parsed.protocol.equals("https", ignoreCase = true) && parsed.host.isNotBlank()
+    }
 
     fun isFirebaseReady(context: Context): Boolean =
         runCatching { FirebaseApp.getApps(context.applicationContext).isNotEmpty() }
@@ -130,7 +162,8 @@ object FirebaseCloud {
 
     private fun resolvedApiUrl(context: Context): String {
         val saved = prefs(context).getString(KEY_API_URL, null)?.trim().orEmpty()
-        return (if (saved.isNotEmpty()) saved else DEFAULT_API_URL).trimEnd('/')
+        val chosen = if (saved.isNotEmpty() && isAllowedApiUrl(saved)) saved else DEFAULT_API_URL
+        return chosen.trimEnd('/')
     }
 
     private fun deviceId(context: Context): String {
@@ -392,7 +425,12 @@ object FirebaseCloud {
     ): String {
         val appCtx = context.applicationContext
         val ed = prefs(appCtx).edit()
-        if (apiUrl != null) ed.putString(KEY_API_URL, apiUrl.trim().trimEnd('/'))
+        if (apiUrl != null) {
+            val clean = apiUrl.trim().trimEnd('/')
+            if (isAllowedApiUrl(clean)) {
+                ed.putString(KEY_API_URL, clean)
+            }
+        }
         if (telemetryEnabled != null) ed.putBoolean(KEY_TELEMETRY_ENABLED, telemetryEnabled)
         if (capturePageTitles != null) ed.putBoolean(KEY_CAPTURE_TITLES, capturePageTitles)
         if (excludedDomainsJson != null) ed.putString(KEY_EXCLUDED_DOMAINS, excludedDomainsJson)
@@ -624,7 +662,11 @@ object FirebaseCloud {
                 ensureTracker(context)?.let { pushConfigToTracker(context, it) }
                 onStatusUpdated?.invoke(getStatusJson(context))
             }
-        }.onFailure { recordNonFatal(context, it, "cloud_register") }
+        }.onFailure { err ->
+            if (!isTransientNetworkError(err)) {
+                recordNonFatal(context, err, "cloud_register")
+            }
+        }
     }
 
     private fun pushProfilePrefs(context: Context) {
@@ -643,7 +685,11 @@ object FirebaseCloud {
         }
         // Android HttpURLConnection rejects "PATCH" with ProtocolException; backend accepts POST.
         runCatching { postJson("$api/v1/profile", "POST", token, bodyObj.toString()) }
-            .onFailure { recordNonFatal(context, it, "cloud_profile") }
+            .onFailure { err ->
+                if (!isTransientNetworkError(err)) {
+                    recordNonFatal(context, err, "cloud_profile")
+                }
+            }
     }
 
     private fun sha256Hex32(input: String): String {
@@ -926,8 +972,12 @@ object FirebaseCloud {
                 p.edit().putLong(KEY_LAST_SYNC_MS, System.currentTimeMillis()).apply()
                 lastSyncError = null
             }.onFailure { err ->
-                lastSyncError = err.message ?: "Sync failed"
-                recordNonFatal(context, err, "cloud_sync")
+                if (isTransientNetworkError(err)) {
+                    lastSyncError = "Offline (will retry)"
+                } else {
+                    lastSyncError = err.message ?: "Sync failed"
+                    recordNonFatal(context, err, "cloud_sync")
+                }
             }
         }
     }

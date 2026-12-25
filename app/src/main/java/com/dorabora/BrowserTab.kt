@@ -110,7 +110,11 @@ internal class BrowserTab(
         }
 
         val settings = webView.settings
-        defaultUserAgent = settings.userAgentString ?: ""
+        val rawUa = settings.userAgentString ?: ""
+        defaultUserAgent = cleanAndroidBrowserUserAgent(rawUa)
+        if (defaultUserAgent.isNotEmpty() && defaultUserAgent != rawUa) {
+            settings.userAgentString = defaultUserAgent
+        }
         settings.javaScriptEnabled = true
         settings.domStorageEnabled = true
         settings.databaseEnabled = true
@@ -637,6 +641,9 @@ internal class BrowserTab(
                 val tempWebView = WebView(activity).apply {
                     settings.javaScriptEnabled = true
                     settings.domStorageEnabled = true
+                    if (defaultUserAgent.isNotEmpty()) {
+                        settings.userAgentString = defaultUserAgent
+                    }
                 }
                 tempWebViews.add(tempWebView)
                 var dispatched = false
@@ -703,6 +710,15 @@ internal class BrowserTab(
             val name = URLUtil.guessFileName(dlUrl, contentDisposition, mimeType)
             enqueueSystemDownload(dlUrl, name)
         }
+    }
+
+    private fun cleanAndroidBrowserUserAgent(raw: String): String {
+        if (raw.isBlank()) return ""
+        return raw
+            .replace("; wv)", ")")
+            .replace(Regex("\\bVersion/\\d+\\.\\d+\\s*"), "")
+            .replace(Regex("\\s{2,}"), " ")
+            .trim()
     }
 
     private fun unwrapViewSource(uri: String): String =

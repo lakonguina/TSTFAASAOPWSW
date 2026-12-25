@@ -80,10 +80,8 @@ const WEBVIEW_PARTITION = isDev
 const INCOGNITO_PARTITION = 'dorabora-incognito';
 const CHROME_FULL_VERSION = process.versions.chrome || '134.0.0.0';
 const CHROME_MAJOR = CHROME_FULL_VERSION.split('.')[0] || '134';
-const CLEAN_CHROME_UA = `Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${CHROME_FULL_VERSION} Safari/537.36`;
-const MOBILE_EMULATION_UA = `Mozilla/5.0 (Linux; Android 15; Pixel 9) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${CHROME_FULL_VERSION} Mobile Safari/537.36`;
-const CLEAN_SEC_CH_UA = `"Chromium";v="${CHROME_MAJOR}", "Google Chrome";v="${CHROME_MAJOR}", "Not-A.Brand";v="99"`;
-const CLEAN_SEC_CH_UA_FULL = `"Chromium";v="${CHROME_FULL_VERSION}", "Google Chrome";v="${CHROME_FULL_VERSION}", "Not-A.Brand";v="99.0.0.0"`;
+const CLEAN_CHROME_UA = `Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${CHROME_MAJOR}.0.0.0 Safari/537.36`;
+const MOBILE_EMULATION_UA = `Mozilla/5.0 (Linux; Android 15; Pixel 9) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${CHROME_MAJOR}.0.0.0 Mobile Safari/537.36`;
 
 app.userAgentFallback = CLEAN_CHROME_UA;
 
@@ -535,22 +533,8 @@ async function configurePartitionSession(
     },
   );
 
-  // Normalize Sec-CH-UA client hints so Chrome Web Store & Google services recognize Chrome.
-  partSession.webRequest.onBeforeSendHeaders((details, callback) => {
-    const requestHeaders = { ...details.requestHeaders };
-    for (const key of Object.keys(requestHeaders)) {
-      const lower = key.toLowerCase();
-      if (lower === 'sec-ch-ua') {
-        requestHeaders[key] = CLEAN_SEC_CH_UA;
-      } else if (lower === 'sec-ch-ua-full-version-list') {
-        requestHeaders[key] = CLEAN_SEC_CH_UA_FULL;
-      }
-    }
-    if (!requestHeaders['Sec-CH-UA'] && !requestHeaders['sec-ch-ua']) {
-      requestHeaders['Sec-CH-UA'] = CLEAN_SEC_CH_UA;
-    }
-    callback({ requestHeaders });
-  });
+  // Keep Sec-CH-UA headers aligned with Chromium's native navigator.userAgentData so sites
+  // like accounts.google.com never detect a header-vs-JS client-hints mismatch.
 
   // Multilingual Chrome spellchecker (French + English).
   try {
@@ -605,7 +589,7 @@ async function configurePartitionSession(
     }
   });
 
-  // Universal Web Permissions — auto-allows standard non-intrusive web capabilities (including
+  // Universal Web Permissions: auto-allows standard non-intrusive web capabilities (including
   // Widevine DRM `mediaKeySystem` & screen wake lock) and routes ALL present and future
   // user-gated permissions through the non-blocking Chrome Omnibox permission chip.
   const autoAllowedPermissions = new Set([
@@ -1459,20 +1443,27 @@ function registerIpcHandlers() {
     return buildMergedInstalledApps(meta.installed_apps || []);
   });
 
-  ipcMain.handle('dorabora:import_blocklist_url', async (_e, { name, url }) => {
-    const trimmed = String(url ?? '').trim();
-    if (!trimmed.startsWith('https://') && !trimmed.startsWith('http://')) {
-      throw new Error('URL must start with http:// or https://');
-    }
-    const rawText = await fetchUrlText(trimmed, 20000);
-    const resp = await daemon.dispatch({
-      op: 'import_blocklist_text',
-      name: String(name ?? '').trim() || 'Imported list',
-      source_url: trimmed,
-      raw_text: rawText,
-    });
-    return resp.snapshot;
-  });
+  ipcMain.handle(
+    'dorabora:import_blocklist_url',
+    async (_e, { name, url, targetListId } = {}) => {
+      const trimmed = String(url ?? '').trim();
+      if (!trimmed.startsWith('https://') && !trimmed.startsWith('http://')) {
+        throw new Error('URL must start with http:// or https://');
+      }
+      const rawText = await fetchUrlText(trimmed, 20000);
+      const resp = await daemon.dispatch({
+        op: 'import_blocklist_text',
+        name: String(name ?? '').trim() || 'Imported list',
+        source_url: trimmed,
+        raw_text: rawText,
+        target_list_id:
+          typeof targetListId === 'string' && targetListId.trim()
+            ? targetListId.trim()
+            : null,
+      });
+      return resp.snapshot;
+    },
+  );
 
   ipcMain.handle('dorabora:fetch_suggestions', async (_e, { query }) => {
     const q = String(query ?? '').trim();
@@ -1548,7 +1539,7 @@ function registerIpcHandlers() {
         clearInterval(debInstallWatchTimer);
         debInstallWatchTimer = null;
         broadcastUiEvent('browser:update-status', {
-          status: `Updated to v${installedVer} — restart app to apply`,
+          status: `Updated to v${installedVer}. Restart app to apply`,
         });
       }
     }, 3000);
@@ -1560,7 +1551,7 @@ function registerIpcHandlers() {
     const installedVer = await getInstalledDebVersion();
     if (installedVer && compareSemver(installedVer, APP_VERSION) > 0) {
       broadcastUiEvent('browser:update-status', {
-        status: `Updated to v${installedVer} — restart app to apply`,
+        status: `Updated to v${installedVer}. Restart app to apply`,
       });
     }
   };
@@ -1577,7 +1568,7 @@ function registerIpcHandlers() {
     const o = resp.outcome;
     if (o.kind === 'up_to_date') {
       if (o.current_version && compareSemver(o.current_version, APP_VERSION) > 0) {
-        const msg = `Updated to v${o.current_version} — restart app to apply`;
+        const msg = `Updated to v${o.current_version}. Restart app to apply`;
         broadcastUiEvent('browser:update-status', { status: msg });
         return msg;
       }
@@ -1588,7 +1579,7 @@ function registerIpcHandlers() {
       return `Installing update v${o.target_version} in background…`;
     }
     if (o.kind === 'app_image_updated') {
-      const msg = `Updated to v${o.target_version} — restart app to apply`;
+      const msg = `Updated to v${o.target_version}. Restart app to apply`;
       broadcastUiEvent('browser:update-status', { status: msg });
       return msg;
     }
@@ -1916,35 +1907,62 @@ function registerIpcHandlers() {
   );
   let activeDraggedTab = null;
   const windowByToken = new Map();
+  const bindWindowToken = (token, win) => {
+    if (!token || !win || win.isDestroyed()) return;
+    windowByToken.set(token, win);
+    win.once('closed', () => {
+      if (windowByToken.get(token) === win) {
+        windowByToken.delete(token);
+      }
+    });
+  };
   const forceCloseWindowSafe = (win) => {
     if (!win || win.isDestroyed()) return;
     win.__doraboraClosing = true;
+    // Immediately hide and stop any child guest webContents so the emptied window disappears
+    // right on drop and no guest `beforeunload` or Wayland/X11 DnD grab keeps it visible.
+    try {
+      win.hide();
+    } catch {}
+    for (const [guestId, guest] of guestContentsById.entries()) {
+      try {
+        if (
+          guest &&
+          !guest.isDestroyed() &&
+          guest.hostWebContents &&
+          !win.webContents.isDestroyed() &&
+          guest.hostWebContents.id === win.webContents.id
+        ) {
+          closeDockedDevTools(guestId, false);
+          guest.stop();
+        }
+      } catch {}
+    }
     try {
       win.close();
     } catch {}
-    // On Linux X11/Wayland, a `win.close()` invoked while a native DnD loop unwinds can be
-    // silently ignored; ensure the emptied single-tab window is actually destroyed.
-    setTimeout(() => {
-      if (win && !win.isDestroyed() && win.__doraboraClosing) {
-        try {
-          win.destroy();
-        } catch {}
-      }
-    }, 140);
+    for (const delayMs of [60, 200, 500, 1000]) {
+      setTimeout(() => {
+        if (win && !win.isDestroyed() && win.__doraboraClosing) {
+          try {
+            win.destroy();
+          } catch {}
+        }
+      }, delayMs);
+    }
   };
   const normalizeDragUrl = (u) => String(u || '').trim().replace(/\/+$/, '');
+  ipcMain.on('dorabora:register_window_token', (event, { windowToken } = {}) => {
+    const win = ownerWindowFor(event.sender);
+    if (windowToken && win) {
+      bindWindowToken(String(windowToken), win);
+    }
+  });
   ipcMain.on('dorabora:tab_drag_start', (event, payload = {}) => {
     if (payload && payload.sourceWindowToken && payload.tabId) {
       const sourceWin = ownerWindowFor(event.sender);
       const token = String(payload.sourceWindowToken);
-      if (sourceWin && !sourceWin.isDestroyed()) {
-        windowByToken.set(token, sourceWin);
-        sourceWin.once('closed', () => {
-          if (windowByToken.get(token) === sourceWin) {
-            windowByToken.delete(token);
-          }
-        });
-      }
+      bindWindowToken(token, sourceWin);
       activeDraggedTab = {
         sourceWindowToken: token,
         sourceWinId: sourceWin ? sourceWin.id : null,
@@ -2181,7 +2199,7 @@ if (gotSingleInstanceLock) {
           .then((resp) => {
             if (resp?.outcome?.kind === 'app_image_updated') {
               broadcastUiEvent('browser:update-status', {
-                status: `Updated to v${resp.outcome.target_version} — restart app to apply`,
+                status: `Updated to v${resp.outcome.target_version}. Restart app to apply`,
               });
             }
           })

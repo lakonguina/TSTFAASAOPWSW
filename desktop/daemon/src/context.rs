@@ -85,9 +85,45 @@ impl LinuxContextCollector {
     }
 }
 
+const MAX_FOCUS_FILE_BYTES: u64 = 16_384;
+
+/// Validates that a client-supplied GNOME Wayland focus-bridge path stays strictly under
+/// `/home/` or `/run/`, has no `..` traversal, and targets `active-window.json`.
+pub fn is_safe_focus_bridge_path(path: &Path) -> bool {
+    if !path.is_absolute() {
+        return false;
+    }
+    if path
+        .components()
+        .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
+        return false;
+    }
+    if path.file_name().and_then(|n| n.to_str()) != Some("active-window.json") {
+        return false;
+    }
+    path.starts_with("/home") || path.starts_with("/run")
+}
+
 /// Reads GNOME Wayland Focus Bridge's `active-window.json` into an [`AppSample`].
+/// Rejects symlinks, special files (FIFOs/devices), traversal paths, and oversized files.
 pub fn read_focus_bridge_file(path: &Path) -> Option<AppSample> {
-    let raw = fs::read_to_string(path).ok()?;
+    if !is_safe_focus_bridge_path(path) {
+        return None;
+    }
+    read_focus_bridge_file_bounded(path)
+}
+
+fn read_focus_bridge_file_bounded(path: &Path) -> Option<AppSample> {
+    let meta = fs::symlink_metadata(path).ok()?;
+    if !meta.file_type().is_file() || meta.len() > MAX_FOCUS_FILE_BYTES {
+        return None;
+    }
+    let file = fs::File::open(path).ok()?;
+    let mut raw = String::new();
+    file.take(MAX_FOCUS_FILE_BYTES)
+        .read_to_string(&mut raw)
+        .ok()?;
     let parsed: Value = serde_json::from_str(&raw).ok()?;
     let app_id = parsed.get("appId")?.as_str()?.trim().to_ascii_lowercase();
     if app_id.is_empty() {
@@ -343,10 +379,30 @@ mod tests {
             r#"{"appId":"Code","appLabel":"Visual Studio Code","tsMs":123}"#,
         )
         .unwrap();
-        let sample = read_focus_bridge_file(&tmp).expect("must parse active-window.json");
+        let sample = read_focus_bridge_file_bounded(&tmp).expect("must parse active-window.json");
         assert_eq!(sample.app_id, "code");
         assert_eq!(sample.app_label.as_deref(), Some("Visual Studio Code"));
         let _ = fs::remove_file(&tmp);
+    }
+
+    #[test]
+    fn validates_focus_bridge_paths_strictly() {
+        assert!(is_safe_focus_bridge_path(Path::new(
+            "/home/alice/.cache/dorabora/active-window.json"
+        )));
+        assert!(is_safe_focus_bridge_path(Path::new(
+            "/run/user/1000/dorabora/active-window.json"
+        )));
+        assert!(!is_safe_focus_bridge_path(Path::new("/etc/shadow")));
+        assert!(!is_safe_focus_bridge_path(Path::new(
+            "/home/alice/../../etc/active-window.json"
+        )));
+        assert!(!is_safe_focus_bridge_path(Path::new(
+            "/home/alice/.cache/dorabora/other.json"
+        )));
+        assert!(!is_safe_focus_bridge_path(Path::new(
+            "/tmp/active-window.json"
+        )));
     }
 
     #[test]

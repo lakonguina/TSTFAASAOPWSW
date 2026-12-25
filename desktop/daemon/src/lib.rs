@@ -417,7 +417,10 @@ impl DaemonState {
             } => {
                 let now_ms = time::now_ms();
                 if let Some(fp) = focus_file_path.filter(|s| !s.trim().is_empty()) {
-                    self.telemetry_focus_path = Some(PathBuf::from(fp.trim()));
+                    let candidate = PathBuf::from(fp.trim());
+                    if context::is_safe_focus_bridge_path(&candidate) {
+                        self.telemetry_focus_path = Some(candidate);
+                    }
                 }
                 if let Some(tz) = timezone.filter(|s| !s.trim().is_empty()) {
                     self.telemetry_timezone = tz.trim().to_string();

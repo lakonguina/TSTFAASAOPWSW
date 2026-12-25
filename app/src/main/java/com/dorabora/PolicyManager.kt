@@ -174,8 +174,12 @@ object PolicyManager {
         dpm: DevicePolicyManager, admin: ComponentName, pkg: String, lines: MutableList<String>,
     ) {
         runCatching { dpm.setUninstallBlocked(admin, pkg, true) }
-        // Safe boot disabled: otherwise a safe-mode reboot would disable all control.
-        runCatching { dpm.addUserRestriction(admin, UserManager.DISALLOW_SAFE_BOOT) }
+        // Maximum Device Owner hardening (preserving ADB debugging for local builds):
+        // blocks safe mode, guest/secondary user profiles, VPN tampering, system clock
+        // manipulation (which could fast-forward wait timers), and in-Settings factory reset.
+        for (restriction in HARDENING_RESTRICTIONS) {
+            runCatching { dpm.addUserRestriction(admin, restriction) }
+        }
         runCatching {
             dpm.clearPackagePersistentPreferredActivities(admin, pkg)
             val web = IntentFilter(Intent.ACTION_VIEW).apply {
@@ -186,8 +190,16 @@ object PolicyManager {
             }
             dpm.addPersistentPreferredActivity(admin, web, ComponentName(pkg, "$pkg.BrowserActivity"))
         }
-        lines += "Default browser: enforced"
+        lines += "Default browser & anti-tamper: enforced"
     }
+
+    private val HARDENING_RESTRICTIONS = listOf(
+        UserManager.DISALLOW_SAFE_BOOT,
+        UserManager.DISALLOW_ADD_USER,
+        UserManager.DISALLOW_CONFIG_VPN,
+        UserManager.DISALLOW_CONFIG_DATE_TIME,
+        UserManager.DISALLOW_FACTORY_RESET,
+    )
 
     /**
      * Pluckeye-style delay-gated uninstall: ONLY releases Device Owner and launches the system
@@ -209,7 +221,9 @@ object PolicyManager {
         if (dpm.isDeviceOwnerApp(pkg)) {
             OrphanRepair.run(dpm, admin, context.packageManager, emptySet(), pkg)
             runCatching { dpm.setAlwaysOnVpnPackage(admin, null, false) }
-            runCatching { dpm.clearUserRestriction(admin, UserManager.DISALLOW_SAFE_BOOT) }
+            for (restriction in HARDENING_RESTRICTIONS) {
+                runCatching { dpm.clearUserRestriction(admin, restriction) }
+            }
             runCatching { dpm.clearPackagePersistentPreferredActivities(admin, pkg) }
             runCatching { dpm.setUninstallBlocked(admin, pkg, false) }
             @Suppress("DEPRECATION")

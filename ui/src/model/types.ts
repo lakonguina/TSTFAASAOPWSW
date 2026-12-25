@@ -331,10 +331,18 @@ export interface TabContextMenuState {
 
 /** Autocomplete suggestion item displayed in the Chrome Omnibox dropdown. */
 export interface OmniboxSuggestion {
-  readonly kind: 'navigate' | 'search' | 'bookmark' | 'history' | 'internal';
+  readonly kind:
+    | 'navigate'
+    | 'search'
+    | 'bookmark'
+    | 'history'
+    | 'internal'
+    | 'tab';
   readonly label: string;
   readonly secondary?: string;
   readonly value: string;
+  readonly faviconDomain?: string;
+  readonly tabId?: string;
 }
 
 /** Pure data descriptor for a pending lock confirmation action. */

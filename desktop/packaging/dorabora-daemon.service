@@ -1,13 +1,16 @@
 [Unit]
 Description=Dorabora self-commitment enforcement daemon
 After=network.target
+StartLimitIntervalSec=0
 
 [Service]
 Type=simple
 ExecStart=/usr/bin/dorabora_daemon
-ExecStopPost=-/usr/sbin/nft delete table inet dorabora
+# Only remove the nftables firewall table when an authorized uninstall is underway;
+# an impulsive `systemctl stop` must never silently disable the system DNS filter.
+ExecStopPost=/bin/sh -c '[ -f /var/lib/dorabora/uninstall_authorized ] && /usr/sbin/nft delete table inet dorabora || true'
 Restart=always
-RestartSec=3
+RestartSec=1
 
 # Root-owned state directory (0700) so the desktop user cannot edit state.json directly,
 # while the IPC socket in /run/dorabora/daemon.sock accepts intent commands.

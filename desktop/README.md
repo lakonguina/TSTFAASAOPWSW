@@ -1,4 +1,4 @@
-# Dorabora — Desktop (Linux)
+# Dorabora Desktop (Linux)
 
 Hôte Chromium minimal (`Electron` + `<webview>` persistants + daemon privilégié `dorabora_daemon`)
 propulsé par le cœur Rust [`core/`](../core) et l'interface unifiée [`ui/`](../ui) (`Lit` + Google Material 3).

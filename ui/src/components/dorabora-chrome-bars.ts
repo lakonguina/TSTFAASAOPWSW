@@ -142,6 +142,12 @@ export function renderDesktopTabStrip(store: StoreController): TemplateResult {
           type="button"
           class="cr-newtab-btn"
           title="New tab (Ctrl+T)"
+          @mousedown=${(e: MouseEvent) => {
+            if (e.button === 0) {
+              // Prevent button click from stealing focus from the auto-focused Omnibox.
+              e.preventDefault();
+            }
+          }}
           @click=${() => void store.openTab(NEW_TAB_URL, true)}
         >
           ${CHROME_ICONS.add}
@@ -232,6 +238,7 @@ function renderDesktopTab(
     iconNode = html`<img
       class="cr-tab-favicon"
       src=${faviconUrl(tab.url)}
+      referrerpolicy="no-referrer"
       alt=""
     />`;
   }
@@ -318,10 +325,14 @@ function renderDesktopTab(
         const tornBelowTabstrip = cy > 156;
         if ((outsideWindow || tornBelowTabstrip) && (sx !== 0 || sy !== 0)) {
           window.setTimeout(() => {
-            if (!store.wasTabTransferredOut(draggedId)) {
+            if (
+              !store.wasTabTransferredOut(draggedId) &&
+              store.tabs.length > 1 &&
+              store.tabs.some((t) => t.id === draggedId)
+            ) {
               store.detachTabToNewWindow(draggedId, sx, sy);
             }
-          }, 60);
+          }, 80);
         }
       }}
     >
@@ -511,8 +522,8 @@ export function renderChromeToolbar(store: StoreController): TemplateResult {
     internal !== null
       ? 'View page information'
       : isHttps
-        ? 'Connection is secure — View site information'
-        : 'Connection is not secure — View site information';
+        ? 'Connection is secure. View site information'
+        : 'Connection is not secure. View site information';
 
   const searchEngineName = SEARCH_ENGINES[store.searchEngine].label;
   const pendingPerm = !isMobile ? store.activePermissionPrompt() : null;
@@ -532,8 +543,43 @@ export function renderChromeToolbar(store: StoreController): TemplateResult {
         )
       : null;
 
+  const selectedSuggestion =
+    store.omniboxFocused && store.omniboxSuggestions.length > 0
+      ? store.omniboxSuggestions[store.omniboxSelectedIndex]
+      : undefined;
+  const activePreviewDomain = selectedSuggestion
+    ? selectedSuggestion.faviconDomain ||
+      (selectedSuggestion.kind !== 'search' &&
+      selectedSuggestion.kind !== 'internal'
+        ? hostOf(selectedSuggestion.value)
+        : '')
+    : '';
+  const activePreviewFavicon = activePreviewDomain
+    ? faviconUrl(activePreviewDomain)
+    : '';
+
   return html`
-    <div class="cr-toolbar">
+    <div
+      class="cr-toolbar"
+      @dragover=${(e: DragEvent) => {
+        const types = e.dataTransfer?.types;
+        if (
+          store.draggingTabId === null &&
+          types &&
+          (types.includes(TAB_DRAG_MIME) ||
+            types.includes('text/plain') ||
+            types.includes('text/uri-list'))
+        ) {
+          e.preventDefault();
+          if (e.dataTransfer) {
+            e.dataTransfer.dropEffect = 'move';
+          }
+        }
+      }}
+      @drop=${(e: DragEvent) => {
+        void handleCrossWindowTabDrop(store, e);
+      }}
+    >
       ${isMobile
         ? html`
             <button
@@ -626,23 +672,51 @@ export function renderChromeToolbar(store: StoreController): TemplateResult {
                 </span>
               `
             : nothing}
-          ${internal === 'newtab' && !store.omniboxFocused && !tab.incognito
-            ? html`
-                <span class="cr-omnibox-lead-icon">${CHROME_ICONS.search}</span>
-              `
-            : internal !== 'newtab'
+          ${store.omniboxFocused
+            ? activePreviewFavicon
               ? html`
-                  <button
-                    type="button"
-                    class="cr-tune-btn ${store.sitePopoverOpen ? 'active' : ''}"
-                    aria-label=${securityTitle}
-                    title=${securityTitle}
-                    @click=${() => store.toggleSitePopover()}
-                  >
-                    ${securityIcon}
-                  </button>
+                  <span class="cr-omnibox-lead-icon has-favicon">
+                    <img
+                      class="cr-omnibox-lead-favicon"
+                      src=${activePreviewFavicon}
+                      referrerpolicy="no-referrer"
+                      alt=""
+                      @error=${(e: Event) => {
+                        const img = e.currentTarget as HTMLImageElement;
+                        img.style.display = 'none';
+                        const fb = img.nextElementSibling as HTMLElement | null;
+                        if (fb) fb.style.display = 'inline-grid';
+                      }}
+                    />
+                    <span style="display:none;place-items:center">
+                      ${CHROME_ICONS.globe}
+                    </span>
+                  </span>
                 `
-              : nothing}
+              : html`
+                  <span class="cr-omnibox-lead-icon">
+                    ${CHROME_ICONS.search}
+                  </span>
+                `
+            : internal === 'newtab' && !tab.incognito
+              ? html`
+                  <span class="cr-omnibox-lead-icon">
+                    ${CHROME_ICONS.search}
+                  </span>
+                `
+              : internal !== 'newtab'
+                ? html`
+                    <button
+                      type="button"
+                      class="cr-tune-btn ${store.sitePopoverOpen ? 'active' : ''}"
+                      aria-label=${securityTitle}
+                      title=${securityTitle}
+                      @click=${() => store.toggleSitePopover()}
+                    >
+                      ${securityIcon}
+                    </button>
+                  `
+                : nothing}
 
           ${!store.omniboxFocused && pendingPerm !== null
             ? html`
@@ -712,9 +786,12 @@ export function renderChromeToolbar(store: StoreController): TemplateResult {
                   store.omniboxSelectedIndex > 0
                     ? store.omniboxSuggestions[store.omniboxSelectedIndex]
                     : undefined;
-                const target = picked ? picked.value : inputEl.value;
+                if (picked) {
+                  store.commitOmniboxSuggestion(picked);
+                } else {
+                  void store.navigateActiveTab(inputEl.value);
+                }
                 inputEl.blur();
-                void store.navigateActiveTab(target);
               }
             }}
           />
@@ -756,7 +833,7 @@ export function renderChromeToolbar(store: StoreController): TemplateResult {
                 <button
                   type="button"
                   class="cr-quota-pill"
-                  title="Daily time remaining — Open Blocking"
+                  title="Daily time remaining. Open Blocking"
                   @click=${() => store.openInternalPage(BLOCKING_URL)}
                 >
                   ${Math.ceil(quotaInfo.remainingSeconds / 60)}m
@@ -827,7 +904,7 @@ export function renderChromeToolbar(store: StoreController): TemplateResult {
             <button
               type="button"
               class="cr-update-pill"
-              title=${store.updateStatus || 'Update ready — click to restart'}
+              title=${store.updateStatus || 'Update ready. Click to restart'}
               @click=${() => void store.restartApp()}
             >
               ${CHROME_ICONS.reload}
@@ -859,10 +936,27 @@ export function renderChromeToolbar(store: StoreController): TemplateResult {
   `;
 }
 
-function renderHighlightedText(text: string, query: string): TemplateResult {
+function renderHighlightedText(
+  text: string,
+  query: string,
+  kind: OmniboxSuggestion['kind'],
+): TemplateResult {
   const q = query.trim();
   if (!q) return html`${text}`;
-  const idx = text.toLowerCase().indexOf(q.toLowerCase());
+  const lowerText = text.toLowerCase();
+  const lowerQuery = q.toLowerCase();
+  // Authentic Google Chrome search completions keep the typed prefix regular
+  // weight and bold the autocompleted suffix.
+  if (
+    kind === 'search' &&
+    lowerText.startsWith(lowerQuery) &&
+    text.length > q.length
+  ) {
+    const typed = text.slice(0, q.length);
+    const completion = text.slice(q.length);
+    return html`${typed}<span class="cr-suggestion-match">${completion}</span>`;
+  }
+  const idx = lowerText.indexOf(lowerQuery);
   if (idx === -1) return html`${text}`;
   const before = text.slice(0, idx);
   const match = text.slice(idx, idx + q.length);
@@ -876,16 +970,20 @@ function renderSuggestionsDropdown(store: StoreController): TemplateResult {
     if (s.kind === 'bookmark') return CHROME_ICONS.starFilled;
     if (s.kind === 'history') return CHROME_ICONS.history;
     if (s.kind === 'internal') return CHROME_ICONS.settings;
-    if (s.kind === 'navigate') return CHROME_ICONS.globe;
+    if (s.kind === 'navigate' || s.kind === 'tab') return CHROME_ICONS.globe;
     return CHROME_ICONS.search;
   };
 
   const renderLeadingIcon = (s: OmniboxSuggestion): TemplateResult => {
-    const fav =
-      (s.kind === 'bookmark' || s.kind === 'history' || s.kind === 'navigate') &&
-      Boolean(hostOf(s.value))
-        ? faviconUrl(s.value)
-        : '';
+    const domain =
+      s.faviconDomain ||
+      (s.kind === 'bookmark' ||
+      s.kind === 'history' ||
+      s.kind === 'navigate' ||
+      s.kind === 'tab'
+        ? hostOf(s.value)
+        : '');
+    const fav = domain ? faviconUrl(domain) : '';
     if (!fav) {
       return html`<span class="cr-suggestion-icon">${fallbackIconFor(s)}</span>`;
     }
@@ -894,6 +992,7 @@ function renderSuggestionsDropdown(store: StoreController): TemplateResult {
         <img
           class="cr-suggestion-favicon"
           src=${fav}
+          referrerpolicy="no-referrer"
           alt=""
           @load=${(e: Event) => {
             const img = e.currentTarget as HTMLImageElement;
@@ -926,28 +1025,36 @@ function renderSuggestionsDropdown(store: StoreController): TemplateResult {
               : ''}"
             @mousedown=${(e: MouseEvent) => {
               e.preventDefault();
-              void store.navigateActiveTab(s.value);
+              store.commitOmniboxSuggestion(s);
             }}
           >
             ${renderLeadingIcon(s)}
             <div class="cr-suggestion-text">
               <div class="cr-suggestion-line">
                 <span class="cr-suggestion-primary">
-                  ${renderHighlightedText(s.label, query)}
+                  ${renderHighlightedText(s.label, query, s.kind)}
                 </span>
                 ${s.secondary
-                  ? html`<span class="cr-suggestion-dash">—</span>
-                      <span class="cr-suggestion-secondary ${s.kind === 'search' ? 'is-search' : ''}">
+                  ? html`<span class="cr-suggestion-dash">·</span>
+                      <span
+                        class="cr-suggestion-secondary ${s.kind === 'search'
+                          ? 'is-search'
+                          : ''}"
+                      >
                         ${s.secondary}
                       </span>`
                   : nothing}
               </div>
             </div>
-            ${s.kind === 'bookmark'
-              ? html`<span class="cr-suggestion-star" aria-hidden="true">
-                  ${CHROME_ICONS.starFilled}
+            ${s.kind === 'tab'
+              ? html`<span class="cr-suggestion-switch-pill">
+                  Switch to tab
                 </span>`
-              : nothing}
+              : s.kind === 'bookmark'
+                ? html`<span class="cr-suggestion-star" aria-hidden="true">
+                    ${CHROME_ICONS.starFilled}
+                  </span>`
+                : nothing}
           </button>
         `,
       )}

@@ -127,11 +127,51 @@ class PersistentUnixClient {
   }
 }
 
+const MAX_FETCH_BYTES = 15 * 1024 * 1024; // 15 MiB
+
+function isBlockedFetchHost(hostname) {
+  const h = String(hostname || '').toLowerCase().replace(/^\[|\]$/g, '');
+  if (!h || h === 'localhost' || h.endsWith('.local') || h.endsWith('.internal')) return true;
+  if (h === '::1' || h === '::' || h.startsWith('fe80:') || h.startsWith('fc') || h.startsWith('fd')) {
+    return true;
+  }
+  const v4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(h);
+  if (v4) {
+    const [a, b] = [Number(v4[1]), Number(v4[2])];
+    if (
+      a === 0 ||
+      a === 10 ||
+      a === 127 ||
+      (a === 169 && b === 254) ||
+      (a === 172 && b >= 16 && b <= 31) ||
+      (a === 192 && b === 168)
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export function fetchUrlText(targetUrl, timeoutMs = 15000, redirectsLeft = 5) {
   return new Promise((resolve, reject) => {
-    const client = targetUrl.startsWith('https://') ? https : http;
+    let parsed;
+    try {
+      parsed = new URL(targetUrl);
+    } catch {
+      reject(new Error('Invalid URL'));
+      return;
+    }
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+      reject(new Error('Only HTTP(S) URLs are allowed'));
+      return;
+    }
+    if (isBlockedFetchHost(parsed.hostname)) {
+      reject(new Error('Blocked private or loopback host'));
+      return;
+    }
+    const client = parsed.protocol === 'https:' ? https : http;
     const req = client.get(
-      targetUrl,
+      parsed.toString(),
       {
         timeout: timeoutMs,
         headers: { 'User-Agent': 'Mozilla/5.0 Chrome/135.0.0.0' },
@@ -149,7 +189,7 @@ export function fetchUrlText(targetUrl, timeoutMs = 15000, redirectsLeft = 5) {
             return;
           }
           fetchUrlText(
-            new URL(res.headers.location, targetUrl).toString(),
+            new URL(res.headers.location, parsed.toString()).toString(),
             timeoutMs,
             redirectsLeft - 1,
           )
@@ -163,7 +203,16 @@ export function fetchUrlText(targetUrl, timeoutMs = 15000, redirectsLeft = 5) {
           return;
         }
         const chunks = [];
-        res.on('data', (c) => chunks.push(c));
+        let totalBytes = 0;
+        res.on('data', (c) => {
+          totalBytes += c.length;
+          if (totalBytes > MAX_FETCH_BYTES) {
+            req.destroy();
+            reject(new Error('Response exceeds 15 MiB limit'));
+            return;
+          }
+          chunks.push(c);
+        });
         res.on('error', reject);
         res.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
       },

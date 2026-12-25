@@ -52,7 +52,7 @@ fun Store.activeFacets(): Set<String> =
 fun Store.membersOf(listId: String): List<String> =
     core.snapshot().listMembers[listId] ?: emptyList()
 
-/** Every app package under any rule — the set the app-apply loop must iterate to suspend. */
+/** Every app package under any rule: the set the app-apply loop must iterate to suspend. */
 fun Store.allAppFacets(): Set<String> =
     activeFacets().filter { it.startsWith("app:") }.map { it.removePrefix("app:") }.toSet()
 

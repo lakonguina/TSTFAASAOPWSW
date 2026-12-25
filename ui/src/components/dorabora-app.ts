@@ -99,6 +99,10 @@ export class DoraboraAppElement extends LitElement implements InlineWebviewDrive
   private readonly webviewsByTabId = new Map<string, ElectronWebviewElement>();
   private readonly readyWebviews = new WeakSet<ElectronWebviewElement>();
   private readonly pendingWebviewUrls = new Map<string, string>();
+  private readonly activeLoadTargetByTabId = new Map<
+    string,
+    {readonly url: string; readonly tsMs: number}
+  >();
   private readonly defaultWebviewUa = new Map<string, string>();
   private readonly lastFindQueries = new Map<string, string>();
   private devtoolsResizeObserver: ResizeObserver | null = null;
@@ -477,10 +481,12 @@ export class DoraboraAppElement extends LitElement implements InlineWebviewDrive
           activeWv.style.width = 'calc(100% - 1px)';
           window.requestAnimationFrame(() => {
             activeWv.style.width = '';
-            try {
-              activeWv.focus();
-              activeWv.shadowRoot?.querySelector('iframe')?.focus();
-            } catch {}
+            if (!this.store.omniboxFocused) {
+              try {
+                activeWv.focus();
+                activeWv.shadowRoot?.querySelector('iframe')?.focus();
+              } catch {}
+            }
           });
         }
       }
@@ -692,7 +698,29 @@ export class DoraboraAppElement extends LitElement implements InlineWebviewDrive
     if (!isNavigableWebUrl(url)) {
       return;
     }
+    const pendingTarget = this.activeLoadTargetByTabId.get(tabId);
+    if (pendingTarget) {
+      const targetHost = hostOf(pendingTarget.url);
+      const committedHost = hostOf(url);
+      if (targetHost && committedHost && matchesDomain(committedHost, targetHost)) {
+        this.activeLoadTargetByTabId.delete(tabId);
+      } else if (Date.now() - pendingTarget.tsMs < 1800) {
+        // Ignore stale in-page commits from the previous SPA (e.g. music.youtube.com)
+        // while an explicit Omnibox navigation to a new host is starting.
+        return;
+      } else {
+        this.activeLoadTargetByTabId.delete(tabId);
+      }
+    }
     void this.store.bridge.checkUrlBlocked(url).then((blocked) => {
+      const stillPending = this.activeLoadTargetByTabId.get(tabId);
+      if (
+        stillPending &&
+        Date.now() - stillPending.tsMs < 1800 &&
+        !matchesDomain(hostOf(url), hostOf(stillPending.url))
+      ) {
+        return;
+      }
       if (blocked) {
         try {
           wv.stop();
@@ -739,6 +767,7 @@ export class DoraboraAppElement extends LitElement implements InlineWebviewDrive
   }
 
   navigate(tabId: string, url: string): void {
+    this.activeLoadTargetByTabId.set(tabId, {url, tsMs: Date.now()});
     const wv = this.getWebview(tabId);
     if (!wv) {
       this.syncImperativeWebviews();
@@ -750,6 +779,14 @@ export class DoraboraAppElement extends LitElement implements InlineWebviewDrive
       return;
     }
     this.pendingWebviewUrls.delete(tabId);
+    try {
+      const curHost = hostOf(wv.getURL() ?? '');
+      const nextHost = hostOf(url);
+      if (curHost && nextHost && curHost !== nextHost) {
+        // Abort active media/ServiceWorker requests on heavy SPAs (e.g. music.youtube.com -> youtube.com).
+        wv.stop();
+      }
+    } catch {}
     void wv.loadURL(url).catch((err: unknown) => {
       const errno = (err as {errno?: number} | null)?.errno;
       if (errno === -3) return;

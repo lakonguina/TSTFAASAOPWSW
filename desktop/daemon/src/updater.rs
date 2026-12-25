@@ -79,7 +79,7 @@ impl UpdateOutcome {
                 format!("Installing update v{target_version} in background…")
             }
             Self::AppImageUpdated { target_version, .. } => {
-                format!("Updated to v{target_version} — restart app to apply")
+                format!("Updated to v{target_version}. Restart app to apply")
             }
             Self::Available { target_version, .. } => {
                 format!("Update v{target_version} available on GitHub Releases")
@@ -406,6 +406,10 @@ fn download_and_install_deb(download_url: &str, work_dir: &Path) -> Result<(), S
         .to_str()
         .ok_or_else(|| "invalid .deb path".to_string())?
         .to_string();
+
+    // Temporarily clear ext4 immutability on daemon/service/prerm before invoking dpkg so
+    // legitimate self-updates can replace binaries cleanly (postinst + daemon re-lock immediately).
+    crate::enforcer::set_system_files_immutable(false);
 
     // Unique transient systemd unit name so prior units never block installation, and restarting
     // `dorabora-daemon` inside postinst never interrupts dpkg mid-transaction.

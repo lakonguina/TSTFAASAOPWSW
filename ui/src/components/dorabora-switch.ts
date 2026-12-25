@@ -46,9 +46,9 @@ export function renderCommitmentSwitch(
   };
 
   const title = isPending
-    ? `Unlocking in ${formatCountdown(props.pendingAt!, props.nowMs)} — click to cancel and stay locked`
+    ? `Unlocking in ${formatCountdown(props.pendingAt!, props.nowMs)}. Click to cancel and stay locked`
     : isSolidOn
-      ? 'Locked — click to request unlock'
+      ? 'Locked. Click to request unlock'
       : 'Click to lock';
 
   return html`

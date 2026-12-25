@@ -406,8 +406,11 @@ impl Store {
                 let list_id = self.create_list(&name, Some(source_url));
                 self.set_import_domains(&list_id, domains);
                 if let Some(parent_id) = target_list_id {
-                    if !parent_id.is_empty() {
-                        self.assign_to_list(&format!("import:{list_id}"), &parent_id);
+                    let trimmed = parent_id.trim();
+                    if !trimmed.is_empty() && trimmed != "default" {
+                        // Assign the newly created import directly to its requested parent list
+                        // even if the Default list has a stricter delay/window/quota.
+                        self.assign_new_import_to_list(&list_id, trimmed);
                     }
                 }
                 mutated = true;

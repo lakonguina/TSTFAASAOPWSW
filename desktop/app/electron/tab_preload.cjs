@@ -5,11 +5,23 @@
  */
 const { ipcRenderer, webFrame } = require('electron');
 
+const AUTH_EXEMPT_HOSTS = new Set([
+  'accounts.google.com',
+  'accounts.youtube.com',
+  'myaccount.google.com',
+]);
+
 try {
   if (typeof window !== 'undefined') {
-    const script = ipcRenderer.sendSync('dorabora:sync-cosmetic-script');
-    if (typeof script === 'string' && script.length > 0) {
-      void webFrame.executeJavaScript(script, true).catch(() => {});
+    const host = (window.location && window.location.hostname
+      ? window.location.hostname
+      : ''
+    ).toLowerCase();
+    if (!AUTH_EXEMPT_HOSTS.has(host)) {
+      const script = ipcRenderer.sendSync('dorabora:sync-cosmetic-script');
+      if (typeof script === 'string' && script.length > 0) {
+        void webFrame.executeJavaScript(script, true).catch(() => {});
+      }
     }
   }
 } catch (_) {

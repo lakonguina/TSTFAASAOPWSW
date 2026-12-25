@@ -24,7 +24,7 @@ html[data-resolved-scheme='light'] {
   --dorabora-top-inset: env(safe-area-inset-top, 0px);
   --dorabora-bottom-inset: env(safe-area-inset-bottom, 0px);
 
-  /* Dorabora Default — Warm Terracotta (Light) */
+  /* Dorabora Default: Warm Terracotta (Light) */
   --cr-tabstrip-bg: #eaded8;
   --cr-toolbar-bg: #fffaf8;
   --cr-omnibox-bg: #f5ebe6;
@@ -60,7 +60,7 @@ html[data-resolved-scheme='light'] {
 html[data-resolved-scheme='dark'][data-theme-seed='sage'],
 html[data-resolved-scheme='dark'] {
   color-scheme: dark;
-  /* Dorabora Default — Warm Terracotta (Dark) */
+  /* Dorabora Default: Warm Terracotta (Dark) */
   --cr-tabstrip-bg: #1e1816;
   --cr-toolbar-bg: #2b2320;
   --cr-omnibox-bg: #211a18;
@@ -167,7 +167,7 @@ html[data-resolved-scheme='dark'][data-theme-seed='lavender'] {
   --cr-on-primary-tonal: #eaddff;
 }
 
-/* Dorabora Signature — Pure Material 3 Terracotta */
+/* Dorabora Signature: Pure Material 3 Terracotta */
 html[data-resolved-scheme='light'][data-theme-seed='terracotta'] {
   --cr-tabstrip-bg: #eaded8;
   --cr-toolbar-bg: #fffaf8;
@@ -536,11 +536,24 @@ dorabora-app {
 .cr-omnibox-lead-icon {
   width: 26px;
   height: 26px;
+  border-radius: 50%;
   display: grid;
   place-items: center;
   color: var(--cr-text-muted);
   margin-right: 6px;
   flex-shrink: 0;
+}
+
+.cr-omnibox-lead-icon.has-favicon {
+  background: var(--cr-surface);
+  border: 1px solid var(--cr-border);
+}
+
+.cr-omnibox-lead-favicon {
+  width: 15px;
+  height: 15px;
+  border-radius: 3px;
+  object-fit: contain;
 }
 
 .cr-icon-btn {
@@ -855,6 +868,20 @@ html[data-resolved-scheme='dark'] .cr-menu-item.cr-menu-update {
 .cr-suggestion-star svg {
   width: 15px;
   height: 15px;
+}
+
+.cr-suggestion-switch-pill {
+  height: 22px;
+  padding: 0 9px;
+  border-radius: 999px;
+  border: 1px solid var(--cr-border);
+  background: var(--cr-surface);
+  color: var(--cr-text-primary);
+  font-size: 11px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
 }
 
 /* ============================================================================

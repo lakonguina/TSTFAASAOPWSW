@@ -78,7 +78,7 @@ object Updater {
                         } else {
                             when (installCode) {
                                 PackageInstaller.STATUS_SUCCESS ->
-                                    "Update v$code installed — restarting…"
+                                    "Update v$code installed. Restarting…"
                                 PackageInstaller.STATUS_PENDING_USER_ACTION ->
                                     "Confirm update v$code in Android prompt…"
                                 PackageInstaller.STATUS_FAILURE_INCOMPATIBLE ->

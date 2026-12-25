@@ -33,6 +33,37 @@ const HOSTS_BEGIN: &str = "# BEGIN DORABORA MANAGED BLOCK";
 const HOSTS_END: &str = "# END DORABORA MANAGED BLOCK";
 const NFT_TABLE: &str = "dorabora";
 
+/// System files locked with ext4 immutability (`chattr +i`) while the daemon runs in production
+/// and uninstall is not authorized. Unlocked cleanly before legitimate upgrades or authorized uninstalls.
+pub const PROTECTED_SYSTEM_PATHS: &[&str] = &[
+    "/usr/bin/dorabora_daemon",
+    "/lib/systemd/system/dorabora-daemon.service",
+    "/lib/systemd/system/dorabora-watchdog.service",
+    "/lib/systemd/system/dorabora-watchdog.timer",
+    "/var/lib/dpkg/info/dorabora.prerm",
+];
+
+fn set_path_immutable(path: &std::path::Path, immutable: bool) {
+    if !path.exists() {
+        return;
+    }
+    let flag = if immutable { "+i" } else { "-i" };
+    let _ = Command::new("chattr")
+        .arg(flag)
+        .arg(path)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+}
+
+/// Applies or removes the ext4 immutable attribute (`chattr +i`/`-i`) on Dorabora's critical
+/// daemon/service/prerm files so impulsive deletion or edits fail even under normal `rm`/`apt`.
+pub fn set_system_files_immutable(immutable: bool) {
+    for raw in PROTECTED_SYSTEM_PATHS {
+        set_path_immutable(std::path::Path::new(raw), immutable);
+    }
+}
+
 /// Linux enforcement adapter:
 /// - Scans `/proc` (`comm` + `exe` basename) for blocked app executables and sends `SIGTERM`.
 /// - Updates the local UDP/TCP DNS filter (`DnsFilterHandle`) with all controlled + imported domains.
@@ -49,6 +80,7 @@ pub struct LinuxEnforcer {
     pub uninstall_flag_path: Option<PathBuf>,
     nft_installed: bool,
     nft_lockdown: bool,
+    system_files_locked: bool,
     last_firewall_domains: Option<BTreeSet<String>>,
 }
 
@@ -62,6 +94,7 @@ impl LinuxEnforcer {
             uninstall_flag_path: None,
             nft_installed: false,
             nft_lockdown: false,
+            system_files_locked: false,
             last_firewall_domains: None,
         }
     }
@@ -160,17 +193,27 @@ impl LinuxEnforcer {
             kept.push_str(HOSTS_END);
             kept.push('\n');
         }
+        let is_system_hosts = path.as_os_str() == "/etc/hosts";
+        if is_system_hosts {
+            set_path_immutable(path, false);
+        }
         // Atomic write via sibling temp file (0644) to avoid transient empty `/etc/hosts` reads.
         let tmp_path = path.with_file_name(".dorabora-hosts.tmp");
-        if fs::write(&tmp_path, &kept).is_ok() {
+        let write_result = if fs::write(&tmp_path, &kept).is_ok() {
             let _ = fs::set_permissions(&tmp_path, fs::Permissions::from_mode(0o644));
             if fs::rename(&tmp_path, path).is_ok() {
-                return Ok(domains.len());
+                Ok(domains.len())
+            } else {
+                let _ = fs::remove_file(&tmp_path);
+                fs::write(path, kept).map(|()| domains.len())
             }
-            let _ = fs::remove_file(&tmp_path);
+        } else {
+            fs::write(path, kept).map(|()| domains.len())
+        };
+        if is_system_hosts && !domains.is_empty() {
+            set_path_immutable(path, true);
         }
-        fs::write(path, kept)?;
-        Ok(domains.len())
+        write_result
     }
 
     /// Performs a sub-millisecond in-memory loopback probe (`healthcheck.dorabora.invalid`,
@@ -271,6 +314,12 @@ impl Drop for LinuxEnforcer {
 
 impl PlatformEnforcer for LinuxEnforcer {
     fn apply(&mut self, plan: &ReconcilePlan) -> io::Result<EnforceReport> {
+        let is_system_daemon = !self.dry_run
+            && self
+                .uninstall_flag_path
+                .as_ref()
+                .is_some_and(|p| p.starts_with("/var/lib/dorabora"));
+
         if let Some(ref flag_path) = self.uninstall_flag_path {
             if plan.uninstall_authorized {
                 if !flag_path.exists() {
@@ -285,6 +334,16 @@ impl PlatformEnforcer for LinuxEnforcer {
         }
 
         if plan.uninstall_authorized {
+            if is_system_daemon {
+                set_system_files_immutable(false);
+                self.system_files_locked = false;
+                if let Some(ref hosts) = self.hosts_path {
+                    if hosts.as_os_str() == "/etc/hosts" {
+                        let _ = Self::update_hosts_file(hosts, &BTreeSet::new());
+                        set_path_immutable(hosts, false);
+                    }
+                }
+            }
             if self.nft_installed {
                 Self::clear_nft_redirect();
                 self.nft_installed = false;
@@ -294,6 +353,11 @@ impl PlatformEnforcer for LinuxEnforcer {
                 dry_run: self.dry_run,
                 ..EnforceReport::default()
             });
+        }
+
+        if is_system_daemon && !self.system_files_locked {
+            set_system_files_immutable(true);
+            self.system_files_locked = true;
         }
 
         let matched = Self::find_matching_pids(&plan.blocked_apps);

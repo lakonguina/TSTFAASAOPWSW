@@ -5,7 +5,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/** The web-blocking matcher shared by the firewall and the browser — the core of blocking. */
+/** The web-blocking matcher shared by the firewall and the browser: the core of blocking. */
 class UrlRulesTest {
 
     @Test fun host_strips_scheme_path_query_port() {
