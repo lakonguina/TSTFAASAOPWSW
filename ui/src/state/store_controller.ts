@@ -209,8 +209,9 @@ export class StoreController {
   pageSearchQuery = '';
   private utilityReturnTabId: string | null = null;
 
-  // Chrome Mobile Tab Grid & HTML5 Fullscreen state
+  // Chrome Mobile Tab Grid, Standalone Blocking Space & HTML5 Fullscreen state
   mobileTabsOpen = false;
+  mobileActiveSpace: 'browser' | 'blocking' = 'browser';
   htmlFullscreen = false;
 
   // Chrome Find-in-page bar
@@ -493,7 +494,42 @@ export class StoreController {
       const cr = (globalThis as unknown as {
         chrome?: {runtime?: {sendMessage?: (msg: unknown) => Promise<unknown>}};
       }).chrome;
+      if (this.hostInfo.platform === 'android') {
       if (space === 'browser') {
+        if (this.mobileActiveSpace !== 'browser') {
+          this.mobileActiveSpace = 'browser';
+          this.syncAndroidActiveTab();
+          this.notify();
+        } else {
+          const kind = parseInternalPage(this.activeTab.url);
+          if (kind === 'blocking' || kind === 'activity') {
+            this.leaveInternalPage();
+          }
+        }
+        return;
+      }
+      this.mobileTabsOpen = false;
+      this.openedListId = null;
+      this.listRulePickerOpen = false;
+      this.listDraftMembers.clear();
+      if (space === 'settings') {
+        this.blockingTab = 'account';
+      }
+      this.mobileActiveSpace = 'blocking';
+      void this.refreshInstalledApps();
+      if (
+        this.blockingTab === 'activity' &&
+        this.cloudStatus?.signedIn &&
+        !this.activityOverview &&
+        !this.activityLoading
+      ) {
+        void this.loadActivityOverview({flush: false});
+      }
+      this.syncAndroidActiveTab();
+      this.notify();
+      return;
+    }
+    if (space === 'browser') {
         void cr?.runtime?.sendMessage?.({type: 'switch_space', space: 'browser'}).catch(() => {});
         return;
       }
@@ -507,6 +543,41 @@ export class StoreController {
       }
       window.location.hash = '#blocking';
       this.openInternalPage(BLOCKING_URL);
+      return;
+    }
+    if (this.hostInfo.platform === 'android') {
+      if (space === 'browser') {
+        if (this.mobileActiveSpace !== 'browser') {
+          this.mobileActiveSpace = 'browser';
+          this.syncAndroidActiveTab();
+          this.notify();
+        } else {
+          const kind = parseInternalPage(this.activeTab.url);
+          if (kind === 'blocking' || kind === 'activity') {
+            this.leaveInternalPage();
+          }
+        }
+        return;
+      }
+      this.mobileTabsOpen = false;
+      this.openedListId = null;
+      this.listRulePickerOpen = false;
+      this.listDraftMembers.clear();
+      if (space === 'settings') {
+        this.blockingTab = 'account';
+      }
+      this.mobileActiveSpace = 'blocking';
+      void this.refreshInstalledApps();
+      if (
+        this.blockingTab === 'activity' &&
+        this.cloudStatus?.signedIn &&
+        !this.activityOverview &&
+        !this.activityLoading
+      ) {
+        void this.loadActivityOverview({flush: false});
+      }
+      this.syncAndroidActiveTab();
+      this.notify();
       return;
     }
     if (space === 'browser') {
@@ -748,9 +819,20 @@ export class StoreController {
 
     this.unlistenHost = this.bridge.subscribe({
       onTabEvent: (ev) => this.applyNativeTabEvent(ev),
-      onNewTabRequested: (url) => {
+      onNewTabRequested: (url, incog) => {
         if (url) {
-          void this.openTab(url, true, undefined, this.activeTab.incognito);
+          this.mobileActiveSpace = 'browser';
+          void this.openTab(
+            url,
+            true,
+            undefined,
+            incog ?? this.activeTab.incognito,
+          );
+        }
+      },
+      onCloseTabRequested: (tabId) => {
+        if (this.tabs.some((t) => t.id === tabId)) {
+          this.closeTab(tabId);
         }
       },
       onDownloadStarted: (_url, name) => {
@@ -862,11 +944,18 @@ export class StoreController {
       },
     });
 
+    const cleanedSavedTabs =
+      hostInfo.platform === 'android'
+        ? (snapshot?.saved_tabs ?? []).filter((u) => {
+            const k = parseInternalPage(u);
+            return k !== 'blocking' && k !== 'activity';
+          })
+        : (snapshot?.saved_tabs ?? []);
     const baseSavedTabs =
       !this.hostInfo.chromeExtension &&
       this.startupMode === 'restore' &&
-      (snapshot?.saved_tabs.length ?? 0) > 0
-        ? snapshot!.saved_tabs
+      cleanedSavedTabs.length > 0
+        ? cleanedSavedTabs
         : [NEW_TAB_URL];
     const normalizedLaunch = launchUrlParam
       ? normalizeOmniboxInput(launchUrlParam, this.searchEngine)
@@ -1845,6 +1934,32 @@ export class StoreController {
     this.closeTransientMenus();
     this.mobileTabsOpen = false;
     this.pageSearchQuery = '';
+
+    if (
+      this.hostInfo.platform === 'android' &&
+      (targetKind === 'blocking' || targetKind === 'activity')
+    ) {
+      if (targetKind === 'activity') {
+        this.blockingTab = 'activity';
+      }
+      if (options?.listId !== undefined) {
+        this.openedListId = options.listId;
+      } else if (this.mobileActiveSpace !== 'blocking') {
+        this.openedListId = null;
+      }
+      this.listRulePickerOpen = false;
+      this.listRulePickerQuery = '';
+      this.listDraftMembers.clear();
+      this.mobileActiveSpace = 'blocking';
+      void this.refreshInstalledApps();
+      if (this.blockingTab === 'activity' && this.cloudStatus?.signedIn) {
+        void this.loadActivityOverview({flush: true});
+      }
+      this.syncAndroidActiveTab();
+      this.notify();
+      return;
+    }
+    this.mobileActiveSpace = 'browser';
 
     if (options?.section) {
       this.settingsSection = options.section;
@@ -3035,6 +3150,7 @@ export class StoreController {
     }
     const tab = this.activeTab;
     const showNativeWeb =
+      this.mobileActiveSpace === 'browser' &&
       !this.mobileTabsOpen &&
       isNavigableWebUrl(tab.url) &&
       parseInternalPage(tab.url) === null &&
@@ -3051,6 +3167,7 @@ export class StoreController {
     }
     const tab = this.activeTab;
     const needsFullScreenUi =
+      this.mobileActiveSpace === 'blocking' ||
       parseInternalPage(tab.url) !== null ||
       tab.blockedUrl !== null ||
       tab.networkError !== null ||
@@ -3101,6 +3218,21 @@ export class StoreController {
     if (this.mobileTabsOpen) {
       this.mobileTabsOpen = false;
       this.notify();
+      return true;
+    }
+    if (
+      this.hostInfo.platform === 'android' &&
+      this.mobileActiveSpace === 'blocking'
+    ) {
+      if (this.listRulePickerOpen) {
+        this.cancelListRulePicker();
+      } else if (this.openedListId !== null) {
+        this.closeOpenedList();
+      } else {
+        this.mobileActiveSpace = 'browser';
+        this.syncAndroidActiveTab();
+        this.notify();
+      }
       return true;
     }
     const tab = this.activeTab;

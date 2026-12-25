@@ -875,18 +875,17 @@ export function renderChromeToolbar(store: StoreController): TemplateResult {
           `
         : nothing}
 
-      <button
-        type="button"
-        class="cr-icon-btn ${internal === 'blocking' ? 'active' : ''}"
-        aria-label="Blocking"
-        title="Blocking"
-        @click=${() => store.toggleBlockingPage()}
-      >
-        ${CHROME_ICONS.shield}
-      </button>
-
       ${isMobile
         ? html`
+            <button
+              type="button"
+              class="cr-icon-btn"
+              aria-label="New tab"
+              title="New tab"
+              @click=${() => void store.openTab(NEW_TAB_URL, true)}
+            >
+              ${CHROME_ICONS.add}
+            </button>
             <button
               type="button"
               class="cr-icon-btn"
@@ -897,7 +896,17 @@ export function renderChromeToolbar(store: StoreController): TemplateResult {
               <span class="cr-mobile-tab-badge">${store.tabs.length}</span>
             </button>
           `
-        : nothing}
+        : html`
+            <button
+              type="button"
+              class="cr-icon-btn ${internal === 'blocking' ? 'active' : ''}"
+              aria-label="Blocking"
+              title="Blocking"
+              @click=${() => store.toggleBlockingPage()}
+            >
+              ${CHROME_ICONS.shield}
+            </button>
+          `}
 
       ${!isMobile && store.updateReadyToRestart
         ? html`
@@ -1224,25 +1233,29 @@ export function renderAppMenu(store: StoreController): TemplateResult {
 
       <div class="cr-menu-divider"></div>
 
-      <button
-        type="button"
-        class="cr-menu-item"
-        @click=${() => store.openInternalPage(BLOCKING_URL)}
-      >
-        ${CHROME_ICONS.shield}
-        <span>Blocking</span>
-        ${activeBlockCount > 0
-          ? html`<span class="cr-menu-badge">${activeBlockCount}</span>`
-          : nothing}
-      </button>
-      <button
-        type="button"
-        class="cr-menu-item"
-        @click=${() => store.openInternalPage(ACTIVITY_URL)}
-      >
-        ${CHROME_ICONS.schedule}
-        <span>Activity</span>
-      </button>
+      ${!isMobile
+        ? html`
+            <button
+              type="button"
+              class="cr-menu-item"
+              @click=${() => store.openInternalPage(BLOCKING_URL)}
+            >
+              ${CHROME_ICONS.shield}
+              <span>Blocking</span>
+              ${activeBlockCount > 0
+                ? html`<span class="cr-menu-badge">${activeBlockCount}</span>`
+                : nothing}
+            </button>
+            <button
+              type="button"
+              class="cr-menu-item"
+              @click=${() => store.openInternalPage(ACTIVITY_URL)}
+            >
+              ${CHROME_ICONS.schedule}
+              <span>Activity</span>
+            </button>
+          `
+        : nothing}
       <button
         type="button"
         class="cr-menu-item"
@@ -1311,7 +1324,7 @@ export function renderAppMenu(store: StoreController): TemplateResult {
         @click=${() => store.saveActiveTab()}
       >
         ${CHROME_ICONS.download}
-        <span>Save page…</span>
+        <span>${isMobile ? 'Download PDF…' : 'Save page…'}</span>
         ${!isMobile
           ? html`<span class="cr-menu-shortcut">Ctrl+S</span>`
           : nothing}

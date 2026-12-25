@@ -145,7 +145,8 @@ export function renderBlockingPage(store: StoreController): TemplateResult {
     <div class="cr-internal-page">
       <header class="cr-page-header">
         <div class="cr-page-header-inner">
-          ${store.hostInfo.chromeExtension
+          ${store.hostInfo.chromeExtension ||
+          store.hostInfo.platform === 'android'
             ? nothing
             : html`
                 <button

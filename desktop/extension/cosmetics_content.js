@@ -80,17 +80,20 @@
     }
   }
 
-  chrome.storage.local
+  const extApi = globalThis.browser ?? globalThis.chrome;
+  if (!extApi?.storage?.local) return;
+
+  extApi.storage.local
     .get(['enabledElements', 'remoteCosmetics'])
     .then(({ enabledElements, remoteCosmetics }) => {
       applyState(enabledElements, Boolean(remoteCosmetics));
     })
     .catch(() => {});
 
-  chrome.storage.onChanged.addListener((changes, areaName) => {
+  extApi.storage.onChanged.addListener((changes, areaName) => {
     if (areaName !== 'local') return;
     if (!changes.enabledElements && !changes.remoteCosmetics) return;
-    chrome.storage.local
+    extApi.storage.local
       .get(['enabledElements', 'remoteCosmetics'])
       .then(({ enabledElements, remoteCosmetics }) => {
         applyState(enabledElements, Boolean(remoteCosmetics));

@@ -155,6 +155,34 @@ function renderSettingsHub(
     });
   }
 
+  if (host.platform === 'android') {
+    return html`
+      <div class="cr-card" role="navigation" aria-label="Browser settings">
+        ${subpageItems.map(
+          (item) => html`
+            <button
+              type="button"
+              class="cr-row clickable"
+              style="width:100%;border:0;background:transparent;text-align:left;min-block-size:60px"
+              @click=${() => store.openSettingsSubpage(item.id)}
+            >
+              <span class="cr-icon-tile ${item.tone}" aria-hidden="true">
+                ${item.icon}
+              </span>
+              <div class="cr-row-body">
+                <div class="cr-row-title">${item.title}</div>
+                <div class="cr-row-subtitle" style="text-wrap:pretty">
+                  ${item.subtitle}
+                </div>
+              </div>
+              <span aria-hidden="true">${CHROME_ICONS.chevronRight}</span>
+            </button>
+          `,
+        )}
+      </div>
+    `;
+  }
+
   return html`
     <div class="cr-card" role="navigation" aria-label="Settings categories">
       <button
@@ -263,8 +291,7 @@ function renderSettingsHub(
         <div class="cr-row-body">
           <div class="cr-row-title">Dorabora Browser</div>
           <div class="cr-row-subtitle">
-            Version ${host.appVersion} ·
-            ${host.platform === 'android' ? 'Android' : 'Linux PC'}
+            Version ${host.appVersion} · Linux PC
           </div>
           ${store.updateStatus
             ? html`<div
@@ -314,9 +341,7 @@ function renderSettingsHub(
               <div class="cr-row-title">Uninstall Dorabora</div>
               <div class="cr-row-subtitle" style="white-space:normal">
                 ${uninstallAuthorized
-                  ? host.platform === 'android'
-                    ? 'Uninstall unlocked. Tap Complete uninstall to remove protection and uninstall Dorabora.'
-                    : 'Uninstall unlocked. Run: sudo apt remove dorabora (or delete the AppImage).'
+                  ? 'Uninstall unlocked. Run: sudo apt remove dorabora (or delete the AppImage).'
                   : pendingUninstallAt !== null
                     ? html`Unlocks in
                         <span class="cr-pending-chip">
@@ -330,17 +355,6 @@ function renderSettingsHub(
             <div style="display:flex;gap:8px;flex-shrink:0;flex-wrap:wrap">
               ${uninstallAuthorized
                 ? html`
-                    ${host.platform === 'android'
-                      ? html`
-                          <button
-                            type="button"
-                            class="cr-btn cr-btn-danger"
-                            @click=${() => void store.completeUninstall()}
-                          >
-                            Complete uninstall
-                          </button>
-                        `
-                      : nothing}
                     <button
                       type="button"
                       class="cr-btn cr-btn-outline"
@@ -460,8 +474,7 @@ export function renderAppManagementCard(
         <div class="cr-row-body">
           <div class="cr-row-title">Dorabora</div>
           <div class="cr-row-subtitle">
-            Version ${host.appVersion} ·
-            ${host.platform === 'android' ? 'Android' : 'Linux PC'}
+            Version ${host.appVersion} · Linux PC
           </div>
           ${store.updateStatus
             ? html`<div

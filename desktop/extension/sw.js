@@ -150,19 +150,30 @@ async function syncDaemonProxyConfig() {
 async function applySnapshotState(snapshot) {
   if (!snapshot || typeof snapshot !== 'object') return;
 
+  const activeElements = Array.isArray(snapshot.effective_enabled_elements)
+    ? snapshot.effective_enabled_elements
+    : Array.isArray(snapshot.enabled_elements)
+      ? snapshot.enabled_elements
+      : [];
+  const activeBlockedWeb = Array.isArray(snapshot.effective_blocked_web)
+    ? snapshot.effective_blocked_web
+    : Array.isArray(snapshot.blocked_web)
+      ? snapshot.blocked_web
+      : [];
+
   await chrome.storage.local.set({
-    enabledElements: Array.isArray(snapshot.enabled_elements) ? snapshot.enabled_elements : [],
+    enabledElements: activeElements,
     remoteCosmetics: Boolean(snapshot.remote_cosmetics),
     lastSnapshotAtMs: Date.now(),
   });
 
-  if (Array.isArray(snapshot.blocked_web)) {
+  if (Array.isArray(activeBlockedWeb)) {
     const existing = await chrome.declarativeNetRequest.getDynamicRules();
     const removeRuleIds = existing.map((r) => r.id);
     const addRules = [];
     let nextId = 1;
 
-    for (const rawPattern of snapshot.blocked_web) {
+    for (const rawPattern of activeBlockedWeb) {
       if (nextId > MAX_DNR_RULES) break;
       const clean = String(rawPattern || '').trim().toLowerCase();
       if (!clean) continue;

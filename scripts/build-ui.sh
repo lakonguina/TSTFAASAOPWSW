@@ -24,6 +24,9 @@ main() {
   cp -r "${root_dir}/ui/dist" "${root_dir}/desktop/app/dist"
   cp -r "${root_dir}/ui/dist" "${root_dir}/app/src/main/assets/ui"
 
+  echo "==> Syncing shared PC/Android WebExtension cosmetics..."
+  python3 "${root_dir}/scripts/compile-cosmetics.py"
+
   echo "Done. Shared WebUI synced to Desktop and Android."
 }
 

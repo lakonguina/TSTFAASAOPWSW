@@ -47,7 +47,8 @@ export interface NativeTabEvent {
 /** Event stream emitted asynchronously by the native host. */
 export interface HostEventHandlers {
   onTabEvent(ev: NativeTabEvent): void;
-  onNewTabRequested(url: string): void;
+  onNewTabRequested(url: string, incognito?: boolean): void;
+  onCloseTabRequested?(tabId: string): void;
   onDownloadStarted(url: string, name: string): void;
   onDownloadProgress?(item: LiveDownloadProgress): void;
   onCosmeticScriptUpdated(): void;
@@ -1464,7 +1465,16 @@ class AndroidHostBridge extends BaseHostBridge {
       if (eventName === 'tab-event') {
         handlers.onTabEvent(payload as NativeTabEvent);
       } else if (eventName === 'new-tab') {
-        handlers.onNewTabRequested(String(p['url'] ?? ''));
+        const incog =
+          typeof p['incognito'] === 'boolean' ? p['incognito'] : undefined;
+        handlers.onNewTabRequested(String(p['url'] ?? ''), incog);
+      } else if (eventName === 'close-tab') {
+        const tabId = String(p['tabId'] ?? '');
+        if (tabId) {
+          handlers.onCloseTabRequested?.(tabId);
+        }
+      } else if (eventName === 'fullscreen') {
+        handlers.onHtmlFullscreenChanged?.(Boolean(p['fullscreen']));
       } else if (eventName === 'download') {
         handlers.onDownloadStarted(
           String(p['url'] ?? ''),

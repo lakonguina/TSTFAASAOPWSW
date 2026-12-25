@@ -178,9 +178,9 @@ export class DoraboraAppElement extends LitElement implements InlineWebviewDrive
     const activeTab = this.store.activeTab;
     const internalKind = parseInternalPage(activeTab.url);
     const activeSpace =
+      this.store.mobileActiveSpace === 'blocking' ||
       internalKind === 'blocking' ||
-      internalKind === 'activity' ||
-      internalKind === 'settings'
+      internalKind === 'activity'
         ? 'blocking'
         : 'browser';
     const cloud = this.store.cloudStatus;
@@ -1132,8 +1132,12 @@ export class DoraboraAppElement extends LitElement implements InlineWebviewDrive
 
   override render(): TemplateResult {
     const isMobile = this.store.hostInfo.platform === 'android';
+    const isAndroidBlockingSpace =
+      isMobile && this.store.mobileActiveSpace === 'blocking';
     const activeTab = this.store.activeTab;
-    const internalKind = parseInternalPage(activeTab.url);
+    const internalKind = isAndroidBlockingSpace
+      ? 'blocking'
+      : parseInternalPage(activeTab.url);
     const hasClickAway =
       this.store.sitePopoverOpen ||
       this.store.appMenuOpen ||
@@ -1220,7 +1224,9 @@ export class DoraboraAppElement extends LitElement implements InlineWebviewDrive
               ${isMobile
                 ? html`<div class="android-status-spacer"></div>`
                 : renderDesktopTabStrip(this.store)}
-              ${renderChromeToolbar(this.store)}
+              ${isAndroidBlockingSpace
+                ? nothing
+                : renderChromeToolbar(this.store)}
               ${!isMobile ? renderBookmarksBar(this.store) : nothing}
             `}
 
@@ -1375,8 +1381,10 @@ export class DoraboraAppElement extends LitElement implements InlineWebviewDrive
                   : nothing}
               </div>
 
-              ${activeTab.blockedUrl !== null
-                ? renderBlockedPage(this.store, activeTab.blockedUrl)
+              ${isAndroidBlockingSpace
+                ? renderBlockingPage(this.store)
+                : activeTab.blockedUrl !== null
+                  ? renderBlockedPage(this.store, activeTab.blockedUrl)
                 : activeTab.sslErrorHost !== null
                   ? renderSslWarningPage(this.store, activeTab)
                   : activeTab.networkError !== null

@@ -15,18 +15,12 @@ import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
-import java.io.ByteArrayInputStream
-import java.io.ByteArrayOutputStream
-import java.util.concurrent.ConcurrentHashMap
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
-import android.webkit.CookieManager
-import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
-import android.webkit.WebStorage
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.FrameLayout
@@ -34,35 +28,43 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.activity.ComponentActivity
-import androidx.core.graphics.PathParser
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.SystemBarStyle
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.ActivityResultLauncher
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.ContextCompat
+import androidx.core.graphics.PathParser
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.webkit.WebViewAssetLoader
+import com.dorabora.engine.BrowserEngine
+import com.dorabora.engine.BrowserHostAccess
+import com.dorabora.engine.EngineTabSession
+import com.dorabora.engine.GeckoBrowserEngine
+import com.dorabora.engine.TabSessionCallbacks
+import com.dorabora.engine.TabSessionConfig
+import com.dorabora.engine.TabStatePatch
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.roundToInt
 import org.json.JSONObject
 
 /**
- * Thin Android Chromium host (`0` lines of Jetpack Compose):
- * - Layer 0: [contentContainer] hosting the active tab's native 120Hz [BrowserTab] WebView.
- * - Layer 1: [uiWebView] serving the shared `@dorabora/ui` Lit Chrome Material 3 WebUI via
- *   [WebViewAssetLoader] (`https://appassets.androidplatform.net/assets/ui/index.html`).
- *
- * When browsing a live HTTP(S) page with no open popover/sheet, [uiWebView] collapses to the
- * `56dp` top Chrome toolbar height so web pages receive direct hardware touch, fling, pinch-zoom,
- * and pull-to-refresh. Whenever an overlay or `dorabora://` page opens, [uiWebView] expands to
- * `MATCH_PARENT` with a transparent backdrop so menus float smoothly over the live page.
+ * Android browser & commitment-blocking host:
+ * - Layer 0: [contentContainer] hosting the active [EngineTabSession] (`GeckoView` 120Hz engine
+ *   with shared PC/Android WebExtension cosmetics and full Google OAuth compatibility).
+ * - Layer 1: [uiWebView] serving the shared `@dorabora/ui` Chrome Material 3 UI strictly from
+ *   local bundled assets (`https://appassets.androidplatform.net/assets/ui/index.html`).
+ * - Layer 2: [floatingNavPill] native 120Hz Material 3 Expressive bottom pill (`Browser | Blocking`).
  */
 class BrowserActivity : ComponentActivity() {
 
     private lateinit var store: Store
+    private lateinit var browserEngine: BrowserEngine
     private lateinit var rootLayout: FrameLayout
     private lateinit var contentContainer: FrameLayout
     private lateinit var uiWebView: WebView
@@ -71,13 +73,14 @@ class BrowserActivity : ComponentActivity() {
     private var floatingNavActiveSpace: String = "browser"
     private var floatingNavAllowedByUi: Boolean = true
 
-    private val tabs = LinkedHashMap<String, BrowserTab>()
+    private val tabs = LinkedHashMap<String, EngineTabSession>()
     internal val allowedInsecureHosts: MutableSet<String> = ConcurrentHashMap.newKeySet()
     internal val grantedOriginPermissions: MutableSet<String> = ConcurrentHashMap.newKeySet()
     internal val visitedIncognitoOrigins: MutableSet<String> = ConcurrentHashMap.newKeySet()
     @Volatile private var isActivityForeground: Boolean = false
     private var activeNativeTabId: String? = null
     private var overlayExpanded: Boolean = true
+    private var isHtmlFullscreen: Boolean = false
     private var themeSurfaceColor: Int = Color.parseColor("#FAF5F2")
     private var themeIsDark: Boolean = false
     private var statusBarInsetPx: Int = 0
@@ -86,22 +89,107 @@ class BrowserActivity : ComponentActivity() {
     private var uiPageLoaded: Boolean = false
     private var pendingLaunchUrl: String? = null
 
-    private var customFullscreenView: View? = null
-    private var customFullscreenCallback: WebChromeClient.CustomViewCallback? = null
-    private var pendingFileCallback: ValueCallback<Array<Uri>>? = null
+    private var pendingFileCallback: ((Array<Uri>?) -> Unit)? = null
     private var pendingPermissionCallback: ((Boolean) -> Unit)? = null
 
     private lateinit var fileChooserLauncher: ActivityResultLauncher<Intent>
     private lateinit var runtimePermissionLauncher: ActivityResultLauncher<Array<String>>
 
-    private val cosmeticListener: () -> Unit = {
-        val script = ElementHider.scriptFor(store)
-        runOnUiThread {
-            if (!isFinishing && !isDestroyed) {
-                for (tab in tabs.values) {
-                    tab.syncCosmetics(script)
-                }
+    private val cosmeticListener: (List<String>, Boolean) -> Unit = { enabled, remote ->
+        if (::browserEngine.isInitialized) {
+            browserEngine.syncCosmetics(enabled, remote)
+        }
+    }
+
+    private val hostAccess = object : BrowserHostAccess, GeckoBrowserEngine.ActivityContextProvider {
+        override val activityContext: Context get() = this@BrowserActivity
+        override val isActivityAlive: Boolean get() = !isFinishing && !isDestroyed
+
+        override fun isUrlBlocked(url: String): Boolean =
+            runCatching { store.core.isUrlBlocked(url) }.getOrDefault(false)
+
+        override fun recordBlockHit(url: String) {
+            FirebaseCloud.recordBlockHit(applicationContext, url, "android_gecko")
+        }
+
+        override fun recordHistory(url: String, title: String) {
+            runCatching {
+                val req = JSONObject()
+                    .put("op", "add_history")
+                    .put("url", url)
+                    .put("title", title)
+                    .toString()
+                store.core.dispatchRpc(req)
             }
+        }
+
+        override fun recordDownload(url: String, fileName: String) {
+            runCatching { store.addDownload(url, fileName) }
+        }
+
+        override fun recordIncognitoOrigin(origin: String) {
+            visitedIncognitoOrigins.add(origin)
+        }
+
+        override fun isInsecureHostAllowed(host: String): Boolean =
+            host.lowercase() in allowedInsecureHosts
+
+        override fun effectiveSitePermission(origin: String, permission: String): String =
+            this@BrowserActivity.effectiveSitePermission(origin, permission)
+
+        override fun rememberSitePermission(origin: String, permission: String, decision: String) {
+            this@BrowserActivity.setSitePermission(origin, permission, decision)
+        }
+
+        override fun ensureAndroidPermissions(
+            permissions: Array<String>,
+            onResult: (Boolean) -> Unit,
+        ) {
+            this@BrowserActivity.ensureAndroidPermissions(permissions, onResult)
+        }
+
+        override fun launchFilePicker(intent: Intent, onResult: (Array<Uri>?) -> Unit): Boolean =
+            this@BrowserActivity.launchFileChooser(intent, onResult)
+
+        override fun launchExternalIntent(intent: Intent): Boolean = runCatching {
+            startActivity(intent)
+            true
+        }.getOrDefault(false)
+    }
+
+    private val sessionCallbacks = object : TabSessionCallbacks {
+        override fun onTabStatePatch(patch: TabStatePatch) {
+            emitHostEvent("tab-event", patch.toJson())
+        }
+
+        override fun onNewTabRequested(url: String, incognito: Boolean) {
+            emitHostEvent(
+                "new-tab",
+                JSONObject().put("url", url).put("incognito", incognito),
+            )
+        }
+
+        override fun onDownloadStarted(url: String, fileName: String) {
+            emitHostEvent(
+                "download",
+                JSONObject().put("url", url).put("name", fileName),
+            )
+        }
+
+        override fun onFullscreenChanged(fullscreen: Boolean) {
+            runOnUiThread {
+                setHtmlFullscreenState(fullscreen)
+            }
+        }
+
+        override fun onBottomColorChanged(tabId: String, color: Int) {
+            if (tabId == activeNativeTabId) {
+                syncSystemBarsBackdrop()
+            }
+        }
+
+        override fun onCloseTabRequested(tabId: String) {
+            emitHostEvent("close-tab", JSONObject().put("tabId", tabId))
         }
     }
 
@@ -114,9 +202,6 @@ class BrowserActivity : ComponentActivity() {
         )
         clearSystemBarScrims()
         FirebaseCloud.initObservability(this)
-        if (BuildConfig.DEBUG) {
-            runCatching { WebView.setWebContentsDebuggingEnabled(true) }
-        }
 
         fileChooserLauncher = registerForActivityResult(
             ActivityResultContracts.StartActivityForResult(),
@@ -125,13 +210,16 @@ class BrowserActivity : ComponentActivity() {
             pendingFileCallback = null
             if (cb != null) {
                 val clip = res.data?.clipData
-                val uris: Array<Uri>? = if (res.resultCode == RESULT_OK && clip != null && clip.itemCount > 0) {
-                    (0 until clip.itemCount).mapNotNull { idx -> clip.getItemAt(idx)?.uri }.toTypedArray()
-                        .takeIf { it.isNotEmpty() }
-                } else {
-                    WebChromeClient.FileChooserParams.parseResult(res.resultCode, res.data)
-                }
-                cb.onReceiveValue(uris)
+                val uris: Array<Uri>? =
+                    if (res.resultCode == RESULT_OK && clip != null && clip.itemCount > 0) {
+                        (0 until clip.itemCount)
+                            .mapNotNull { idx -> clip.getItemAt(idx)?.uri }
+                            .toTypedArray()
+                            .takeIf { it.isNotEmpty() }
+                    } else {
+                        WebChromeClient.FileChooserParams.parseResult(res.resultCode, res.data)
+                    }
+                cb(uris)
             }
         }
 
@@ -147,6 +235,11 @@ class BrowserActivity : ComponentActivity() {
         ImportedLists.refreshInBackground(this)
 
         store = Store.get(this)
+        browserEngine = GeckoBrowserEngine.get(this).apply {
+            warmUp()
+            val (enabled, remote) = ElementHider.currentState(store)
+            syncCosmetics(enabled, remote)
+        }
         ElementHider.addListener(cosmeticListener)
         pendingLaunchUrl = extractExternalUrl(intent)
 
@@ -182,7 +275,7 @@ class BrowserActivity : ComponentActivity() {
                     request: WebResourceRequest,
                 ): Boolean {
                     val uri = request.url
-                    // Never allow the privileged UI WebView (holding `doraboraAndroid`) to navigate
+                    // Never allow the privileged UI shell (holding `doraboraAndroid`) to navigate
                     // off the local bundled asset origin.
                     return uri.scheme != "https" || uri.host != "appassets.androidplatform.net"
                 }
@@ -284,6 +377,7 @@ class BrowserActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         isActivityForeground = true
+        activeNativeTabId?.let { tabs[it]?.setActive(true) }
         Updater.checkInBackground(this)
         PolicyManager.reconcileAsync(applicationContext)
         if (uiPageLoaded) {
@@ -299,6 +393,7 @@ class BrowserActivity : ComponentActivity() {
     override fun onStop() {
         super.onStop()
         isActivityForeground = false
+        activeNativeTabId?.let { tabs[it]?.setActive(false) }
         FirebaseCloud.recordSample(applicationContext, false, null, emptyList())
         FirebaseCloud.syncNowAsync(applicationContext)
     }
@@ -347,7 +442,7 @@ class BrowserActivity : ComponentActivity() {
 
     override fun onDestroy() {
         exitHtmlFullscreen()
-        pendingFileCallback?.onReceiveValue(null)
+        pendingFileCallback?.invoke(null)
         pendingFileCallback = null
         pendingPermissionCallback = null
         ElementHider.removeListener(cosmeticListener)
@@ -401,8 +496,8 @@ class BrowserActivity : ComponentActivity() {
         (TOOLBAR_HEIGHT_DP * resources.displayMetrics.density).roundToInt()
 
     private fun applyLayerGeometry() {
-        val topOffset = statusBarInsetPx + toolbarHeightPx()
-        val contentBottomOffset = maxOf(gestureBottomInsetPx, imeBottomInsetPx)
+        val topOffset = if (isHtmlFullscreen) 0 else statusBarInsetPx + toolbarHeightPx()
+        val contentBottomOffset = if (isHtmlFullscreen) 0 else maxOf(gestureBottomInsetPx, imeBottomInsetPx)
 
         val contentLp = contentContainer.layoutParams as FrameLayout.LayoutParams
         if (contentLp.topMargin != topOffset || contentLp.bottomMargin != contentBottomOffset) {
@@ -411,20 +506,19 @@ class BrowserActivity : ComponentActivity() {
             contentContainer.layoutParams = contentLp
         }
 
-        val desiredUiHeight = if (overlayExpanded) {
-            ViewGroup.LayoutParams.MATCH_PARENT
-        } else {
-            topOffset
+        val desiredUiHeight = when {
+            isHtmlFullscreen -> 0
+            overlayExpanded -> ViewGroup.LayoutParams.MATCH_PARENT
+            else -> topOffset
         }
         val uiLp = uiWebView.layoutParams as FrameLayout.LayoutParams
-        // Keep uiWebView full-bleed behind the transparent Android gesture bar (`0` bottom margin
-        // when the keyboard is closed), lifting only when the soft keyboard (`IME`) opens.
-        val desiredUiBottomMargin = if (overlayExpanded) imeBottomInsetPx else 0
+        val desiredUiBottomMargin = if (overlayExpanded && !isHtmlFullscreen) imeBottomInsetPx else 0
         if (uiLp.height != desiredUiHeight || uiLp.bottomMargin != desiredUiBottomMargin) {
             uiLp.height = desiredUiHeight
             uiLp.bottomMargin = desiredUiBottomMargin
             uiWebView.layoutParams = uiLp
         }
+        uiWebView.visibility = if (isHtmlFullscreen) View.GONE else View.VISIBLE
 
         if (::floatingNavPill.isInitialized) {
             val navBottomMargin = dp(14) + gestureBottomInsetPx
@@ -451,9 +545,7 @@ class BrowserActivity : ComponentActivity() {
             style = Paint.Style.FILL
             color = tintColor
         }
-        if (path != null) {
-            canvas.drawPath(path, paint)
-        }
+        canvas.drawPath(path, paint)
         return android.graphics.drawable.BitmapDrawable(resources, bmp)
     }
 
@@ -558,7 +650,8 @@ class BrowserActivity : ComponentActivity() {
                 null
             }
             labelView.setTextColor(fg)
-            labelView.typeface = Typeface.create("sans-serif-medium", if (active) Typeface.BOLD else Typeface.NORMAL)
+            labelView.typeface =
+                Typeface.create("sans-serif-medium", if (active) Typeface.BOLD else Typeface.NORMAL)
             val pathData = iconView.tag as? String ?: continue
             iconView.setImageDrawable(createVectorPathDrawable(pathData, fg))
         }
@@ -568,7 +661,7 @@ class BrowserActivity : ComponentActivity() {
         if (!::floatingNavPill.isInitialized) return
         val shouldShow =
             uiPageLoaded &&
-                customFullscreenView == null &&
+                !isHtmlFullscreen &&
                 imeBottomInsetPx == 0 &&
                 floatingNavAllowedByUi
         floatingNavPill.visibility = if (shouldShow) View.VISIBLE else View.GONE
@@ -605,6 +698,12 @@ class BrowserActivity : ComponentActivity() {
         runCatching {
             themeSurfaceColor = Color.parseColor(surfaceHex.trim())
         }
+        if (::browserEngine.isInitialized) {
+            browserEngine.setPreferredColorScheme(isDark)
+        }
+        for (tab in tabs.values) {
+            tab.updateSurfaceBackdrop(themeSurfaceColor)
+        }
         styleFloatingNavPill()
         syncSystemBarsBackdrop()
     }
@@ -632,8 +731,10 @@ class BrowserActivity : ComponentActivity() {
 
     private fun syncSystemBarsBackdrop() {
         val activeTab = activeNativeTabId?.let { tabs[it] }
-        val bottomBackdrop = if (activeTab != null) {
-            activeTab.bottomBarColor ?: if (themeIsDark) Color.BLACK else Color.WHITE
+        val bottomBackdrop = if (isHtmlFullscreen) {
+            Color.BLACK
+        } else if (activeTab != null) {
+            activeTab.bottomBarColor ?: themeSurfaceColor
         } else {
             themeSurfaceColor
         }
@@ -672,85 +773,54 @@ class BrowserActivity : ComponentActivity() {
         incognito: Boolean = false,
     ) {
         val tab = tabs.getOrPut(tabId) {
-            BrowserTab(
-                activity = this,
-                tabId = tabId,
-                store = store,
-                incognito = incognito,
-                onTabEvent = { ev -> emitHostEvent("tab-event", ev) },
-                onNewTabRequested = { target ->
-                    emitHostEvent("new-tab", JSONObject().put("url", target))
-                },
-                onDownloadStarted = { dlUrl, name ->
-                    emitHostEvent(
-                        "download",
-                        JSONObject().put("url", dlUrl).put("name", name),
-                    )
-                },
-                onBottomColorChanged = { changedTabId, _ ->
-                    if (changedTabId == activeNativeTabId) {
-                        syncSystemBarsBackdrop()
-                    }
-                },
+            browserEngine.createTabSession(
+                config = TabSessionConfig(
+                    tabId = tabId,
+                    incognito = incognito,
+                    initialBackdropColor = themeSurfaceColor,
+                ),
+                hostAccess = hostAccess,
+                callbacks = sessionCallbacks,
             )
         }
-        tab.load(url)
+        tab.loadUrl(url)
         if (activeNativeTabId == tabId) {
             attachActiveTabView(tab)
+            tab.setActive(true)
         }
     }
 
-    internal fun enterHtmlFullscreen(
-        view: View,
-        callback: WebChromeClient.CustomViewCallback,
-    ) {
-        exitHtmlFullscreen()
-        view.setBackgroundColor(Color.BLACK)
-        customFullscreenView = view
-        customFullscreenCallback = callback
-        rootLayout.addView(
-            view,
-            FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.MATCH_PARENT,
-            ),
-        )
-        WindowCompat.getInsetsController(window, rootLayout).apply {
-            systemBarsBehavior =
+    private fun setHtmlFullscreenState(fullscreen: Boolean) {
+        if (isHtmlFullscreen == fullscreen) return
+        isHtmlFullscreen = fullscreen
+        val controller = WindowCompat.getInsetsController(window, rootLayout)
+        if (fullscreen) {
+            controller.systemBarsBehavior =
                 WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-            hide(WindowInsetsCompat.Type.systemBars())
+            controller.hide(WindowInsetsCompat.Type.systemBars())
+        } else {
+            controller.show(WindowInsetsCompat.Type.systemBars())
         }
-        updateFloatingNavVisibility()
+        emitHostEvent("fullscreen", JSONObject().put("fullscreen", fullscreen))
+        applyLayerGeometry()
+        syncSystemBarsBackdrop()
     }
 
     internal fun exitHtmlFullscreen(): Boolean {
-        val view = customFullscreenView ?: return false
-        customFullscreenView = null
-        val cb = customFullscreenCallback
-        customFullscreenCallback = null
-        (view.parent as? ViewGroup)?.removeView(view)
-        runCatching { cb?.onCustomViewHidden() }
-        WindowCompat.getInsetsController(window, rootLayout)
-            .show(WindowInsetsCompat.Type.systemBars())
-        updateFloatingNavVisibility()
+        if (!isHtmlFullscreen) return false
+        activeNativeTabId?.let { tabs[it]?.exitFullScreen() }
+        setHtmlFullscreenState(false)
         return true
     }
 
     internal fun launchFileChooser(
-        callback: ValueCallback<Array<Uri>>,
-        params: WebChromeClient.FileChooserParams?,
+        intent: Intent,
+        onResult: (Array<Uri>?) -> Unit,
     ): Boolean {
-        pendingFileCallback?.onReceiveValue(null)
-        pendingFileCallback = callback
+        pendingFileCallback?.invoke(null)
+        pendingFileCallback = onResult
         return runCatching {
-            val baseIntent = params?.createIntent() ?: Intent(Intent.ACTION_GET_CONTENT).apply {
-                addCategory(Intent.CATEGORY_OPENABLE)
-                type = "*/*"
-            }
-            if (params?.mode == WebChromeClient.FileChooserParams.MODE_OPEN_MULTIPLE) {
-                baseIntent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
-            }
-            fileChooserLauncher.launch(Intent.createChooser(baseIntent, null))
+            fileChooserLauncher.launch(Intent.createChooser(intent, null))
             true
         }.getOrElse {
             pendingFileCallback = null
@@ -857,40 +927,19 @@ class BrowserActivity : ComponentActivity() {
     }
 
     internal fun clearSiteData(rawUrl: String) {
-        runCatching {
-            val clean = if (rawUrl.startsWith("view-source:", ignoreCase = true)) {
-                rawUrl.substring(12)
-            } else {
-                rawUrl
-            }
-            val uri = Uri.parse(clean)
-            val scheme = uri.scheme ?: return
-            val authority = uri.authority ?: return
-            val host = uri.host ?: return
-            val origin = "$scheme://$authority"
-            WebStorage.getInstance().deleteOrigin(origin)
-            val cm = CookieManager.getInstance()
-            val rawCookies = cm.getCookie(origin).orEmpty()
-            for (pair in rawCookies.split(";")) {
-                val name = pair.substringBefore("=").trim()
-                if (name.isNotEmpty()) {
-                    cm.setCookie(origin, "$name=; Max-Age=0; Path=/")
-                    cm.setCookie("https://$host", "$name=; Max-Age=0; Domain=.$host; Path=/")
-                }
-            }
-            cm.flush()
+        if (::browserEngine.isInitialized) {
+            browserEngine.clearSiteData(rawUrl)
         }
     }
 
     internal fun clearIncognitoData() {
         val origins = visitedIncognitoOrigins.toList()
         visitedIncognitoOrigins.clear()
-        for (origin in origins) {
-            clearSiteData(origin)
-        }
-        runCatching {
-            CookieManager.getInstance().removeSessionCookies(null)
-            CookieManager.getInstance().flush()
+        if (::browserEngine.isInitialized) {
+            for (origin in origins) {
+                browserEngine.clearSiteData(origin)
+            }
+            browserEngine.clearPrivateBrowsingData()
         }
     }
 
@@ -899,7 +948,7 @@ class BrowserActivity : ComponentActivity() {
     }
 
     internal fun saveNativeTabArchive(tabId: String) {
-        tabs[tabId]?.saveOfflineArchive()
+        tabs[tabId]?.savePageAsPdf()
     }
 
     internal fun readClipboardTextSync(): String = runCatching {
@@ -914,13 +963,14 @@ class BrowserActivity : ComponentActivity() {
     internal fun selectNativeTab(tabId: String) {
         if (activeNativeTabId != tabId) {
             exitHtmlFullscreen()
+            activeNativeTabId?.let { prev -> tabs[prev]?.setActive(false) }
         }
         activeNativeTabId = tabId
         val tab = tabs[tabId]
         if (tab != null) {
             attachActiveTabView(tab)
+            tab.setActive(true)
             contentContainer.visibility = View.VISIBLE
-            tab.sampleBottomBarColor()
         } else {
             contentContainer.removeAllViews()
             contentContainer.visibility = View.INVISIBLE
@@ -930,21 +980,22 @@ class BrowserActivity : ComponentActivity() {
 
     internal fun hideAllNativeTabs() {
         exitHtmlFullscreen()
+        activeNativeTabId?.let { prev -> tabs[prev]?.setActive(false) }
         activeNativeTabId = null
         contentContainer.removeAllViews()
         contentContainer.visibility = View.INVISIBLE
         syncSystemBarsBackdrop()
     }
 
-    private fun attachActiveTabView(tab: BrowserTab) {
-        if (contentContainer.childCount == 1 && contentContainer.getChildAt(0) === tab.swipeContainer) {
+    private fun attachActiveTabView(tab: EngineTabSession) {
+        if (contentContainer.childCount == 1 && contentContainer.getChildAt(0) === tab.containerView) {
             contentContainer.visibility = View.VISIBLE
             return
         }
-        (tab.swipeContainer.parent as? ViewGroup)?.removeView(tab.swipeContainer)
+        (tab.containerView.parent as? ViewGroup)?.removeView(tab.containerView)
         contentContainer.removeAllViews()
         contentContainer.addView(
-            tab.swipeContainer,
+            tab.containerView,
             FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -978,6 +1029,34 @@ class BrowserActivity : ComponentActivity() {
 
     internal fun clearFindInNativeTab(tabId: String) {
         tabs[tabId]?.clearFind()
+    }
+
+    private fun TabStatePatch.toJson(): JSONObject = JSONObject().apply {
+        put("tabId", tabId)
+        url?.let { put("url", it) }
+        title?.let { put("title", it) }
+        loading?.let { put("loading", it) }
+        progress?.let { put("progress", it) }
+        canGoBack?.let { put("canGoBack", it) }
+        canGoForward?.let { put("canGoForward", it) }
+        if (blockedUrl != null) {
+            put("blockedUrl", blockedUrl)
+        } else if (clearBlockedUrl) {
+            put("blockedUrl", JSONObject.NULL)
+        }
+        if (networkError != null) {
+            put("networkError", networkError)
+        } else if (clearNetworkError) {
+            put("networkError", JSONObject.NULL)
+        }
+        if (sslErrorHost != null) {
+            put("sslErrorHost", sslErrorHost)
+        } else if (clearSslErrorHost) {
+            put("sslErrorHost", JSONObject.NULL)
+        }
+        audible?.let { put("audible", it) }
+        findActiveMatch?.let { put("findActiveMatch", it) }
+        findTotalMatches?.let { put("findTotalMatches", it) }
     }
 
     private companion object {

@@ -14,6 +14,9 @@ on:
       - 'app/**'
       - 'core/**'
       - 'core-ffi/**'
+      - 'rules/**'
+      - 'scripts/compile-cosmetics.py'
+      - 'desktop/extension/cosmetics_content.js'
       - '.github/workflows/android-check.yml'
 
 concurrency:

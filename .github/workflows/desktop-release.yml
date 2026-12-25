@@ -1,9 +1,9 @@
 name: desktop-linux
 
-# Builds the 1-click Linux packages (.deb with auto-enabled systemd daemon + .AppImage)
-# powered by Electron (Chromium) + shared Lit Material 3 UI + shared Rust core/daemon:
+# Builds the 1-click Pure Chromium Linux packages (.deb with systemd daemon/NMH/Enterprise policy + .AppImage)
+# powered by Pure Chromium + shared Lit Material 3 UI + shared Rust core/daemon:
 # - Manually via "Run workflow" (workflow_dispatch)
-# - Automatically on pushes to main or feat/* touching core/, rules/, ui/, or desktop/
+# - Automatically on pushes to main or feat/* touching core/, rules/, ui/, scripts/, or desktop/
 # - Automatically on tags v* or desktop-v* (attaches .deb and .AppImage to the GitHub Release)
 on:
   workflow_dispatch:
@@ -15,6 +15,7 @@ on:
       - 'core/**'
       - 'rules/**'
       - 'ui/**'
+      - 'scripts/**'
       - 'desktop/**'
       - '.github/workflows/desktop-release.yml'
   workflow_call:
@@ -31,6 +32,11 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
+
+      - name: Install packaging dependencies (Pillow + unzip)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends python3-pil unzip
 
       - name: Setup Rust toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -49,60 +55,48 @@ jobs:
         with:
           node-version: 24
           cache: pnpm
-          cache-dependency-path: |
-            ui/pnpm-lock.yaml
-            desktop/app/pnpm-lock.yaml
+          cache-dependency-path: ui/pnpm-lock.yaml
 
-      - name: Cache Electron & electron-builder binaries
+      - name: Cache Pure Chromium snapshot & AppImage tooling
         uses: actions/cache@v4
         with:
           path: |
-            ~/.cache/electron
-            ~/.cache/electron-builder
-          key: electron-linux-${{ hashFiles('desktop/app/pnpm-lock.yaml') }}
-          restore-keys: electron-linux-
+            ~/.cache/dorabora/chromium-linux
+            ~/.cache/dorabora/tools
+          key: pure-chromium-linux-v1
 
-      - name: Check version parity and Electron syntax
+      - name: Check version parity across manifests
         run: |
-          PKG_VER="$(node -p "require('./desktop/app/package.json').version")"
           CARGO_VER="$(sed -n 's/^version = "\([^"]*\)"/\1/p' desktop/daemon/Cargo.toml | head -n 1)"
-          if [ "${PKG_VER}" != "${CARGO_VER}" ]; then
-            echo "::error::Version drift: desktop/app/package.json (${PKG_VER}) != desktop/daemon/Cargo.toml (${CARGO_VER}). Run scripts/bump-version.sh."
-            exit 1
-          fi
-          for f in desktop/app/electron/*.mjs desktop/app/electron/*.cjs; do
-            node --check "$f"
+          for manifest in \
+            desktop/extension/manifest.json \
+            desktop/chromium/theme/manifest.json \
+            app/src/main/assets/gecko_extension/manifest.json \
+            desktop/app/package.json; do
+            M_VER="$(node -p "require('./${manifest}').version")"
+            if [ "${M_VER}" != "${CARGO_VER}" ]; then
+              echo "::error::Version drift: ${manifest} (${M_VER}) != desktop/daemon/Cargo.toml (${CARGO_VER}). Run scripts/bump-version.sh."
+              exit 1
+            fi
           done
 
-      - name: Check Rust formatting, clippy, and core/daemon tests
+      - name: Check Rust formatting, clippy, and core/daemon/NMH tests
         run: |
           cargo fmt --all -- --check
           cargo clippy --workspace --all-targets -- -D warnings
           cargo test --workspace
 
-      - name: Install and test shared Lit Chrome UI
+      - name: Install shared Lit Chrome UI dependencies
         working-directory: ui
-        run: |
-          pnpm install --frozen-lockfile
-          pnpm test
-
-      - name: Install Electron desktop host dependencies
-        working-directory: desktop/app
         run: pnpm install --frozen-lockfile
 
-      - name: Build Electron (Chromium) .deb and .AppImage (bundles dorabora_daemon + systemd unit)
-        working-directory: desktop/app
+      - name: Build Pure Chromium .deb and .AppImage packages
         env:
-          SENTRY_DSN_DESKTOP: ${{ secrets.SENTRY_DSN_DESKTOP }}
           SENTRY_DSN_DAEMON: ${{ secrets.SENTRY_DSN_DAEMON }}
           VITE_SENTRY_DSN: ${{ secrets.SENTRY_DSN_DESKTOP }}
         run: |
-          pnpm run build:daemon
-          pnpm run build
-          if [ -n "${SENTRY_DSN_DESKTOP}" ]; then
-            printf '{"dsn":"%s"}\n' "${SENTRY_DSN_DESKTOP}" > dist/sentry-config.json
-          fi
-          npx electron-builder --linux deb AppImage
+          chmod +x scripts/build-desktop-packages.sh scripts/build-extension.sh scripts/build-ui.sh
+          ./scripts/build-desktop-packages.sh
 
       - name: Upload Linux packages as workflow artifacts
         uses: actions/upload-artifact@v4

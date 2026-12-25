@@ -125,7 +125,11 @@ impl LinuxEnforcer {
             .filter(|s| {
                 !matches!(
                     s.as_str(),
-                    "" | "dorabora" | "dorabora_daemon" | "dorabora-desktop" | "electron"
+                    "" | "dorabora"
+                        | "dorabora_daemon"
+                        | "dorabora_nmh"
+                        | "dorabora-desktop"
+                        | "electron"
                 )
             })
             .collect();
