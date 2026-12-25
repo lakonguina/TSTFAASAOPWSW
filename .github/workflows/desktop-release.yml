@@ -109,8 +109,7 @@ jobs:
           trap cleanup_pem EXIT
           if [ -n "${EXTENSION_SIGNING_PEM}" ]; then
             PEM_TMP="${RUNNER_TEMP}/extension-signing.pem"
-            umask 077
-            printf '%s\n' "${EXTENSION_SIGNING_PEM}" > "${PEM_TMP}"
+            (umask 077 && printf '%s\n' "${EXTENSION_SIGNING_PEM}" > "${PEM_TMP}")
             export DORABORA_EXTENSION_PEM="${PEM_TMP}"
             export DORABORA_REQUIRE_CRX="1"
           elif [[ "${GITHUB_REF}" == refs/tags/* ]]; then

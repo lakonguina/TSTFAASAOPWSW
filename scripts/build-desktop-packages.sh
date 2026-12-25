@@ -204,6 +204,7 @@ copy_hicolor_icons() {
 }
 
 echo "==> Staging and compressing .deb and .AppImage in parallel..."
+umask 022
 DEB_ROOT="${WORK_DIR}/deb"
 mkdir -p \
   "${DEB_ROOT}/DEBIAN" \
@@ -211,6 +212,7 @@ mkdir -p \
   "${DEB_ROOT}/usr/bin" \
   "${DEB_ROOT}/lib/systemd/system" \
   "${DEB_ROOT}/usr/share/applications"
+chmod 0755 "${DEB_ROOT}" "${DEB_ROOT}/DEBIAN"
 
 populate_opt_dorabora "${DEB_ROOT}/opt/Dorabora"
 install -m 0755 "${ROOT_DIR}/target/release/dorabora_daemon" "${DEB_ROOT}/usr/bin/dorabora_daemon"
