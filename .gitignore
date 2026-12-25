@@ -24,6 +24,7 @@
 /desktop/extension/ui/
 /desktop/extension/icons/
 /desktop/extension/cosmetics_rules.js
+Cached Theme.pak
 
 # Secrets de signature & config Firebase projet: NE JAMAIS committer
 /keystore.properties
