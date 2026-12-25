@@ -3,7 +3,7 @@ set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 EXT_DIR="${ROOT_DIR}/desktop/extension"
-SRC_ICON="${ROOT_DIR}/desktop/app/build/icon.png"
+ICONS_SRC_DIR="${ROOT_DIR}/desktop/chromium/icons"
 
 echo "==> Building shared Lit Material 3 UI..."
 "${ROOT_DIR}/scripts/build-ui.sh"
@@ -15,21 +15,11 @@ cp -r "${ROOT_DIR}/ui/dist" "${EXT_DIR}/ui"
 # Blocking / Activity / Account (`ui/index.html#blocking`).
 cp "${EXT_DIR}/ui/index.html" "${EXT_DIR}/ui/newtab.html"
 
-echo "==> Generating exact 16x16, 48x48, 128x128 extension icons..."
+echo "==> Syncing 16x16, 48x48, 128x128 extension icons..."
 mkdir -p "${EXT_DIR}/icons"
-python3 - "${SRC_ICON}" "${EXT_DIR}/icons" <<'PY'
-import sys, os
-from PIL import Image
-
-src_path, out_dir = sys.argv[1], sys.argv[2]
-img = Image.open(src_path).convert("RGBA")
-for size in (16, 48, 128):
-    resized = img.resize((size, size), Image.Resampling.LANCZOS)
-    resized.save(os.path.join(out_dir, f"icon-{size}.png"), format="PNG")
-PY
-
-echo "==> Compiling zero-eval MV3 cosmetics bundle from rules/* (PC + Android)..."
-python3 "${ROOT_DIR}/scripts/compile-cosmetics.py"
+for size in 16 48 128; do
+  cp -f "${ICONS_SRC_DIR}/icon-${size}.png" "${EXT_DIR}/icons/icon-${size}.png"
+done
 
 PEM_PATH="${DORABORA_EXTENSION_PEM:-${HOME}/.config/dorabora/extension-signing.pem}"
 CRX_OUT_DIR="${HOME}/.cache/dorabora/crx"

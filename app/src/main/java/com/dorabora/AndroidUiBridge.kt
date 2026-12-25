@@ -405,6 +405,13 @@ internal class AndroidUiBridge(
     }
 
     @JavascriptInterface
+    fun setFloatingNavScrollHidden(hidden: Boolean) {
+        mainHandler.post {
+            activity.setFloatingNavScrollHidden(hidden)
+        }
+    }
+
+    @JavascriptInterface
     fun closeApp() {
         mainHandler.post {
             activity.finish()

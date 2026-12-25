@@ -1,10 +1,7 @@
 name: desktop-linux
 
-# Builds the 1-click Pure Chromium Linux packages (.deb with systemd daemon/NMH/Enterprise policy + .AppImage)
-# powered by Pure Chromium + shared Lit Material 3 UI + shared Rust core/daemon:
-# - Manually via "Run workflow" (workflow_dispatch)
-# - Automatically on pushes to main or feat/* touching core/, rules/, ui/, scripts/, or desktop/
-# - Automatically on tags v* or desktop-v* (attaches .deb and .AppImage to the GitHub Release)
+# Fast Rust + WebUI CI check on branch pushes (~25s), and full Pure Chromium Linux
+# packaging (.deb + .AppImage) on release tags (v*, desktop-v*) or manual workflow_dispatch.
 on:
   workflow_dispatch:
   push:
@@ -27,16 +24,15 @@ concurrency:
   group: desktop-linux-${{ github.ref }}
   cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
 
+env:
+  CARGO_INCREMENTAL: '0'
+  CARGO_PROFILE_DEV_DEBUG: '0'
+
 jobs:
   build-linux:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
-
-      - name: Install packaging dependencies (Pillow + unzip)
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends python3-pil unzip
 
       - name: Setup Rust toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -50,20 +46,11 @@ jobs:
         with:
           version: 10
 
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
+      - uses: actions/setup-node@v4
         with:
           node-version: 24
           cache: pnpm
           cache-dependency-path: ui/pnpm-lock.yaml
-
-      - name: Cache Pure Chromium snapshot & AppImage tooling
-        uses: actions/cache@v4
-        with:
-          path: |
-            ~/.cache/dorabora/chromium-linux
-            ~/.cache/dorabora/tools
-          key: pure-chromium-linux-v1
 
       - name: Check version parity across manifests
         run: |
@@ -71,8 +58,7 @@ jobs:
           for manifest in \
             desktop/extension/manifest.json \
             desktop/chromium/theme/manifest.json \
-            app/src/main/assets/gecko_extension/manifest.json \
-            desktop/app/package.json; do
+            app/src/main/assets/gecko_extension/manifest.json; do
             M_VER="$(node -p "require('./${manifest}').version")"
             if [ "${M_VER}" != "${CARGO_VER}" ]; then
               echo "::error::Version drift: ${manifest} (${M_VER}) != desktop/daemon/Cargo.toml (${CARGO_VER}). Run scripts/bump-version.sh."
@@ -80,31 +66,50 @@ jobs:
             fi
           done
 
-      - name: Check Rust formatting, clippy, and core/daemon/NMH tests
+      - name: Parallel check of Rust fmt/clippy/tests and shared Lit UI tests/build
         run: |
-          cargo fmt --all -- --check
-          cargo clippy --workspace --all-targets -- -D warnings
-          cargo test --workspace
+          (
+            cargo fmt --all -- --check
+            cargo clippy --workspace --all-targets -- -D warnings
+            cargo test --workspace
+          ) &
+          PID_RUST=$!
+          (
+            chmod +x scripts/build-ui.sh
+            pnpm --dir ui install --frozen-lockfile
+            ./scripts/build-ui.sh
+          ) &
+          PID_UI=$!
+          wait "${PID_RUST}"
+          wait "${PID_UI}"
 
-      - name: Install shared Lit Chrome UI dependencies
-        working-directory: ui
-        run: pnpm install --frozen-lockfile
+      - name: Cache Pure Chromium snapshot & AppImage tooling
+        if: startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch'
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cache/dorabora/chromium-linux
+            ~/.cache/dorabora/tools
+          key: pure-chromium-linux-v1
 
       - name: Build Pure Chromium .deb and .AppImage packages
+        if: startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch'
         env:
           SENTRY_DSN_DAEMON: ${{ secrets.SENTRY_DSN_DAEMON }}
           VITE_SENTRY_DSN: ${{ secrets.SENTRY_DSN_DESKTOP }}
+          SKIP_UI_TESTS: '1'
         run: |
           chmod +x scripts/build-desktop-packages.sh scripts/build-extension.sh scripts/build-ui.sh
           ./scripts/build-desktop-packages.sh
 
-      - name: Upload Linux packages as workflow artifacts
+      - name: Upload Linux packages as workflow artifacts (manual dispatch)
+        if: github.event_name == 'workflow_dispatch'
         uses: actions/upload-artifact@v4
         with:
           name: dorabora-linux-x86_64
           path: |
-            desktop/app/release/*.deb
-            desktop/app/release/*.AppImage
+            desktop/release/*.deb
+            desktop/release/*.AppImage
 
       - name: Attach packages to GitHub Release (on tag v* or desktop-v*)
         if: startsWith(github.ref, 'refs/tags/v') || startsWith(github.ref, 'refs/tags/desktop-v')
@@ -112,5 +117,5 @@ jobs:
         with:
           prerelease: ${{ startsWith(github.ref, 'refs/tags/desktop-v') }}
           files: |
-            desktop/app/release/*.deb
-            desktop/app/release/*.AppImage
+            desktop/release/*.deb
+            desktop/release/*.AppImage

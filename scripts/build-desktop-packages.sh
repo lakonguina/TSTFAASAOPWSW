@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Builds Pure Chromium Linux packages (.deb with systemd daemon/NMH/Enterprise policy + portable .AppImage).
+# Builds Pure Chromium Linux packages (.deb with systemd daemon/NMH/Enterprise policy + portable .AppImage)
+# with parallel Rust + UI build and parallel multi-threaded compression.
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -9,31 +10,54 @@ if [ -z "${VERSION}" ]; then
   exit 1
 fi
 
-OUT_DIR="${ROOT_DIR}/desktop/app/release"
+OUT_DIR="${ROOT_DIR}/desktop/release"
 mkdir -p "${OUT_DIR}"
 rm -f "${OUT_DIR}/Dorabora_${VERSION}_amd64.deb" "${OUT_DIR}/Dorabora_${VERSION}_amd64.AppImage"
 
-echo "==> Building dorabora_daemon + dorabora_nmh (release v${VERSION})..."
-cargo build --release --manifest-path "${ROOT_DIR}/Cargo.toml" -p dorabora_daemon --bins
-chmod 0755 "${ROOT_DIR}/target/release/dorabora_daemon" "${ROOT_DIR}/target/release/dorabora_nmh"
-
-echo "==> Building shared Lit UI + Pure Chromium MV3 extension..."
-"${ROOT_DIR}/scripts/build-extension.sh"
-
 CHROMIUM_CACHE_DIR="${HOME}/.cache/dorabora/chromium-linux"
 CHROMIUM_SRC_DIR="${CHROMIUM_CACHE_DIR}/chrome-linux"
-if [ ! -x "${CHROMIUM_SRC_DIR}/chrome" ]; then
-  echo "==> Downloading official Pure Chromium Linux_x64 snapshot..."
-  mkdir -p "${CHROMIUM_CACHE_DIR}"
-  REV="$(curl -fsSL "https://www.googleapis.com/download/storage/v1/b/chromium-browser-snapshots/o/Linux_x64%2FLAST_CHANGE?alt=media")"
-  ZIP_PATH="${CHROMIUM_CACHE_DIR}/chrome-linux-${REV}.zip"
-  curl -fL --retry 3 \
-    "https://www.googleapis.com/download/storage/v1/b/chromium-browser-snapshots/o/Linux_x64%2F${REV}%2Fchrome-linux.zip?alt=media" \
-    -o "${ZIP_PATH}"
-  rm -rf "${CHROMIUM_SRC_DIR}"
-  unzip -q "${ZIP_PATH}" -d "${CHROMIUM_CACHE_DIR}"
-  rm -f "${ZIP_PATH}"
-fi
+TOOLS_DIR="${HOME}/.cache/dorabora/tools"
+APPIMAGETOOL="${TOOLS_DIR}/appimagetool-x86_64.AppImage"
+
+echo "==> Parallel build: Rust release binaries + Lit UI / MV3 extension + cached tool fetches..."
+(
+  cargo build --release --manifest-path "${ROOT_DIR}/Cargo.toml" -p dorabora_daemon --bins
+  chmod 0755 "${ROOT_DIR}/target/release/dorabora_daemon" "${ROOT_DIR}/target/release/dorabora_nmh"
+) &
+PID_RUST=$!
+
+(
+  if [ ! -x "${CHROMIUM_SRC_DIR}/chrome" ]; then
+    echo "==> Downloading official Pure Chromium Linux_x64 snapshot..."
+    mkdir -p "${CHROMIUM_CACHE_DIR}"
+    REV="$(curl -fsSL "https://www.googleapis.com/download/storage/v1/b/chromium-browser-snapshots/o/Linux_x64%2FLAST_CHANGE?alt=media")"
+    ZIP_PATH="${CHROMIUM_CACHE_DIR}/chrome-linux-${REV}.zip"
+    curl -fL --retry 3 \
+      "https://www.googleapis.com/download/storage/v1/b/chromium-browser-snapshots/o/Linux_x64%2F${REV}%2Fchrome-linux.zip?alt=media" \
+      -o "${ZIP_PATH}"
+    rm -rf "${CHROMIUM_SRC_DIR}"
+    unzip -q "${ZIP_PATH}" -d "${CHROMIUM_CACHE_DIR}"
+    rm -f "${ZIP_PATH}"
+  fi
+) &
+PID_CHROMIUM=$!
+
+(
+  if [ ! -x "${APPIMAGETOOL}" ]; then
+    echo "==> Downloading official appimagetool..."
+    mkdir -p "${TOOLS_DIR}"
+    curl -fL --retry 3 \
+      "https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage" \
+      -o "${APPIMAGETOOL}"
+    chmod 0755 "${APPIMAGETOOL}"
+  fi
+) &
+PID_APPIMAGETOOL=$!
+
+wait "${PID_CHROMIUM}"
+"${ROOT_DIR}/scripts/build-extension.sh"
+wait "${PID_RUST}"
+wait "${PID_APPIMAGETOOL}"
 
 WORK_DIR="$(mktemp -d)"
 cleanup() {
@@ -165,25 +189,16 @@ EOF
   chmod 0644 "${dest}"
 }
 
-generate_icons() {
+copy_hicolor_icons() {
   local icons_root="$1"
-  python3 - "${ROOT_DIR}/desktop/app/build/icon.png" "${icons_root}" <<'PY'
-import os, sys
-from PIL import Image
-
-src_path, icons_root = sys.argv[1], sys.argv[2]
-img = Image.open(src_path).convert("RGBA")
-for size in (48, 128, 256, 512):
-    out_dir = os.path.join(icons_root, f"{size}x{size}", "apps")
-    os.makedirs(out_dir, exist_ok=True)
-    img.resize((size, size), Image.Resampling.LANCZOS).save(
-        os.path.join(out_dir, "dorabora.png"),
-        format="PNG",
-    )
-PY
+  for size in 48 128 256 512; do
+    mkdir -p "${icons_root}/${size}x${size}/apps"
+    cp -f "${ROOT_DIR}/desktop/chromium/icons/icon-${size}.png" \
+      "${icons_root}/${size}x${size}/apps/dorabora.png"
+  done
 }
 
-echo "==> Staging Debian package Dorabora_${VERSION}_amd64.deb..."
+echo "==> Staging and compressing .deb and .AppImage in parallel..."
 DEB_ROOT="${WORK_DIR}/deb"
 mkdir -p \
   "${DEB_ROOT}/DEBIAN" \
@@ -199,7 +214,7 @@ install -m 0644 "${ROOT_DIR}/desktop/packaging/dorabora-daemon.service" "${DEB_R
 install -m 0644 "${ROOT_DIR}/desktop/packaging/dorabora-watchdog.service" "${DEB_ROOT}/lib/systemd/system/dorabora-watchdog.service"
 install -m 0644 "${ROOT_DIR}/desktop/packaging/dorabora-watchdog.timer" "${DEB_ROOT}/lib/systemd/system/dorabora-watchdog.timer"
 write_desktop_entry "${DEB_ROOT}/usr/share/applications/dorabora.desktop" "/usr/bin/dorabora %U"
-generate_icons "${DEB_ROOT}/usr/share/icons/hicolor"
+copy_hicolor_icons "${DEB_ROOT}/usr/share/icons/hicolor"
 
 INSTALLED_KB="$(du -sk "${DEB_ROOT}" | awk '{print $1}')"
 cat > "${DEB_ROOT}/DEBIAN/control" <<EOF
@@ -222,20 +237,17 @@ sed \
   -e 's/${sanitizedProductName}/Dorabora/g' \
   "${ROOT_DIR}/desktop/packaging/postinst.sh" > "${DEB_ROOT}/DEBIAN/postinst"
 chmod 0755 "${DEB_ROOT}/DEBIAN/postinst"
-
 cp "${ROOT_DIR}/desktop/packaging/prerm.sh" "${DEB_ROOT}/DEBIAN/prerm"
 chmod 0755 "${DEB_ROOT}/DEBIAN/prerm"
 
-dpkg-deb --build --root-owner-group "${DEB_ROOT}" "${OUT_DIR}/Dorabora_${VERSION}_amd64.deb"
-
-echo "==> Staging portable AppImage Dorabora_${VERSION}_amd64.AppImage..."
 APPDIR="${WORK_DIR}/AppDir"
-mkdir -p "${APPDIR}/opt/Dorabora" "${APPDIR}/usr/bin"
-populate_opt_dorabora "${APPDIR}/opt/Dorabora"
+mkdir -p "${APPDIR}/opt" "${APPDIR}/usr/bin"
+# Hardlink the staged /opt/Dorabora tree into AppDir to avoid copying 700 MB twice on disk.
+cp -al "${DEB_ROOT}/opt/Dorabora" "${APPDIR}/opt/Dorabora"
 install -m 0755 "${ROOT_DIR}/target/release/dorabora_daemon" "${APPDIR}/usr/bin/dorabora_daemon"
 install -m 0755 "${ROOT_DIR}/target/release/dorabora_nmh" "${APPDIR}/usr/bin/dorabora_nmh"
 write_desktop_entry "${APPDIR}/dorabora.desktop" "dorabora %U"
-generate_icons "${APPDIR}/usr/share/icons/hicolor"
+copy_hicolor_icons "${APPDIR}/usr/share/icons/hicolor"
 cp "${APPDIR}/usr/share/icons/hicolor/256x256/apps/dorabora.png" "${APPDIR}/dorabora.png"
 ln -s "dorabora.png" "${APPDIR}/.DirIcon"
 
@@ -266,18 +278,16 @@ exec "${APPDIR}/opt/Dorabora/dorabora" "$@"
 APPRUN
 chmod 0755 "${APPDIR}/AppRun"
 
-TOOLS_DIR="${HOME}/.cache/dorabora/tools"
-APPIMAGETOOL="${TOOLS_DIR}/appimagetool-x86_64.AppImage"
-if [ ! -x "${APPIMAGETOOL}" ]; then
-  echo "==> Downloading official appimagetool..."
-  mkdir -p "${TOOLS_DIR}"
-  curl -fL --retry 3 \
-    "https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage" \
-    -o "${APPIMAGETOOL}"
-  chmod 0755 "${APPIMAGETOOL}"
-fi
+dpkg-deb -Zxz -z1 --threads-max=0 --build --root-owner-group \
+  "${DEB_ROOT}" "${OUT_DIR}/Dorabora_${VERSION}_amd64.deb" &
+PID_DEB=$!
 
-ARCH=x86_64 APPIMAGE_EXTRACT_AND_RUN=1 "${APPIMAGETOOL}" "${APPDIR}" "${OUT_DIR}/Dorabora_${VERSION}_amd64.AppImage"
+ARCH=x86_64 APPIMAGE_EXTRACT_AND_RUN=1 "${APPIMAGETOOL}" \
+  "${APPDIR}" "${OUT_DIR}/Dorabora_${VERSION}_amd64.AppImage" >/dev/null &
+PID_APPIMG=$!
+
+wait "${PID_DEB}"
+wait "${PID_APPIMG}"
 chmod 0755 "${OUT_DIR}/Dorabora_${VERSION}_amd64.AppImage"
 
 echo "Done. Packages written to ${OUT_DIR}:"

@@ -278,6 +278,7 @@ interface AndroidJsInterface {
   openDownloads(): void;
   setOverlayExpanded(expanded: boolean): void;
   setFloatingNavState?(activeSpace: string, visible: boolean): void;
+  setFloatingNavScrollHidden?(hidden: boolean): void;
   setThemeSurface?(surfaceHex: string, isDark: boolean): void;
   tabOpen(tabId: string, url: string): void;
   tabOpenIncognito?(tabId: string, url: string): void;

@@ -1,7 +1,6 @@
 name: android-check
 
-# Verifies Android Kotlin compilation + Release Lint Vital on pushes to main
-# so Kotlin/Gradle/Firebase dependency mismatches are caught before tagging a release.
+# Verifies Android Kotlin compilation + Release Lint Vital on pushes to main.
 on:
   workflow_dispatch:
   push:
@@ -23,6 +22,10 @@ concurrency:
   group: android-check-${{ github.ref }}
   cancel-in-progress: true
 
+env:
+  CARGO_INCREMENTAL: '0'
+  CARGO_PROFILE_DEV_DEBUG: '0'
+
 jobs:
   compile-android:
     runs-on: ubuntu-latest
@@ -35,6 +38,14 @@ jobs:
           java-version: '21'
 
       - uses: gradle/actions/setup-gradle@v4
+
+      - name: Cache Android SDK Platform 37
+        uses: actions/cache@v4
+        with:
+          path: |
+            ${{ env.ANDROID_HOME }}/platforms/android-37
+            ${{ env.ANDROID_HOME }}/build-tools/35.0.0
+          key: android-sdk-37-v1
 
       - name: Accept Android SDK licenses
         run: |

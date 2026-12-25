@@ -113,6 +113,11 @@ export class DoraboraAppElement extends LitElement implements InlineWebviewDrive
   private resizingDevtools = false;
   private resizingResponsive = false;
   private lastDevtoolsLayoutKey = '';
+  private pillScrollHidden = false;
+  private pillDownAcc = 0;
+  private pillUpAcc = 0;
+  private lastPillRouteKey = '';
+  private readonly lastScrollYByTarget = new WeakMap<EventTarget, number>();
 
   override createRenderRoot(): HTMLElement {
     return this;
@@ -122,9 +127,14 @@ export class DoraboraAppElement extends LitElement implements InlineWebviewDrive
     super.connectedCallback();
     this.store.attachInlineDriver(this);
     this.unsubscribeStore = this.store.subscribe(() => {
+      this.resetPillScrollOnRouteChange();
       this.syncTransparentRootAttribute();
       this.syncAndroidFloatingNav();
       this.requestUpdate();
+    });
+    this.addEventListener('scroll', this.handleCaptureScroll, {
+      capture: true,
+      passive: true,
     });
     window.addEventListener('keydown', this.handleGlobalKeyDown);
     window.addEventListener('mouseup', this.handleGlobalMouseUp);
@@ -144,6 +154,7 @@ export class DoraboraAppElement extends LitElement implements InlineWebviewDrive
 
   override disconnectedCallback(): void {
     super.disconnectedCallback();
+    this.removeEventListener('scroll', this.handleCaptureScroll, true);
     window.removeEventListener('keydown', this.handleGlobalKeyDown);
     window.removeEventListener('mouseup', this.handleGlobalMouseUp);
     window.removeEventListener('wheel', this.handleGlobalWheel);
@@ -170,7 +181,95 @@ export class DoraboraAppElement extends LitElement implements InlineWebviewDrive
   }
 
   private readonly handleHashChange = (): void => {
+    this.setPillScrollHidden(false);
     this.store.syncFromChromeHash();
+  };
+
+  private resetPillScrollOnRouteChange(): void {
+    const tab = this.store.activeTab;
+    const key = `${tab.id}|${tab.url}|${this.store.mobileActiveSpace}|${this.store.blockingTab}|${this.store.openedListId ?? ''}`;
+    if (key !== this.lastPillRouteKey) {
+      this.lastPillRouteKey = key;
+      this.pillDownAcc = 0;
+      this.pillUpAcc = 0;
+      this.setPillScrollHidden(false);
+    }
+  }
+
+  private setPillScrollHidden(hidden: boolean): void {
+    if (this.pillScrollHidden === hidden) return;
+    this.pillScrollHidden = hidden;
+    window.doraboraAndroid?.setFloatingNavScrollHidden?.(hidden);
+    if (this.store.hostInfo.chromeExtension) {
+      this.requestUpdate();
+    }
+  }
+
+  private readonly handleCaptureScroll = (ev: Event): void => {
+    const target = ev.target;
+    let rawY = 0;
+    let maxScroll = 0;
+    let keyObj: EventTarget = document;
+
+    if (
+      target === document ||
+      target === document.documentElement ||
+      target === document.body
+    ) {
+      const se = document.scrollingElement || document.documentElement;
+      if (!se) return;
+      rawY = window.scrollY ?? se.scrollTop ?? 0;
+      maxScroll = Math.max(0, se.scrollHeight - window.innerHeight);
+      keyObj = document;
+    } else if (target instanceof HTMLElement) {
+      if (
+        !target.classList.contains('cr-internal-page') &&
+        target.clientHeight < window.innerHeight * 0.45
+      ) {
+        return;
+      }
+      rawY = target.scrollTop;
+      maxScroll = Math.max(0, target.scrollHeight - target.clientHeight);
+      keyObj = target;
+    } else {
+      return;
+    }
+
+    if (maxScroll <= 32) {
+      this.pillDownAcc = 0;
+      this.pillUpAcc = 0;
+      this.setPillScrollHidden(false);
+      return;
+    }
+
+    const y = Math.max(0, Math.min(rawY, maxScroll));
+    const prevY = this.lastScrollYByTarget.get(keyObj);
+    this.lastScrollYByTarget.set(keyObj, y);
+    if (prevY === undefined) return;
+
+    const dy = y - prevY;
+    if (dy === 0) return;
+
+    if (y <= 24) {
+      this.pillDownAcc = 0;
+      this.pillUpAcc = 0;
+      this.setPillScrollHidden(false);
+      return;
+    }
+
+    if (dy > 0) {
+      this.pillDownAcc += dy;
+      this.pillUpAcc = 0;
+      if (y > 44 && this.pillDownAcc >= 20) {
+        this.setPillScrollHidden(true);
+      }
+    } else {
+      this.pillUpAcc += -dy;
+      this.pillDownAcc = 0;
+      if (this.pillUpAcc >= 10) {
+        this.setPillScrollHidden(false);
+      }
+    }
   };
 
   private syncAndroidFloatingNav(): void {
@@ -218,7 +317,9 @@ export class DoraboraAppElement extends LitElement implements InlineWebviewDrive
         : 'browser';
     return html`
       <nav
-        class="cr-floating-nav is-bottom-right"
+        class="cr-floating-nav is-bottom-right ${this.pillScrollHidden
+          ? 'is-scroll-hidden'
+          : ''}"
         aria-label="Primary"
       >
         <button

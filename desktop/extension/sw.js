@@ -18,8 +18,9 @@ const NATIVE_HOST = 'com.dorabora.daemon';
 const TICK_ALARM = 'dorabora_tick_alarm';
 const CLOUD_SYNC_ALARM = 'dorabora_cloud_sync_alarm';
 const REQUIRED_TERMS_VERSION = '2026-12-23';
-const DEFAULT_FIREBASE_API_KEY = 'AIzaSyCWe3EfNG9FKFwX6HoGTN1lsL6v3wei340';
+const FIREBASE_INIT_JSON_URL = 'https://dorabora.firebaseapp.com/__/firebase/init.json';
 const DEFAULT_CLOUD_API_URL = 'https://europe-west1-dorabora.cloudfunctions.net/api';
+let cachedFirebaseApiKey = '';
 const MAX_DNR_RULES = 4500;
 const MAX_FETCH_BYTES = 15 * 1024 * 1024;
 const FETCH_TIMEOUT_MS = 10_000;
@@ -342,14 +343,35 @@ async function broadcastCloudStatus() {
   return status;
 }
 
+async function resolveFirebaseWebApiKey() {
+  if (cachedFirebaseApiKey) return cachedFirebaseApiKey;
+  const { firebaseWebApiKey } = await chrome.storage.local.get('firebaseWebApiKey');
+  if (typeof firebaseWebApiKey === 'string' && firebaseWebApiKey.length >= 20) {
+    cachedFirebaseApiKey = firebaseWebApiKey;
+    return cachedFirebaseApiKey;
+  }
+  const res = await fetch(FIREBASE_INIT_JSON_URL, {
+    signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
+  });
+  const json = await res.json().catch(() => ({}));
+  const key = typeof json?.apiKey === 'string' ? json.apiKey.trim() : '';
+  if (!res.ok || key.length < 20) {
+    throw new Error(`Could not fetch Firebase Web config (${res.status})`);
+  }
+  cachedFirebaseApiKey = key;
+  await chrome.storage.local.set({ firebaseWebApiKey: key });
+  return key;
+}
+
 async function getFreshIdToken() {
   const { auth } = await getCloudState();
   if (!auth?.refreshToken || !auth?.uid) return null;
   if (auth.idToken && auth.expiresAtMs && Date.now() < auth.expiresAtMs) {
     return auth.idToken;
   }
+  const apiKey = await resolveFirebaseWebApiKey();
   const res = await fetch(
-    `https://securetoken.googleapis.com/v1/token?key=${encodeURIComponent(DEFAULT_FIREBASE_API_KEY)}`,
+    `https://securetoken.googleapis.com/v1/token?key=${encodeURIComponent(apiKey)}`,
     {
       method: 'POST',
       headers: { 'content-type': 'application/x-www-form-urlencoded' },

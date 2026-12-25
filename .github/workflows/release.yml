@@ -1,13 +1,16 @@
 name: release
 
-# Pushing a tag vN (e.g. git tag v13 && git push origin v13) builds, signs and publishes
-# the release Android APK bundling the shared Rust core and shared Lit Chrome Material 3 UI.
+# Pushing a tag vN (e.g. git tag v40 && git push origin v40) builds, signs and publishes
+# the release Android APK bundling GeckoView 162, shared Rust core, and shared Chrome Material 3 UI.
 on:
   push:
     tags: ['v*']
 
 permissions:
   contents: write
+
+env:
+  CARGO_INCREMENTAL: '0'
 
 jobs:
   release:
@@ -32,6 +35,14 @@ jobs:
           cache: pnpm
           cache-dependency-path: ui/pnpm-lock.yaml
 
+      - name: Cache Android SDK Platform 37
+        uses: actions/cache@v4
+        with:
+          path: |
+            ${{ env.ANDROID_HOME }}/platforms/android-37
+            ${{ env.ANDROID_HOME }}/build-tools/35.0.0
+          key: android-sdk-37-v1
+
       - name: Accept Android SDK licenses
         run: |
           sudo mkdir -p "${ANDROID_HOME}/licenses"
@@ -48,18 +59,22 @@ jobs:
         with:
           tool: cargo-ndk
 
-      - name: Build shared Lit Chrome UI for Android assets
+      - name: Parallel build of shared Lit UI and arm64 Rust NDK core
         env:
           VITE_SENTRY_DSN: ${{ secrets.SENTRY_DSN_ANDROID }}
         run: |
-          chmod +x scripts/build-ui.sh
-          pnpm --dir ui install --frozen-lockfile
-          ./scripts/build-ui.sh
-
-      - name: Build shared Rust core for Android (arm64-v8a release only)
-        run: |
-          chmod +x scripts/build-android-core.sh
-          ANDROID_ABIS="arm64-v8a" SKIP_UI_BUILD=1 ANDROID_NDK_HOME="${ANDROID_NDK_LATEST_HOME:-${ANDROID_NDK_HOME:-}}" ./scripts/build-android-core.sh
+          chmod +x scripts/build-ui.sh scripts/build-android-core.sh
+          (
+            pnpm --dir ui install --frozen-lockfile
+            ./scripts/build-ui.sh
+          ) &
+          PID_UI=$!
+          (
+            ANDROID_ABIS="arm64-v8a" SKIP_UI_BUILD=1 ANDROID_NDK_HOME="${ANDROID_NDK_LATEST_HOME:-${ANDROID_NDK_HOME:-}}" ./scripts/build-android-core.sh
+          ) &
+          PID_RUST=$!
+          wait "${PID_UI}"
+          wait "${PID_RUST}"
 
       - name: Decode and validate keystore (when secret is configured)
         env:
@@ -100,12 +115,12 @@ jobs:
             printf '%s' "${GS_B64}" | tr -d '[:space:]"'\''' | base64 --ignore-garbage -d > app/google-services.json
           fi
 
-      - name: Build signed APK (versionCode from tag)
+      - name: Build signed APK (versionCode from tag, lintVital already covered by android-check)
         env:
           SENTRY_DSN: ${{ secrets.SENTRY_DSN_ANDROID }}
         run: |
           chmod +x gradlew
-          ./gradlew assembleRelease -PversionCode=${GITHUB_REF_NAME#v}
+          ./gradlew assembleRelease -x lintVitalRelease -PversionCode=${GITHUB_REF_NAME#v}
 
       - name: Publish release
         uses: softprops/action-gh-release@v2

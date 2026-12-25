@@ -1,10 +1,8 @@
 /**
  * Injects the Material 3 Floating Navigation Pill in the bottom-right corner
- * of every web page at `document_start` (instant mount, zero late pop-in).
- *
- * Uses the exact same InterVar font, dimensions, and Warm Terracotta Light/Dark
- * tokens as `ui/src/theme/chrome.css` so there is zero visual mismatch between
- * web pages, New Tab, Blocking, and Settings.
+ * of every web page at `document_start` (instant mount, zero late pop-in),
+ * with Safari-style smooth hide on downward scroll and immediate reveal on
+ * upward scroll (always visible by default).
  */
 (() => {
   if (window.top !== window) return;
@@ -14,7 +12,6 @@
 
   const fontUrl = chrome.runtime.getURL('ui/fonts/inter_var.ttf');
 
-  // Inject @font-face at document level (Shadow DOM inherits @font-face from document).
   const ensureFontFace = () => {
     if (document.getElementById('dorabora-inter-font')) return;
     const f = document.createElement('style');
@@ -26,7 +23,7 @@
   const host = document.createElement('div');
   host.id = HOST_ID;
   host.style.cssText =
-    'all: initial !important; position: fixed !important; bottom: 14px !important; right: 18px !important; z-index: 2147483647 !important; pointer-events: auto !important;';
+    'all: initial !important; position: fixed !important; bottom: 12px !important; right: 16px !important; z-index: 2147483647 !important; pointer-events: none !important;';
 
   const shadow = host.attachShadow({ mode: 'closed' });
 
@@ -59,13 +56,25 @@
       box-sizing: border-box;
       display: inline-flex;
       align-items: center;
-      gap: 4px;
-      padding: 6px;
+      gap: 3px;
+      padding: 4px;
       border-radius: 9999px;
       background: var(--card-bg);
       border: 1px solid var(--border);
-      box-shadow: 0 6px 20px rgba(0, 0, 0, 0.28), 0 1px 3px rgba(0, 0, 0, 0.18);
+      box-shadow: 0 4px 16px rgba(0, 0, 0, 0.22), 0 1px 3px rgba(0, 0, 0, 0.14);
       font-family: 'DoraboraInter', system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+      pointer-events: auto;
+      transform: translateY(0);
+      opacity: 1;
+      transition:
+        transform 210ms cubic-bezier(0.2, 0, 0, 1),
+        opacity 170ms ease;
+      will-change: transform, opacity;
+    }
+    .pill.is-scroll-hidden:not(:focus-within) {
+      transform: translateY(calc(100% + 24px));
+      opacity: 0;
+      pointer-events: none;
     }
     .pill[hidden] {
       display: none;
@@ -76,13 +85,13 @@
       display: inline-flex;
       align-items: center;
       justify-content: center;
-      gap: 8px;
-      min-height: 40px;
-      min-width: 40px;
-      padding: 0 16px;
+      gap: 6px;
+      min-height: 36px;
+      min-width: 36px;
+      padding: 0 13px;
       border-radius: 9999px;
       font-family: 'DoraboraInter', system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
-      font-size: 13px;
+      font-size: 12.5px;
       line-height: 1;
       font-weight: 500;
       color: var(--text-secondary);
@@ -105,13 +114,16 @@
       font-weight: 600;
     }
     svg {
-      width: 18px;
-      height: 18px;
+      width: 16px;
+      height: 16px;
       fill: currentColor;
       flex-shrink: 0;
     }
     @media (prefers-reduced-motion: reduce) {
-      button { transition: none; }
+      .pill,
+      button {
+        transition: none;
+      }
     }
   `;
 
@@ -165,7 +177,6 @@
     host.setAttribute('data-scheme', resolved);
   };
 
-  // Immediate synchronous system-scheme default before async storage resolves.
   applyScheme(null);
   chrome.storage.local
     .get('resolvedScheme')
@@ -181,6 +192,89 @@
       .get('resolvedScheme')
       .then(({ resolvedScheme }) => applyScheme(resolvedScheme))
       .catch(() => applyScheme(null));
+  });
+
+  // Safari-style scroll-direction visibility: always visible by default and near top,
+  // hides smoothly on downward scroll, reappears immediately on upward scroll.
+  let scrollHidden = false;
+  let downAcc = 0;
+  let upAcc = 0;
+  const lastYByTarget = new WeakMap();
+
+  const setScrollHidden = (hidden) => {
+    if (scrollHidden === hidden) return;
+    scrollHidden = hidden;
+    nav.classList.toggle('is-scroll-hidden', hidden);
+  };
+
+  const handleScroll = (ev) => {
+    const target = ev.target;
+    let rawY = 0;
+    let maxScroll = 0;
+    let keyObj = document;
+
+    if (
+      target === document ||
+      target === document.documentElement ||
+      target === document.body
+    ) {
+      const se = document.scrollingElement || document.documentElement;
+      if (!se) return;
+      rawY = window.scrollY ?? se.scrollTop ?? 0;
+      maxScroll = Math.max(0, se.scrollHeight - window.innerHeight);
+      keyObj = document;
+    } else if (target instanceof HTMLElement) {
+      // Ignore small nested scrollers (dropdowns, code blocks, chat inputs).
+      if (target.clientHeight < window.innerHeight * 0.45) return;
+      rawY = target.scrollTop;
+      maxScroll = Math.max(0, target.scrollHeight - target.clientHeight);
+      keyObj = target;
+    } else {
+      return;
+    }
+
+    if (maxScroll <= 32) {
+      downAcc = 0;
+      upAcc = 0;
+      setScrollHidden(false);
+      return;
+    }
+
+    const y = Math.max(0, Math.min(rawY, maxScroll));
+    const prevY = lastYByTarget.get(keyObj);
+    lastYByTarget.set(keyObj, y);
+    if (prevY === undefined) return;
+
+    const dy = y - prevY;
+    if (dy === 0) return;
+
+    if (y <= 24) {
+      downAcc = 0;
+      upAcc = 0;
+      setScrollHidden(false);
+      return;
+    }
+
+    if (dy > 0) {
+      downAcc += dy;
+      upAcc = 0;
+      if (y > 44 && downAcc >= 20) {
+        setScrollHidden(true);
+      }
+    } else {
+      upAcc += -dy;
+      downAcc = 0;
+      if (upAcc >= 10) {
+        setScrollHidden(false);
+      }
+    }
+  };
+
+  window.addEventListener('scroll', handleScroll, { capture: true, passive: true });
+  window.addEventListener('pageshow', () => {
+    downAcc = 0;
+    upAcc = 0;
+    setScrollHidden(false);
   });
 
   const mount = () => {

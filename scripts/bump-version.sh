@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Single source of truth for bumping Desktop/Extension semver + Android versionCode together.
 # Usage: ./scripts/bump-version.sh <desktop-semver> <android-version-code>
-# Example: ./scripts/bump-version.sh 0.8.6 39
+# Example: ./scripts/bump-version.sh 0.8.7 40
 set -euo pipefail
 
 if [ "$#" -ne 2 ]; then
@@ -31,7 +31,6 @@ semver = sys.argv[2]
 vcode = sys.argv[3]
 
 for rel in (
-    "desktop/app/package.json",
     "desktop/extension/manifest.json",
     "desktop/chromium/theme/manifest.json",
     "app/src/main/assets/gecko_extension/manifest.json",

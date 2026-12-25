@@ -9,7 +9,7 @@
 .externalNativeBuild/
 .cxx/
 
-# Rust / Shared Lit UI / Desktop (Electron + Daemon) / Generated Android artifacts
+# Rust / Shared Lit UI / Pure Chromium Desktop / Generated Android artifacts
 /target/
 /core-ffi/generated/
 /app/src/main/jniLibs/
@@ -18,9 +18,7 @@
 /ui/node_modules/
 /ui/dist/
 /ui/.vite/
-/desktop/app/node_modules/
-/desktop/app/dist/
-/desktop/app/release/
+/desktop/release/
 /desktop/extension/ui/
 /desktop/extension/icons/
 /desktop/extension/cosmetics_rules.js

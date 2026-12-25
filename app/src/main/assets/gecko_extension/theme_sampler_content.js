@@ -1,7 +1,8 @@
 /**
  * Samples the active web page's bottom backdrop color (`#RRGGBB`) for Android
- * edge-to-edge gesture bar tinting (authentic Google Chrome Android feel).
- * Skips Google Auth pages and strictly validates outgoing hex strings.
+ * edge-to-edge gesture bar tinting, and reports inner SPA scroll direction for
+ * Safari-style bottom pill auto-hide.
+ * Skips Google Auth pages and strictly validates outgoing messages.
  */
 (() => {
   if (window.top !== window) return;
@@ -111,6 +112,21 @@
     } catch {}
   }
 
+  let pillHidden = false;
+  let downAcc = 0;
+  let upAcc = 0;
+  const lastYByEl = new WeakMap();
+
+  function setPillHidden(hidden) {
+    if (pillHidden === hidden) return;
+    pillHidden = hidden;
+    try {
+      browser.runtime
+        .sendNativeMessage(NATIVE_APP, { type: 'pill_scroll', hidden })
+        .catch(() => {});
+    } catch {}
+  }
+
   window.addEventListener('DOMContentLoaded', () => {
     reportSample();
     setTimeout(reportSample, 350);
@@ -119,13 +135,49 @@
   window.addEventListener('load', reportSample);
   window.addEventListener(
     'scroll',
-    () => {
+    (ev) => {
       const now = Date.now();
       if (now - lastSampleAt >= 450) {
         lastSampleAt = now;
         reportSample();
       }
+      // Handle inner SPA scroll containers (document scrolling is already tracked at 120Hz by GeckoSession.ScrollDelegate).
+      const target = ev.target;
+      if (!(target instanceof HTMLElement)) return;
+      if (
+        target === document.documentElement ||
+        target === document.body ||
+        target.clientHeight < window.innerHeight * 0.45
+      ) {
+        return;
+      }
+      const maxScroll = Math.max(0, target.scrollHeight - target.clientHeight);
+      if (maxScroll <= 32) {
+        downAcc = 0;
+        upAcc = 0;
+        setPillHidden(false);
+        return;
+      }
+      const y = Math.max(0, Math.min(target.scrollTop, maxScroll));
+      const prev = lastYByEl.get(target);
+      lastYByEl.set(target, y);
+      if (prev === undefined) return;
+      const dy = y - prev;
+      if (dy === 0) return;
+      if (y <= 24) {
+        downAcc = 0;
+        upAcc = 0;
+        setPillHidden(false);
+      } else if (dy > 0) {
+        downAcc += dy;
+        upAcc = 0;
+        if (y > 44 && downAcc >= 20) setPillHidden(true);
+      } else {
+        upAcc += -dy;
+        downAcc = 0;
+        if (upAcc >= 10) setPillHidden(false);
+      }
     },
-    { passive: true },
+    { capture: true, passive: true },
   );
 })();

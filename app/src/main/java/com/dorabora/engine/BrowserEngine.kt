@@ -63,6 +63,7 @@ interface TabSessionCallbacks {
     fun onDownloadStarted(url: String, fileName: String)
     fun onFullscreenChanged(fullscreen: Boolean)
     fun onBottomColorChanged(tabId: String, color: Int)
+    fun onScrollPillHiddenChanged(tabId: String, hidden: Boolean)
     fun onCloseTabRequested(tabId: String)
 }
 

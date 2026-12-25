@@ -72,6 +72,10 @@ internal class GeckoTabSession(
     private var canGoBackState: Boolean = false
     private var canGoForwardState: Boolean = false
     private var currentScrollY: Int = 0
+    private var scrollDownAccPx: Int = 0
+    private var scrollUpAccPx: Int = 0
+    private var scrollPillHidden: Boolean = false
+    private val density: Float = activityContext.resources.displayMetrics.density.coerceAtLeast(1f)
     private var lastFindQuery: String = ""
     private var closed: Boolean = false
 
@@ -117,15 +121,25 @@ internal class GeckoTabSession(
                     sender: WebExtension.MessageSender,
                 ): GeckoResult<Any>? {
                     val obj = message as? JSONObject ?: return null
-                    if (obj.optString("type") == "bottom_color") {
-                        val hex = obj.optString("hex").trim()
-                        if (HEX_COLOR_REGEX.matches(hex)) {
-                            runCatching { Color.parseColor(hex) }.onSuccess { parsed ->
-                                mainHandler.post {
-                                    if (!closed && bottomBarColor != parsed) {
-                                        bottomBarColor = parsed
-                                        callbacks.onBottomColorChanged(tabId, parsed)
+                    when (obj.optString("type")) {
+                        "bottom_color" -> {
+                            val hex = obj.optString("hex").trim()
+                            if (HEX_COLOR_REGEX.matches(hex)) {
+                                runCatching { Color.parseColor(hex) }.onSuccess { parsed ->
+                                    mainHandler.post {
+                                        if (!closed && bottomBarColor != parsed) {
+                                            bottomBarColor = parsed
+                                            callbacks.onBottomColorChanged(tabId, parsed)
+                                        }
                                     }
+                                }
+                            }
+                        }
+                        "pill_scroll" -> {
+                            val hidden = obj.optBoolean("hidden", false)
+                            mainHandler.post {
+                                if (!closed) {
+                                    emitScrollPillHidden(hidden)
                                 }
                             }
                         }
@@ -140,7 +154,30 @@ internal class GeckoTabSession(
     private fun installDelegates() {
         session.scrollDelegate = object : GeckoSession.ScrollDelegate {
             override fun onScrollChanged(session: GeckoSession, scrollX: Int, scrollY: Int) {
-                currentScrollY = scrollY.coerceAtLeast(0)
+                val nextY = scrollY.coerceAtLeast(0)
+                val dy = nextY - currentScrollY
+                currentScrollY = nextY
+
+                val topThresholdPx = (24f * density).toInt()
+                if (nextY <= topThresholdPx) {
+                    scrollDownAccPx = 0
+                    scrollUpAccPx = 0
+                    emitScrollPillHidden(false)
+                    return
+                }
+                if (dy > 0) {
+                    scrollDownAccPx += dy
+                    scrollUpAccPx = 0
+                    if (nextY > (44f * density).toInt() && scrollDownAccPx >= (20f * density).toInt()) {
+                        emitScrollPillHidden(true)
+                    }
+                } else if (dy < 0) {
+                    scrollUpAccPx += -dy
+                    scrollDownAccPx = 0
+                    if (scrollUpAccPx >= (10f * density).toInt()) {
+                        emitScrollPillHidden(false)
+                    }
+                }
             }
         }
 
@@ -273,6 +310,7 @@ internal class GeckoTabSession(
                     return
                 }
                 currentUrl = loc
+                resetScrollPillState()
                 if (incognito) {
                     originOf(loc).takeIf { it.isNotEmpty() }?.let { host.recordIncognitoOrigin(it) }
                 } else if (isHttpUrl(loc)) {
@@ -340,6 +378,7 @@ internal class GeckoTabSession(
                     return
                 }
                 currentUrl = url
+                resetScrollPillState()
                 callbacks.onTabStatePatch(
                     TabStatePatch(
                         tabId = tabId,
@@ -1108,6 +1147,19 @@ internal class GeckoTabSession(
     override fun exitFullScreen() {
         if (closed) return
         runCatching { session.exitFullScreen() }
+    }
+
+    private fun emitScrollPillHidden(hidden: Boolean) {
+        if (scrollPillHidden == hidden) return
+        scrollPillHidden = hidden
+        callbacks.onScrollPillHiddenChanged(tabId, hidden)
+    }
+
+    private fun resetScrollPillState() {
+        currentScrollY = 0
+        scrollDownAccPx = 0
+        scrollUpAccPx = 0
+        emitScrollPillHidden(false)
     }
 
     override fun close() {

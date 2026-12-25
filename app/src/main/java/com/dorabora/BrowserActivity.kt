@@ -18,6 +18,7 @@ import android.os.Bundle
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
+import android.view.animation.DecelerateInterpolator
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
@@ -72,6 +73,7 @@ class BrowserActivity : ComponentActivity() {
     private val floatingNavItems = LinkedHashMap<String, Triple<LinearLayout, ImageView, TextView>>()
     private var floatingNavActiveSpace: String = "browser"
     private var floatingNavAllowedByUi: Boolean = true
+    private var floatingNavHiddenByScroll: Boolean = false
 
     private val tabs = LinkedHashMap<String, EngineTabSession>()
     internal val allowedInsecureHosts: MutableSet<String> = ConcurrentHashMap.newKeySet()
@@ -185,6 +187,14 @@ class BrowserActivity : ComponentActivity() {
         override fun onBottomColorChanged(tabId: String, color: Int) {
             if (tabId == activeNativeTabId) {
                 syncSystemBarsBackdrop()
+            }
+        }
+
+        override fun onScrollPillHiddenChanged(tabId: String, hidden: Boolean) {
+            if (tabId == activeNativeTabId && floatingNavActiveSpace == "browser") {
+                runOnUiThread {
+                    setFloatingNavScrollHidden(hidden)
+                }
             }
         }
 
@@ -521,7 +531,7 @@ class BrowserActivity : ComponentActivity() {
         uiWebView.visibility = if (isHtmlFullscreen) View.GONE else View.VISIBLE
 
         if (::floatingNavPill.isInitialized) {
-            val navBottomMargin = dp(14) + gestureBottomInsetPx
+            val navBottomMargin = dp(10) + gestureBottomInsetPx
             val navLp = floatingNavPill.layoutParams as FrameLayout.LayoutParams
             if (navLp.bottomMargin != navBottomMargin) {
                 navLp.bottomMargin = navBottomMargin
@@ -535,7 +545,7 @@ class BrowserActivity : ComponentActivity() {
         (value * resources.displayMetrics.density).roundToInt()
 
     private fun createVectorPathDrawable(svgPathData: String, tintColor: Int): Drawable {
-        val sizePx = dp(18).coerceAtLeast(18)
+        val sizePx = dp(16).coerceAtLeast(16)
         val bmp = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bmp)
         val scale = sizePx / 24f
@@ -553,8 +563,8 @@ class BrowserActivity : ComponentActivity() {
         val pill = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(6), dp(6), dp(6), dp(6))
-            elevation = dp(8).toFloat()
+            setPadding(dp(4), dp(4), dp(4), dp(4))
+            elevation = dp(6).toFloat()
             visibility = View.GONE
         }
 
@@ -578,20 +588,20 @@ class BrowserActivity : ComponentActivity() {
             }
             val labelView = TextView(this).apply {
                 text = label
-                textSize = 13f
+                textSize = 12.5f
                 includeFontPadding = false
-                setPadding(dp(7), 0, 0, 0)
+                setPadding(dp(6), 0, 0, 0)
             }
             val itemLayout = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER
-                minimumHeight = dp(44)
-                minimumWidth = dp(44)
-                setPadding(dp(15), 0, dp(15), 0)
+                minimumHeight = dp(38)
+                minimumWidth = dp(38)
+                setPadding(dp(13), 0, dp(13), 0)
                 isClickable = true
                 isFocusable = true
                 contentDescription = label
-                addView(iconView, LinearLayout.LayoutParams(dp(18), dp(18)))
+                addView(iconView, LinearLayout.LayoutParams(dp(16), dp(16)))
                 addView(
                     labelView,
                     LinearLayout.LayoutParams(
@@ -609,9 +619,9 @@ class BrowserActivity : ComponentActivity() {
             }
             val itemLp = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
-                dp(44),
+                dp(38),
             ).apply {
-                if (idx > 0) marginStart = dp(4)
+                if (idx > 0) marginStart = dp(3)
             }
             pill.addView(itemLayout, itemLp)
             floatingNavItems[spaceId] = Triple(itemLayout, iconView, labelView)
@@ -664,7 +674,43 @@ class BrowserActivity : ComponentActivity() {
                 !isHtmlFullscreen &&
                 imeBottomInsetPx == 0 &&
                 floatingNavAllowedByUi
+        val wasVisible = floatingNavPill.visibility == View.VISIBLE
         floatingNavPill.visibility = if (shouldShow) View.VISIBLE else View.GONE
+        if (shouldShow && !wasVisible) {
+            applyFloatingNavScrollTransform(animate = false)
+        }
+    }
+
+    internal fun setFloatingNavScrollHidden(hidden: Boolean) {
+        if (floatingNavHiddenByScroll == hidden) return
+        floatingNavHiddenByScroll = hidden
+        applyFloatingNavScrollTransform(animate = true)
+    }
+
+    private fun applyFloatingNavScrollTransform(animate: Boolean) {
+        if (!::floatingNavPill.isInitialized) return
+        val targetTranslationY = if (floatingNavHiddenByScroll) {
+            val h = floatingNavPill.height.takeIf { it > 0 } ?: dp(48)
+            (h + dp(24) + gestureBottomInsetPx).toFloat()
+        } else {
+            0f
+        }
+        val targetAlpha = if (floatingNavHiddenByScroll) 0f else 1f
+        for ((_, views) in floatingNavItems) {
+            views.first.isClickable = !floatingNavHiddenByScroll
+        }
+        floatingNavPill.animate().cancel()
+        if (animate && floatingNavPill.visibility == View.VISIBLE) {
+            floatingNavPill.animate()
+                .translationY(targetTranslationY)
+                .alpha(targetAlpha)
+                .setDuration(200L)
+                .setInterpolator(DecelerateInterpolator(1.6f))
+                .start()
+        } else {
+            floatingNavPill.translationY = targetTranslationY
+            floatingNavPill.alpha = targetAlpha
+        }
     }
 
     internal fun updateFloatingNavState(activeSpace: String, visible: Boolean) {
@@ -677,6 +723,7 @@ class BrowserActivity : ComponentActivity() {
         floatingNavActiveSpace = normalized
         floatingNavAllowedByUi = visible
         if (spaceChanged) {
+            setFloatingNavScrollHidden(false)
             styleFloatingNavPill()
         }
         updateFloatingNavVisibility()
@@ -785,6 +832,7 @@ class BrowserActivity : ComponentActivity() {
         }
         tab.loadUrl(url)
         if (activeNativeTabId == tabId) {
+            setFloatingNavScrollHidden(false)
             attachActiveTabView(tab)
             tab.setActive(true)
         }
@@ -966,6 +1014,7 @@ class BrowserActivity : ComponentActivity() {
             activeNativeTabId?.let { prev -> tabs[prev]?.setActive(false) }
         }
         activeNativeTabId = tabId
+        setFloatingNavScrollHidden(false)
         val tab = tabs[tabId]
         if (tab != null) {
             attachActiveTabView(tab)
@@ -982,6 +1031,7 @@ class BrowserActivity : ComponentActivity() {
         exitHtmlFullscreen()
         activeNativeTabId?.let { prev -> tabs[prev]?.setActive(false) }
         activeNativeTabId = null
+        setFloatingNavScrollHidden(false)
         contentContainer.removeAllViews()
         contentContainer.visibility = View.INVISIBLE
         syncSystemBarsBackdrop()
