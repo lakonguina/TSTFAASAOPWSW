@@ -61,26 +61,6 @@ export function formatPermissionLabel(permission: string): string {
     : 'Permission';
 }
 
-/** Formats the concise Omnibox chip prompt for any known or future permission. */
-export function formatPermissionPromptQuestion(permission: string): string {
-  switch (permission) {
-    case 'popups':
-      return 'Popup blocked';
-    case 'geolocation':
-      return 'Use location?';
-    case 'media':
-      return 'Use camera/mic?';
-    case 'notifications':
-      return 'Allow notifications?';
-    case 'clipboard-read':
-      return 'Read clipboard?';
-    case 'storage-access':
-      return 'Allow embedded sign-in?';
-    default:
-      return `Allow ${formatPermissionLabel(permission).toLowerCase()}?`;
-  }
-}
-
 /** Returns the internal page kind when `url` is a `dorabora://` URI, else `null`. */
 export function parseInternalPage(url: string): InternalPageKind | null {
   const trimmed = url.trim().toLowerCase();

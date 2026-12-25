@@ -1,27 +1,25 @@
 /**
- * @fileoverview Platform-tailored Chrome Bars:
- * - Desktop: Chrome Tab Strip (audio/mute button, pinned tabs, drag-reorder,
- *   drag-out tear-off to new window, right-click tab menu) + Desktop Toolbar.
- * - Android: Authentic Chrome Android Toolbar (Home button, domain pill Omnibox
- *   with inline clear, rounded-square tab counter, thumb-sized `⋮` menu with
- *   5-icon top action bar & Desktop-site checkbox, and 2-column Tab Switcher).
+ * @fileoverview Authentic Google Chrome Android Material 3 Bars & Overlays:
+ * - Toolbar: Home button, domain pill Omnibox with favicon preview & Paste & go,
+ *   New Tab `+` button, rounded-square tab counter, and `⋮` menu trigger.
+ * - App Menu: 5-icon top action bar (Forward hold-for-history, Bookmark, Page
+ *   info, Share, Reload), Desktop-site checkbox, and Chrome utilities.
+ * - Overlays: Find-in-page bar, 2-column Mobile Tab Grid, and Nav History stack.
  */
 
 import {html, nothing, type TemplateResult} from 'lit';
 
 import {CHROME_ICONS} from '../icons/chrome_icons.ts';
-import type {BrowserTab, OmniboxSuggestion, Snapshot} from '../model/types.ts';
+import type {OmniboxSuggestion, Snapshot} from '../model/types.ts';
 import type {StoreController} from '../state/store_controller.ts';
 import {domainRemainingQuotaSeconds} from '../utils/format.ts';
 import {
-  ACTIVITY_URL,
   BLOCKING_URL,
   BOOKMARKS_URL,
   defaultTitleForUrl,
   displayOmniboxUrl,
   DOWNLOADS_URL,
   faviconUrl,
-  formatPermissionPromptQuestion,
   HISTORY_URL,
   hostOf,
   isHttpUrl,
@@ -40,456 +38,9 @@ function clearNavHoldTimer(): void {
   }
 }
 
-const TAB_DRAG_MIME = 'application/x-dorabora-tab';
-
-interface CrossWindowTabPayload {
-  readonly sourceWindowToken: string;
-  readonly tabId: string;
-  readonly url: string;
-  readonly title?: string;
-  readonly pinned?: boolean;
-  readonly incognito?: boolean;
-}
-
-function readCrossWindowTabPayload(
-  dt: DataTransfer | null,
-): CrossWindowTabPayload | null {
-  if (!dt) return null;
-  const raw = dt.getData(TAB_DRAG_MIME);
-  if (!raw) return null;
-  try {
-    const parsed = JSON.parse(raw) as Partial<CrossWindowTabPayload>;
-    if (
-      typeof parsed.sourceWindowToken === 'string' &&
-      typeof parsed.tabId === 'string' &&
-      typeof parsed.url === 'string'
-    ) {
-      return parsed as CrossWindowTabPayload;
-    }
-  } catch {}
-  return null;
-}
-
-async function handleCrossWindowTabDrop(
-  store: StoreController,
-  e: DragEvent,
-  beforeTabId?: string,
-): Promise<void> {
-  const direct = readCrossWindowTabPayload(e.dataTransfer);
-  if (direct && direct.sourceWindowToken !== store.windowToken) {
-    e.preventDefault();
-    e.stopPropagation();
-    await store.acceptDroppedTab(direct, beforeTabId);
-    return;
-  }
-  if (store.draggingTabId !== null) {
-    return;
-  }
-  const plainUrl = (
-    e.dataTransfer?.getData('text/uri-list') ||
-    e.dataTransfer?.getData('text/plain') ||
-    ''
-  )
-    .split('\n')[0]
-    .trim();
-  const claimed = await store.bridge.claimDraggedTab(plainUrl);
-  if (claimed && claimed.sourceWindowToken !== store.windowToken) {
-    e.preventDefault();
-    e.stopPropagation();
-    await store.acceptDroppedTab(claimed, beforeTabId);
-  }
-}
-
-export function renderDesktopTabStrip(store: StoreController): TemplateResult {
-  return html`
-    <div
-      class="cr-tabstrip"
-      @dblclick=${(e: MouseEvent) => {
-        if (e.target === e.currentTarget) {
-          void store.bridge.windowToggleMaximize();
-        }
-      }}
-      @dragover=${(e: DragEvent) => {
-        const types = e.dataTransfer?.types;
-        if (
-          store.draggingTabId === null ||
-          (types &&
-            (types.includes(TAB_DRAG_MIME) ||
-              types.includes('text/plain') ||
-              types.includes('text/uri-list')))
-        ) {
-          e.preventDefault();
-          if (e.dataTransfer) {
-            e.dataTransfer.dropEffect = 'move';
-          }
-        }
-      }}
-      @drop=${(e: DragEvent) => {
-        void handleCrossWindowTabDrop(store, e);
-      }}
-    >
-      <div
-        class="cr-tabs-scroll"
-        role="tablist"
-        @wheel=${(e: WheelEvent) => {
-          if (!e.ctrlKey && !e.metaKey && Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
-            (e.currentTarget as HTMLElement).scrollLeft += e.deltaY;
-          }
-        }}
-      >
-        ${store.tabs.map((tab) => renderDesktopTab(store, tab))}
-        <button
-          type="button"
-          class="cr-newtab-btn"
-          title="New tab (Ctrl+T)"
-          @mousedown=${(e: MouseEvent) => {
-            if (e.button === 0) {
-              // Prevent button click from stealing focus from the auto-focused Omnibox.
-              e.preventDefault();
-            }
-          }}
-          @click=${() => void store.openTab(NEW_TAB_URL, true)}
-        >
-          ${CHROME_ICONS.add}
-        </button>
-      </div>
-
-      <div class="cr-window-controls">
-        ${store.hostInfo.isDev
-          ? html`
-              <button
-                type="button"
-                class="cr-dev-badge"
-                title="Open developer test tools"
-                @click=${() => store.openSettingsTab('dev')}
-              >
-                ${CHROME_ICONS.bug}
-                <span>
-                  ${store.hostInfo.devSystemDaemon
-                    ? 'DEV · Real'
-                    : 'DEV · ≤30s'}
-                </span>
-              </button>
-            `
-          : nothing}
-        <button
-          type="button"
-          class="cr-win-btn"
-          title="Minimize"
-          @click=${() => void store.bridge.windowMinimize()}
-        >
-          ${CHROME_ICONS.minimize}
-        </button>
-        <button
-          type="button"
-          class="cr-win-btn"
-          title="Maximize"
-          @click=${() => void store.bridge.windowToggleMaximize()}
-        >
-          ${CHROME_ICONS.maximize}
-        </button>
-        <button
-          type="button"
-          class="cr-win-btn close"
-          title="Close"
-          @click=${() => void store.bridge.windowClose()}
-        >
-          ${CHROME_ICONS.close}
-        </button>
-      </div>
-    </div>
-  `;
-}
-
-function renderDesktopTab(
-  store: StoreController,
-  tab: BrowserTab,
-): TemplateResult {
-  const isActive = tab.id === store.activeTabId;
-  const internal = parseInternalPage(tab.url);
-  const showAudio = tab.audible || tab.muted;
-
-  let iconNode: TemplateResult;
-  if (tab.loading) {
-    iconNode = html`<span class="cr-spinner"></span>`;
-  } else if (tab.incognito && internal === null) {
-    iconNode = html`<span class="cr-tab-icon">${CHROME_ICONS.incognito}</span>`;
-  } else if (tab.incognito && internal === 'newtab') {
-    iconNode = html`<span class="cr-tab-icon">${CHROME_ICONS.incognito}</span>`;
-  } else if (internal === 'blocking') {
-    iconNode = html`<span class="cr-tab-icon">${CHROME_ICONS.shield}</span>`;
-  } else if (internal === 'activity') {
-    iconNode = html`<span class="cr-tab-icon">${CHROME_ICONS.schedule}</span>`;
-  } else if (internal === 'bookmarks') {
-    iconNode = html`<span class="cr-tab-icon">${CHROME_ICONS.bookmarks}</span>`;
-  } else if (internal === 'history') {
-    iconNode = html`<span class="cr-tab-icon">${CHROME_ICONS.history}</span>`;
-  } else if (internal === 'downloads') {
-    iconNode = html`<span class="cr-tab-icon">${CHROME_ICONS.download}</span>`;
-  } else if (internal === 'settings') {
-    iconNode = html`<span class="cr-tab-icon">${CHROME_ICONS.settings}</span>`;
-  } else if (internal === 'newtab') {
-    iconNode = html`<span class="cr-tab-icon">${CHROME_ICONS.globe}</span>`;
-  } else if (/^view-source:/i.test(tab.url)) {
-    iconNode = html`<span class="cr-tab-icon">${CHROME_ICONS.code}</span>`;
-  } else if (/^file:\/\//i.test(tab.url)) {
-    iconNode = html`<span class="cr-tab-icon">${CHROME_ICONS.folder}</span>`;
-  } else {
-    iconNode = html`<img
-      class="cr-tab-favicon"
-      src=${faviconUrl(tab.url)}
-      referrerpolicy="no-referrer"
-      alt=""
-    />`;
-  }
-
-  return html`
-    <div
-      class="cr-tab ${isActive ? 'active' : ''} ${tab.pinned
-        ? 'pinned'
-        : ''} ${tab.incognito ? 'is-incognito' : ''}"
-      role="tab"
-      draggable="true"
-      aria-selected=${String(isActive)}
-      title=${tab.title}
-      @click=${() => store.selectTab(tab.id)}
-      @contextmenu=${(e: MouseEvent) => {
-        e.preventDefault();
-        e.stopPropagation();
-        store.openTabContextMenu(tab.id, e.clientX, e.clientY);
-      }}
-      @auxclick=${(e: MouseEvent) => {
-        if (e.button === 1) {
-          e.preventDefault();
-          store.closeTab(tab.id);
-        }
-      }}
-      @dragstart=${(e: DragEvent) => {
-        store.draggingTabId = tab.id;
-        const payload: CrossWindowTabPayload = {
-          sourceWindowToken: store.windowToken,
-          tabId: tab.id,
-          url: tab.url,
-          title: tab.title,
-          pinned: tab.pinned,
-          incognito: tab.incognito,
-        };
-        store.bridge.notifyTabDragStart({
-          sourceWindowToken: payload.sourceWindowToken,
-          tabId: payload.tabId,
-          url: payload.url,
-          title: tab.title,
-          pinned: tab.pinned,
-          incognito: tab.incognito,
-          tabCount: store.tabs.length,
-        });
-        if (e.dataTransfer) {
-          e.dataTransfer.effectAllowed = 'move';
-          e.dataTransfer.setData('text/plain', tab.url);
-          e.dataTransfer.setData(TAB_DRAG_MIME, JSON.stringify(payload));
-        }
-      }}
-      @dragover=${(e: DragEvent) => {
-        e.preventDefault();
-        if (e.dataTransfer) {
-          e.dataTransfer.dropEffect = 'move';
-        }
-        if (store.draggingTabId && store.draggingTabId !== tab.id) {
-          store.moveTab(store.draggingTabId, tab.id);
-        }
-      }}
-      @drop=${(e: DragEvent) => {
-        void handleCrossWindowTabDrop(store, e, tab.id);
-      }}
-      @dragend=${(e: DragEvent) => {
-        const draggedId = store.draggingTabId;
-        store.draggingTabId = null;
-        if (!draggedId) return;
-        // If dropped onto another Dorabora window, `dropEffect` is 'move' (not 'none') and
-        // `onTabTransferredOut` removes the tab (auto-closing a 1-tab window). Never duplicate.
-        if (e.dataTransfer && e.dataTransfer.dropEffect !== 'none') {
-          return;
-        }
-        const sx = e.screenX;
-        const sy = e.screenY;
-        const cy = e.clientY;
-        const winLeft = window.screenX;
-        const winTop = window.screenY;
-        const winRight = winLeft + window.outerWidth;
-        const winBottom = winTop + window.outerHeight;
-        const outsideWindow =
-          sx < winLeft - 48 ||
-          sx > winRight + 48 ||
-          sy < winTop - 48 ||
-          sy > winBottom + 48;
-        const tornBelowTabstrip = cy > 156;
-        if ((outsideWindow || tornBelowTabstrip) && (sx !== 0 || sy !== 0)) {
-          window.setTimeout(() => {
-            if (
-              !store.wasTabTransferredOut(draggedId) &&
-              store.tabs.length > 1 &&
-              store.tabs.some((t) => t.id === draggedId)
-            ) {
-              store.detachTabToNewWindow(draggedId, sx, sy);
-            }
-          }, 80);
-        }
-      }}
-    >
-      ${iconNode}
-      ${tab.incognito && internal !== 'newtab' && !tab.pinned
-        ? html`<span class="cr-tab-incog-dot" title="Incognito tab"
-            >${CHROME_ICONS.incognito}</span
-          >`
-        : nothing}
-      ${!tab.pinned
-        ? html`<span class="cr-tab-title">${tab.title}</span>`
-        : nothing}
-
-      ${showAudio
-        ? html`
-            <button
-              type="button"
-              class="cr-tab-audio ${tab.muted ? 'is-muted' : ''}"
-              title=${tab.muted
-                ? 'Unmute tab (Ctrl+M)'
-                : 'Mute tab (Ctrl+M)'}
-              @click=${(e: MouseEvent) => {
-                e.stopPropagation();
-                store.toggleTabMuted(tab.id);
-              }}
-            >
-              ${tab.muted ? CHROME_ICONS.volumeOff : CHROME_ICONS.volumeUp}
-            </button>
-          `
-        : nothing}
-
-      ${!tab.pinned
-        ? html`
-            <button
-              type="button"
-              class="cr-tab-close"
-              title="Close tab (Ctrl+W)"
-              @click=${(e: MouseEvent) => {
-                e.stopPropagation();
-                store.closeTab(tab.id);
-              }}
-            >
-              ${CHROME_ICONS.close}
-            </button>
-          `
-        : nothing}
-    </div>
-  `;
-}
-
-export function renderTabContextMenu(store: StoreController): TemplateResult {
-  const ctx = store.tabContextMenu;
-  if (!ctx) {
-    return html`${nothing}`;
-  }
-  const tab = store.tabs.find((t) => t.id === ctx.tabId);
-  if (!tab) {
-    return html`${nothing}`;
-  }
-
-  return html`
-    <div
-      class="cr-popover cr-tab-context-menu"
-      role="menu"
-      style=${`left:${ctx.x}px;top:${ctx.y}px`}
-    >
-      <button
-        type="button"
-        class="cr-menu-item"
-        @click=${() => {
-          store.closeTabContextMenu();
-          void store.openTab(NEW_TAB_URL, true, tab.id);
-        }}
-      >
-        ${CHROME_ICONS.add}
-        <span>New tab to the right</span>
-      </button>
-      <button
-        type="button"
-        class="cr-menu-item"
-        @click=${() => store.detachTabToNewWindow(tab.id)}
-      >
-        ${CHROME_ICONS.newWindow}
-        <span>Move tab to new window</span>
-      </button>
-
-      <div class="cr-menu-divider"></div>
-
-      <button
-        type="button"
-        class="cr-menu-item"
-        @click=${() => {
-          store.selectTab(tab.id);
-          store.reloadOrStop();
-          store.closeTabContextMenu();
-        }}
-      >
-        ${CHROME_ICONS.reload}
-        <span>Reload</span>
-      </button>
-      <button
-        type="button"
-        class="cr-menu-item"
-        @click=${() => store.duplicateTab(tab.id)}
-      >
-        ${CHROME_ICONS.copy}
-        <span>Duplicate</span>
-      </button>
-      <button
-        type="button"
-        class="cr-menu-item"
-        @click=${() => store.toggleTabPinned(tab.id)}
-      >
-        ${CHROME_ICONS.pin}
-        <span>${tab.pinned ? 'Unpin' : 'Pin'}</span>
-      </button>
-      <button
-        type="button"
-        class="cr-menu-item"
-        @click=${() => store.toggleTabMuted(tab.id)}
-      >
-        ${tab.muted ? CHROME_ICONS.volumeUp : CHROME_ICONS.volumeOff}
-        <span>${tab.muted ? 'Unmute site' : 'Mute site'}</span>
-      </button>
-
-      <div class="cr-menu-divider"></div>
-
-      <button
-        type="button"
-        class="cr-menu-item"
-        @click=${() => store.closeTab(tab.id)}
-      >
-        ${CHROME_ICONS.close}
-        <span>Close</span>
-      </button>
-      <button
-        type="button"
-        class="cr-menu-item"
-        ?disabled=${store.tabs.length <= 1}
-        @click=${() => store.closeOtherTabs(tab.id)}
-      >
-        <span style="width:18px"></span>
-        <span>Close other tabs</span>
-      </button>
-    </div>
-  `;
-}
-
 export function renderChromeToolbar(store: StoreController): TemplateResult {
   const snap = store.snapshot;
   const tab = store.activeTab;
-  const isMobile = store.hostInfo.platform === 'android';
-  const canBack =
-    tab.canGoBack || tab.internalIndex > 0 || tab.blockedUrl !== null;
-  const canFwd =
-    tab.canGoForward || tab.internalIndex < tab.internalHistory.length - 1;
-
   const innerUrl = unwrapViewSource(tab.url);
   const domain = hostOf(innerUrl);
   const internal = parseInternalPage(tab.url);
@@ -498,16 +49,10 @@ export function renderChromeToolbar(store: StoreController): TemplateResult {
 
   const quotaInfo =
     snap && domain ? domainRemainingQuotaSeconds(domain, snap) : null;
-  const isBookmarked =
-    snap !== null &&
-    isHttpUrl(tab.url) &&
-    snap.bookmarks.some((b) => b.url === tab.url);
 
   // Authentic Chrome Android: show clean domain name when unfocused on phone
   const unfocusedText =
-    isMobile && isHttpUrl(tab.url) && domain
-      ? domain
-      : displayOmniboxUrl(tab.url);
+    isHttpUrl(tab.url) && domain ? domain : displayOmniboxUrl(tab.url);
   const shownUrl = store.omniboxFocused ? store.omniboxDraft : unfocusedText;
 
   const securityIcon =
@@ -526,23 +71,6 @@ export function renderChromeToolbar(store: StoreController): TemplateResult {
         : 'Connection is not secure. View site information';
 
   const searchEngineName = SEARCH_ENGINES[store.searchEngine].label;
-  const pendingPerm = !isMobile ? store.activePermissionPrompt() : null;
-  const permChipLabel = pendingPerm
-    ? formatPermissionPromptQuestion(pendingPerm.permission)
-    : '';
-  const activeDownload = store.liveDownloads.find(
-    (d) => d.state === 'progressing',
-  );
-  const activeDlPct =
-    activeDownload && activeDownload.totalBytes > 0
-      ? Math.min(
-          100,
-          Math.round(
-            (activeDownload.receivedBytes / activeDownload.totalBytes) * 100,
-          ),
-        )
-      : null;
-
   const selectedSuggestion =
     store.omniboxFocused && store.omniboxSuggestions.length > 0
       ? store.omniboxSuggestions[store.omniboxSelectedIndex]
@@ -559,104 +87,15 @@ export function renderChromeToolbar(store: StoreController): TemplateResult {
     : '';
 
   return html`
-    <div
-      class="cr-toolbar"
-      @dragover=${(e: DragEvent) => {
-        const types = e.dataTransfer?.types;
-        if (
-          store.draggingTabId === null &&
-          types &&
-          (types.includes(TAB_DRAG_MIME) ||
-            types.includes('text/plain') ||
-            types.includes('text/uri-list'))
-        ) {
-          e.preventDefault();
-          if (e.dataTransfer) {
-            e.dataTransfer.dropEffect = 'move';
-          }
-        }
-      }}
-      @drop=${(e: DragEvent) => {
-        void handleCrossWindowTabDrop(store, e);
-      }}
-    >
-      ${isMobile
-        ? html`
-            <button
-              type="button"
-              class="cr-icon-btn"
-              title="Home"
-              @click=${() => store.goHome()}
-            >
-              ${CHROME_ICONS.home}
-            </button>
-          `
-        : html`
-            <button
-              type="button"
-              class="cr-icon-btn"
-              title="Back (Alt+Left · Right-click for tab history)"
-              ?disabled=${!canBack}
-              @click=${() => store.goBack()}
-              @contextmenu=${(e: MouseEvent) => {
-                e.preventDefault();
-                store.openNavHistoryPopover(e.clientX, e.clientY);
-              }}
-              @pointerdown=${(e: PointerEvent) => {
-                if (e.button !== 0 || tab.internalHistory.length <= 1) return;
-                clearNavHoldTimer();
-                const {clientX, clientY} = e;
-                navHoldTimer = window.setTimeout(() => {
-                  navHoldTimer = null;
-                  store.openNavHistoryPopover(clientX, clientY);
-                }, 480);
-              }}
-              @pointerup=${clearNavHoldTimer}
-              @pointerleave=${clearNavHoldTimer}
-            >
-              ${CHROME_ICONS.back}
-            </button>
-            <button
-              type="button"
-              class="cr-icon-btn"
-              title="Forward (Alt+Right · Right-click for tab history)"
-              ?disabled=${!canFwd}
-              @click=${() => store.goForward()}
-              @contextmenu=${(e: MouseEvent) => {
-                e.preventDefault();
-                store.openNavHistoryPopover(e.clientX, e.clientY);
-              }}
-              @pointerdown=${(e: PointerEvent) => {
-                if (e.button !== 0 || tab.internalHistory.length <= 1) return;
-                clearNavHoldTimer();
-                const {clientX, clientY} = e;
-                navHoldTimer = window.setTimeout(() => {
-                  navHoldTimer = null;
-                  store.openNavHistoryPopover(clientX, clientY);
-                }, 480);
-              }}
-              @pointerup=${clearNavHoldTimer}
-              @pointerleave=${clearNavHoldTimer}
-            >
-              ${CHROME_ICONS.forward}
-            </button>
-            <button
-              type="button"
-              class="cr-icon-btn"
-              title=${tab.loading
-                ? 'Stop loading'
-                : 'Reload (Ctrl+R · Middle-click to duplicate)'}
-              @click=${() => store.reloadOrStop()}
-              @auxclick=${(e: MouseEvent) => {
-                if (e.button === 1) {
-                  e.preventDefault();
-                  store.duplicateTab(tab.id);
-                }
-              }}
-            >
-              ${tab.loading ? CHROME_ICONS.close : CHROME_ICONS.reload}
-            </button>
-          `}
+    <div class="cr-toolbar">
+      <button
+        type="button"
+        class="cr-icon-btn"
+        title="Home"
+        @click=${() => store.goHome()}
+      >
+        ${CHROME_ICONS.home}
+      </button>
 
       <div class="cr-omnibox-wrap">
         <div
@@ -668,7 +107,6 @@ export function renderChromeToolbar(store: StoreController): TemplateResult {
             ? html`
                 <span class="cr-incognito-pill" title="Incognito tab">
                   ${CHROME_ICONS.incognito}
-                  ${!isMobile ? html`<span>Incognito</span>` : nothing}
                 </span>
               `
             : nothing}
@@ -718,41 +156,11 @@ export function renderChromeToolbar(store: StoreController): TemplateResult {
                   `
                 : nothing}
 
-          ${!store.omniboxFocused && pendingPerm !== null
-            ? html`
-                <span
-                  class="cr-perm-chip"
-                  role="group"
-                  aria-label="Site permission request"
-                >
-                  <span class="cr-perm-text">${permChipLabel}</span>
-                  <button
-                    type="button"
-                    class="cr-perm-btn allow"
-                    @click=${() =>
-                      store.resolvePermissionPrompt(pendingPerm.id, 'allow')}
-                  >
-                    Allow
-                  </button>
-                  <button
-                    type="button"
-                    class="cr-perm-btn block"
-                    @click=${() =>
-                      store.resolvePermissionPrompt(pendingPerm.id, 'block')}
-                  >
-                    Block
-                  </button>
-                </span>
-              `
-            : nothing}
-
           <input
             id="cr-omnibox-input"
             type="text"
             class="cr-omnibox-input"
-            placeholder=${isMobile
-              ? `Search ${searchEngineName} or type URL`
-              : `Search ${searchEngineName} or type a URL`}
+            placeholder=${`Search ${searchEngineName} or type URL`}
             autocomplete="off"
             spellcheck="false"
             .value=${shownUrl}
@@ -840,19 +248,6 @@ export function renderChromeToolbar(store: StoreController): TemplateResult {
                 </button>
               `
             : nothing}
-
-          ${!isMobile && !store.omniboxFocused && isHttpUrl(tab.url)
-            ? html`
-                <button
-                  type="button"
-                  class="cr-star-btn ${isBookmarked ? 'bookmarked' : ''}"
-                  title="Bookmark this tab (Ctrl+D)"
-                  @click=${() => void store.toggleBookmarkActiveTab()}
-                >
-                  ${isBookmarked ? CHROME_ICONS.starFilled : CHROME_ICONS.star}
-                </button>
-              `
-            : nothing}
         </div>
 
         ${store.omniboxFocused && store.omniboxSuggestions.length > 0
@@ -860,67 +255,24 @@ export function renderChromeToolbar(store: StoreController): TemplateResult {
           : nothing}
       </div>
 
-      ${activeDownload
-        ? html`
-            <button
-              type="button"
-              class="cr-quota-pill"
-              style="height:28px;margin:0"
-              title="Downloading ${activeDownload.name}"
-              @click=${() => store.openInternalPage(DOWNLOADS_URL)}
-            >
-              ${CHROME_ICONS.download}
-              <span>${activeDlPct !== null ? `${activeDlPct}%` : '…'}</span>
-            </button>
-          `
-        : nothing}
-
-      ${isMobile
-        ? html`
-            <button
-              type="button"
-              class="cr-icon-btn"
-              aria-label="New tab"
-              title="New tab"
-              @click=${() => void store.openTab(NEW_TAB_URL, true)}
-            >
-              ${CHROME_ICONS.add}
-            </button>
-            <button
-              type="button"
-              class="cr-icon-btn"
-              aria-label="Switch tabs"
-              title="Switch tabs"
-              @click=${() => store.setMobileTabsOpen(true)}
-            >
-              <span class="cr-mobile-tab-badge">${store.tabs.length}</span>
-            </button>
-          `
-        : html`
-            <button
-              type="button"
-              class="cr-icon-btn ${internal === 'blocking' ? 'active' : ''}"
-              aria-label="Blocking"
-              title="Blocking"
-              @click=${() => store.toggleBlockingPage()}
-            >
-              ${CHROME_ICONS.shield}
-            </button>
-          `}
-
-      ${!isMobile && store.updateReadyToRestart
-        ? html`
-            <button
-              type="button"
-              class="cr-update-pill"
-              title=${store.updateStatus || 'Update ready. Click to restart'}
-              @click=${() => void store.restartApp()}
-            >
-              ${CHROME_ICONS.reload}
-              <span>Restart</span>
-            </button>
-          `
-        : nothing}
+      <button
+        type="button"
+        class="cr-icon-btn"
+        aria-label="New tab"
+        title="New tab"
+        @click=${() => void store.openTab(NEW_TAB_URL, true)}
+      >
+        ${CHROME_ICONS.add}
+      </button>
+      <button
+        type="button"
+        class="cr-icon-btn"
+        aria-label="Switch tabs"
+        title="Switch tabs"
+        @click=${() => store.setMobileTabsOpen(true)}
+      >
+        <span class="cr-mobile-tab-badge">${store.tabs.length}</span>
+      </button>
 
       <button
         type="button"
@@ -954,8 +306,6 @@ function renderHighlightedText(
   if (!q) return html`${text}`;
   const lowerText = text.toLowerCase();
   const lowerQuery = q.toLowerCase();
-  // Authentic Google Chrome search completions keep the typed prefix regular
-  // weight and bold the autocompleted suffix.
   if (
     kind === 'search' &&
     lowerText.startsWith(lowerQuery) &&
@@ -1077,109 +427,83 @@ export function renderAppMenu(store: StoreController): TemplateResult {
   }
   const snap: Snapshot | null = store.snapshot;
   const tab = store.activeTab;
-  const isMobile = store.hostInfo.platform === 'android';
   const isBookmarked =
     snap !== null &&
     isHttpUrl(tab.url) &&
     snap.bookmarks.some((b) => b.url === tab.url);
-  const activeBlockCount = snap
-    ? snap.blocked_web.length +
-      snap.blocked_apps.length +
-      snap.enabled_elements.length
-    : 0;
 
   return html`
     <div class="cr-popover cr-app-menu" role="menu">
-      ${!isMobile && store.updateReadyToRestart
-        ? html`
-            <button
-              type="button"
-              class="cr-menu-item cr-menu-update"
-              @click=${() => {
-                store.closeTransientMenus();
-                void store.restartApp();
-              }}
-            >
-              ${CHROME_ICONS.reload}
-              <span>Restart to update</span>
-            </button>
-            <div class="cr-menu-divider"></div>
-          `
-        : nothing}
-      ${isMobile
-        ? html`
-            <div class="cr-mobile-menu-top">
-              <button
-                type="button"
-                class="cr-icon-btn"
-                title="Forward (Hold for tab history)"
-                ?disabled=${!tab.canGoForward &&
-                tab.internalIndex >= tab.internalHistory.length - 1}
-                @click=${() => {
-                  store.closeTransientMenus();
-                  store.goForward();
-                }}
-                @pointerdown=${(e: PointerEvent) => {
-                  if (tab.internalHistory.length <= 1) return;
-                  clearNavHoldTimer();
-                  const {clientX, clientY} = e;
-                  navHoldTimer = window.setTimeout(() => {
-                    navHoldTimer = null;
-                    store.openNavHistoryPopover(clientX, clientY);
-                  }, 480);
-                }}
-                @pointerup=${clearNavHoldTimer}
-                @pointerleave=${clearNavHoldTimer}
-              >
-                ${CHROME_ICONS.forward}
-              </button>
-              <button
-                type="button"
-                class="cr-icon-btn"
-                title="Bookmark"
-                ?disabled=${!isHttpUrl(tab.url)}
-                @click=${() => {
-                  store.closeTransientMenus();
-                  void store.toggleBookmarkActiveTab();
-                }}
-              >
-                ${isBookmarked ? CHROME_ICONS.starFilled : CHROME_ICONS.star}
-              </button>
-              <button
-                type="button"
-                class="cr-icon-btn"
-                aria-label="Page information"
-                title="Page information"
-                @click=${() => store.toggleSitePopover()}
-              >
-                ${CHROME_ICONS.info}
-              </button>
-              <button
-                type="button"
-                class="cr-icon-btn"
-                title="Share"
-                ?disabled=${!isHttpUrl(tab.url)}
-                @click=${() => {
-                  store.closeTransientMenus();
-                  void store.bridge.shareUrl(tab.url);
-                }}
-              >
-                ${CHROME_ICONS.share}
-              </button>
-              <button
-                type="button"
-                class="cr-icon-btn"
-                title="Reload"
-                @click=${() => {
-                  store.closeTransientMenus();
-                  store.reloadOrStop();
-                }}
-              >
-                ${tab.loading ? CHROME_ICONS.close : CHROME_ICONS.reload}
-              </button>
-            </div>
-          `
-        : nothing}
+      <div class="cr-mobile-menu-top">
+        <button
+          type="button"
+          class="cr-icon-btn"
+          title="Forward (Hold for tab history)"
+          ?disabled=${!tab.canGoForward &&
+          tab.internalIndex >= tab.internalHistory.length - 1}
+          @click=${() => {
+            store.closeTransientMenus();
+            store.goForward();
+          }}
+          @pointerdown=${(e: PointerEvent) => {
+            if (tab.internalHistory.length <= 1) return;
+            clearNavHoldTimer();
+            const {clientX, clientY} = e;
+            navHoldTimer = window.setTimeout(() => {
+              navHoldTimer = null;
+              store.openNavHistoryPopover(clientX, clientY);
+            }, 480);
+          }}
+          @pointerup=${clearNavHoldTimer}
+          @pointerleave=${clearNavHoldTimer}
+        >
+          ${CHROME_ICONS.forward}
+        </button>
+        <button
+          type="button"
+          class="cr-icon-btn"
+          title="Bookmark"
+          ?disabled=${!isHttpUrl(tab.url)}
+          @click=${() => {
+            store.closeTransientMenus();
+            void store.toggleBookmarkActiveTab();
+          }}
+        >
+          ${isBookmarked ? CHROME_ICONS.starFilled : CHROME_ICONS.star}
+        </button>
+        <button
+          type="button"
+          class="cr-icon-btn"
+          aria-label="Page information"
+          title="Page information"
+          @click=${() => store.toggleSitePopover()}
+        >
+          ${CHROME_ICONS.info}
+        </button>
+        <button
+          type="button"
+          class="cr-icon-btn"
+          title="Share"
+          ?disabled=${!isHttpUrl(tab.url)}
+          @click=${() => {
+            store.closeTransientMenus();
+            void store.bridge.shareUrl(tab.url);
+          }}
+        >
+          ${CHROME_ICONS.share}
+        </button>
+        <button
+          type="button"
+          class="cr-icon-btn"
+          title="Reload"
+          @click=${() => {
+            store.closeTransientMenus();
+            store.reloadOrStop();
+          }}
+        >
+          ${tab.loading ? CHROME_ICONS.close : CHROME_ICONS.reload}
+        </button>
+      </div>
 
       <button
         type="button"
@@ -1188,9 +512,6 @@ export function renderAppMenu(store: StoreController): TemplateResult {
       >
         ${CHROME_ICONS.add}
         <span>New tab</span>
-        ${!isMobile
-          ? html`<span class="cr-menu-shortcut">Ctrl+T</span>`
-          : nothing}
       </button>
 
       <button
@@ -1200,62 +521,10 @@ export function renderAppMenu(store: StoreController): TemplateResult {
       >
         ${CHROME_ICONS.incognito}
         <span>New Incognito tab</span>
-        ${!isMobile
-          ? html`<span class="cr-menu-shortcut">Ctrl+Shift+N</span>`
-          : nothing}
       </button>
-
-      ${!isMobile
-        ? html`
-            <button
-              type="button"
-              class="cr-menu-item"
-              @click=${() => store.openNewWindow(NEW_TAB_URL)}
-            >
-              ${CHROME_ICONS.newWindow}
-              <span>New window</span>
-              <span class="cr-menu-shortcut">Ctrl+N</span>
-            </button>
-            <button
-              type="button"
-              class="cr-menu-item"
-              @click=${() => {
-                store.closeTransientMenus();
-                store.reopenClosedTab();
-              }}
-            >
-              ${CHROME_ICONS.history}
-              <span>Reopen closed tab</span>
-              <span class="cr-menu-shortcut">Ctrl+Shift+T</span>
-            </button>
-          `
-        : nothing}
 
       <div class="cr-menu-divider"></div>
 
-      ${!isMobile
-        ? html`
-            <button
-              type="button"
-              class="cr-menu-item"
-              @click=${() => store.openInternalPage(BLOCKING_URL)}
-            >
-              ${CHROME_ICONS.shield}
-              <span>Blocking</span>
-              ${activeBlockCount > 0
-                ? html`<span class="cr-menu-badge">${activeBlockCount}</span>`
-                : nothing}
-            </button>
-            <button
-              type="button"
-              class="cr-menu-item"
-              @click=${() => store.openInternalPage(ACTIVITY_URL)}
-            >
-              ${CHROME_ICONS.schedule}
-              <span>Activity</span>
-            </button>
-          `
-        : nothing}
       <button
         type="button"
         class="cr-menu-item"
@@ -1263,9 +532,6 @@ export function renderAppMenu(store: StoreController): TemplateResult {
       >
         ${CHROME_ICONS.bookmarks}
         <span>Bookmarks</span>
-        ${!isMobile
-          ? html`<span class="cr-menu-shortcut">Ctrl+Shift+O</span>`
-          : nothing}
       </button>
       <button
         type="button"
@@ -1274,9 +540,6 @@ export function renderAppMenu(store: StoreController): TemplateResult {
       >
         ${CHROME_ICONS.history}
         <span>History</span>
-        ${!isMobile
-          ? html`<span class="cr-menu-shortcut">Ctrl+H</span>`
-          : nothing}
       </button>
       <button
         type="button"
@@ -1285,9 +548,6 @@ export function renderAppMenu(store: StoreController): TemplateResult {
       >
         ${CHROME_ICONS.download}
         <span>Downloads</span>
-        ${!isMobile
-          ? html`<span class="cr-menu-shortcut">Ctrl+J</span>`
-          : nothing}
       </button>
 
       <div class="cr-menu-divider"></div>
@@ -1300,9 +560,6 @@ export function renderAppMenu(store: StoreController): TemplateResult {
       >
         ${CHROME_ICONS.search}
         <span>Find in page</span>
-        ${!isMobile
-          ? html`<span class="cr-menu-shortcut">Ctrl+F</span>`
-          : nothing}
       </button>
 
       <button
@@ -1312,9 +569,6 @@ export function renderAppMenu(store: StoreController): TemplateResult {
       >
         ${CHROME_ICONS.print}
         <span>Print…</span>
-        ${!isMobile
-          ? html`<span class="cr-menu-shortcut">Ctrl+P</span>`
-          : nothing}
       </button>
 
       <button
@@ -1324,10 +578,7 @@ export function renderAppMenu(store: StoreController): TemplateResult {
         @click=${() => store.saveActiveTab()}
       >
         ${CHROME_ICONS.download}
-        <span>${isMobile ? 'Download PDF…' : 'Save page…'}</span>
-        ${!isMobile
-          ? html`<span class="cr-menu-shortcut">Ctrl+S</span>`
-          : nothing}
+        <span>Download PDF…</span>
       </button>
 
       <button
@@ -1338,55 +589,20 @@ export function renderAppMenu(store: StoreController): TemplateResult {
       >
         ${CHROME_ICONS.code}
         <span>View page source</span>
-        ${!isMobile
-          ? html`<span class="cr-menu-shortcut">Ctrl+U</span>`
-          : nothing}
       </button>
 
-      ${!isMobile
-        ? html`
-            <button
-              type="button"
-              class="cr-menu-item"
-              @click=${() => store.inspectActiveTab()}
-            >
-              ${CHROME_ICONS.bug}
-              <span>Developer tools</span>
-              <span class="cr-menu-shortcut">F12</span>
-            </button>
-          `
-        : nothing}
-
-      ${isMobile
-        ? html`
-            <button
-              type="button"
-              class="cr-menu-item"
-              ?disabled=${!isHttpUrl(tab.url)}
-              @click=${() => store.toggleDesktopMode()}
-            >
-              ${CHROME_ICONS.desktop}
-              <span>Desktop site</span>
-              <span class="cr-menu-check ${tab.desktopMode ? 'checked' : ''}">
-                ${tab.desktopMode ? CHROME_ICONS.check : nothing}
-              </span>
-            </button>
-          `
-        : html`
-            <button
-              type="button"
-              class="cr-menu-item"
-              ?disabled=${!isHttpUrl(tab.url)}
-              @click=${() => store.toggleDesktopMode()}
-            >
-              ${tab.desktopMode ? CHROME_ICONS.phone : CHROME_ICONS.desktop}
-              <span>
-                ${tab.desktopMode
-                  ? 'View mobile site'
-                  : 'Restore desktop site'}
-              </span>
-            </button>
-          `}
+      <button
+        type="button"
+        class="cr-menu-item"
+        ?disabled=${!isHttpUrl(tab.url)}
+        @click=${() => store.toggleDesktopMode()}
+      >
+        ${CHROME_ICONS.desktop}
+        <span>Desktop site</span>
+        <span class="cr-menu-check ${tab.desktopMode ? 'checked' : ''}">
+          ${tab.desktopMode ? CHROME_ICONS.check : nothing}
+        </span>
+      </button>
 
       ${isHttpUrl(tab.url)
         ? html`
@@ -1402,40 +618,6 @@ export function renderAppMenu(store: StoreController): TemplateResult {
               ${CHROME_ICONS.copy}
               <span>Copy link</span>
             </button>
-          `
-        : nothing}
-
-      ${!isMobile
-        ? html`
-            <div class="cr-menu-divider"></div>
-            <div class="cr-zoom-row">
-              <span>Zoom</span>
-              <div class="cr-zoom-controls">
-                <button
-                  type="button"
-                  class="cr-icon-btn"
-                  style="width:26px;height:26px"
-                  @click=${() => store.adjustZoom(-0.1)}
-                >
-                  −
-                </button>
-                <button
-                  type="button"
-                  style="padding:0 6px;font-size:12px;font-weight:600"
-                  @click=${() => store.adjustZoom('reset')}
-                >
-                  ${Math.round(tab.zoom * 100)}%
-                </button>
-                <button
-                  type="button"
-                  class="cr-icon-btn"
-                  style="width:26px;height:26px"
-                  @click=${() => store.adjustZoom(0.1)}
-                >
-                  +
-                </button>
-              </div>
-            </div>
           `
         : nothing}
 
@@ -1626,120 +808,7 @@ export function renderMobileTabGrid(store: StoreController): TemplateResult {
   `;
 }
 
-/** Renders the Desktop Chrome Bookmarks Bar (`Ctrl+Shift+B`) with folders. */
-export function renderBookmarksBar(store: StoreController): TemplateResult {
-  const snap = store.snapshot;
-  if (
-    !store.bookmarksBarVisible ||
-    !snap ||
-    snap.bookmarks.length === 0
-  ) {
-    return html`${nothing}`;
-  }
-
-  const rootBookmarks = snap.bookmarks.filter((b) => !(b.folder ?? '').trim());
-  const folderMap = new Map<string, typeof snap.bookmarks[number][]>();
-  for (const bm of snap.bookmarks) {
-    const f = (bm.folder ?? '').trim();
-    if (f) {
-      const list = folderMap.get(f) ?? [];
-      list.push(bm);
-      folderMap.set(f, list);
-    }
-  }
-  const folders = [...folderMap.keys()];
-  const openFolderItems =
-    store.openBookmarkBarFolder !== null
-      ? (folderMap.get(store.openBookmarkBarFolder) ?? [])
-      : [];
-
-  return html`
-    <div class="cr-bookmarks-bar" role="toolbar" aria-label="Bookmarks bar">
-      ${folders.map(
-        (folder) => html`
-          <div class="cr-bm-folder-wrap">
-            <button
-              type="button"
-              class="cr-bm-pill ${store.openBookmarkBarFolder === folder
-                ? 'active'
-                : ''}"
-              @click=${() => store.toggleBookmarkBarFolderMenu(folder)}
-            >
-              ${CHROME_ICONS.folder}
-              <span>${folder}</span>
-            </button>
-            ${store.openBookmarkBarFolder === folder
-              ? html`
-                  <div class="cr-popover cr-bm-folder-popover" role="menu">
-                    ${openFolderItems.map(
-                      (bm) => html`
-                        <button
-                          type="button"
-                          class="cr-menu-item"
-                          title=${bm.url}
-                          @click=${() => void store.navigateActiveTab(bm.url)}
-                          @auxclick=${(e: MouseEvent) => {
-                            if (e.button === 1) {
-                              e.preventDefault();
-                              store.closeTransientMenus();
-                              void store.openTab(bm.url, false);
-                            }
-                          }}
-                        >
-                          <img
-                            class="cr-tab-favicon"
-                            src=${faviconUrl(bm.url)}
-                            alt=""
-                          />
-                          <span
-                            style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap"
-                          >
-                            ${bm.title || hostOf(bm.url)}
-                          </span>
-                        </button>
-                      `,
-                    )}
-                  </div>
-                `
-              : nothing}
-          </div>
-        `,
-      )}
-
-      ${rootBookmarks.map(
-        (bm) => html`
-          <button
-            type="button"
-            class="cr-bm-pill"
-            title="${bm.title}\n${bm.url}"
-            @click=${() => void store.navigateActiveTab(bm.url)}
-            @auxclick=${(e: MouseEvent) => {
-              if (e.button === 1) {
-                e.preventDefault();
-                void store.openTab(bm.url, false);
-              }
-            }}
-            @contextmenu=${(e: MouseEvent) => {
-              e.preventDefault();
-              store.openDialog({
-                kind: 'edit-bookmark',
-                url: bm.url,
-                title: bm.title,
-                folder: bm.folder ?? '',
-                isNew: false,
-              });
-            }}
-          >
-            <img class="cr-tab-favicon" src=${faviconUrl(bm.url)} alt="" />
-            <span>${bm.title || hostOf(bm.url)}</span>
-          </button>
-        `,
-      )}
-    </div>
-  `;
-}
-
-/** Renders the Back/Forward tab navigation stack popover (right-click or hold). */
+/** Renders the Back/Forward tab navigation stack popover (long-press on Forward). */
 export function renderNavHistoryPopover(
   store: StoreController,
 ): TemplateResult {

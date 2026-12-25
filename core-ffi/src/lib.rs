@@ -298,6 +298,31 @@ pub fn url_host(raw: String) -> String {
 }
 
 #[uniffi::export]
+pub fn default_cloud_api_url() -> String {
+    dorabora_core::cloud::DEFAULT_CLOUD_API_URL.to_string()
+}
+
+#[uniffi::export]
+pub fn required_terms_version() -> String {
+    dorabora_core::cloud::REQUIRED_TERMS_VERSION.to_string()
+}
+
+#[uniffi::export]
+pub fn is_allowed_cloud_api_url(raw: String) -> bool {
+    dorabora_core::cloud::is_allowed_cloud_api_url(&raw)
+}
+
+#[uniffi::export]
+pub fn normalize_cloud_api_url(raw: String) -> String {
+    dorabora_core::cloud::normalize_cloud_api_url(&raw)
+}
+
+#[uniffi::export]
+pub fn build_stats_overview_query(days: i32, platform: String, state: String) -> String {
+    dorabora_core::cloud::build_stats_overview_query(days, &platform, &state)
+}
+
+#[uniffi::export]
 pub fn url_path(raw: String) -> String {
     url_rules::path(&raw)
 }

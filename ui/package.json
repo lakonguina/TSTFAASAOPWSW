@@ -2,7 +2,7 @@
   "name": "@dorabora/ui",
   "private": true,
   "version": "0.6.0",
-  "description": "Unified Google Chrome Material 3 WebUI (Lit + TypeScript) shared by Desktop (Electron) and Android (WebView)",
+  "description": "Unified Google Chrome Material 3 WebUI (Lit + TypeScript) shared by PC (Pure Chromium Extension) and Android (GeckoView + WebUI)",
   "type": "module",
   "scripts": {
     "dev": "vite --host 127.0.0.1 --port 5173 --strictPort",

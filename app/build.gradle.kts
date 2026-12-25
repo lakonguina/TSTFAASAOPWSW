@@ -30,9 +30,9 @@ android {
         applicationId = "com.dorabora"
         minSdk = 26
         targetSdk = 34
-        // En CI : ./gradlew assembleRelease -PversionCode=40 (dérivé du tag vN).
-        versionCode = (project.findProperty("versionCode") as String?)?.toIntOrNull() ?: 40
-        versionName = ((project.findProperty("versionCode") as String?)?.toIntOrNull() ?: 40).toString()
+        // En CI : ./gradlew assembleRelease -PversionCode=41 (dérivé du tag vN).
+        versionCode = (project.findProperty("versionCode") as String?)?.toIntOrNull() ?: 41
+        versionName = ((project.findProperty("versionCode") as String?)?.toIntOrNull() ?: 41).toString()
         buildConfigField("String", "SENTRY_DSN", "\"${sentryDsn.replace("\"", "\\\"")}\"")
 
         // Bibliothèques natives Rust (dorabora_core_ffi) : arm64 pour le téléphone réel,
@@ -56,7 +56,12 @@ android {
             ndk { abiFilters += "x86_64" } // émulateur, debug seulement
         }
         release {
-            isMinifyEnabled = false
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro",
+            )
             signingConfig = if (hasReleaseKeystore) {
                 signingConfigs.getByName("release")
             } else {

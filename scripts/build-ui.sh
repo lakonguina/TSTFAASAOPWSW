@@ -16,6 +16,8 @@ main() {
   if [[ "${SKIP_UI_TESTS:-0}" != "1" ]]; then
     echo "==> Running @dorabora/ui unit tests..."
     pnpm --dir "${root_dir}/ui" test
+    echo "==> Running MV3 extension unit tests..."
+    node --test "${root_dir}/desktop/extension/"*.test.mjs
   fi
 
   echo "==> Building @dorabora/ui production bundle..."

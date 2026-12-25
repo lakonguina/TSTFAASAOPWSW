@@ -10,7 +10,6 @@ import {
   parseNetscapeBookmarksHtml,
 } from './bookmarks_io.ts';
 import {
-  formatBytes,
   formatCountdown,
   formatDelay,
   formatScheduleSummary,
@@ -27,7 +26,6 @@ import {
   defaultTitleForUrl,
   DOWNLOADS_URL,
   formatPermissionLabel,
-  formatPermissionPromptQuestion,
   HISTORY_URL,
   hostOf,
   isNavigableWebUrl,
@@ -116,9 +114,6 @@ test('schedule and delay formatters produce crisp Chrome labels', () => {
     formatScheduleSummary({start_min: 540, end_min: 1080}, 30, 600),
     'Allowed 09:00–18:00 · 30m/day (20 min left)',
   );
-  assert.equal(formatBytes(0), '0 B');
-  assert.equal(formatBytes(1536), '1.5 KB');
-  assert.equal(formatBytes(10 * 1024 * 1024), '10.0 MB');
 });
 
 test('Netscape bookmarks HTML export and import preserve root and folders', () => {
@@ -200,10 +195,5 @@ test('groupHistoryByDay buckets Today and Yesterday and filters queries', () => 
 
 test('permission formatters cover popups and unknown future Chromium permissions', () => {
   assert.equal(formatPermissionLabel('popups'), 'Popups & redirects');
-  assert.equal(formatPermissionPromptQuestion('popups'), 'Popup blocked');
   assert.equal(formatPermissionLabel('local-fonts'), 'Local fonts');
-  assert.equal(
-    formatPermissionPromptQuestion('window-management'),
-    'Allow window management?',
-  );
 });

@@ -7,7 +7,6 @@ import type {
   HistoryEntry,
   HostPlatform,
   InstalledApp,
-  ServiceDef,
   Snapshot,
   WindowRule,
 } from '../model/types.ts';
@@ -587,23 +586,6 @@ export function hasApplicableWebQuota(
   return false;
 }
 
-/** Formats byte counts (`B`, `KB`, `MB`, `GB`) for live download progress rows. */
-export function formatBytes(bytes: number): string {
-  if (!Number.isFinite(bytes) || bytes <= 0) {
-    return '0 B';
-  }
-  if (bytes < 1024) {
-    return `${Math.round(bytes)} B`;
-  }
-  if (bytes < 1024 * 1024) {
-    return `${(bytes / 1024).toFixed(1)} KB`;
-  }
-  if (bytes < 1024 * 1024 * 1024) {
-    return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-  }
-  return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
-}
-
 /** Formats a visit epoch timestamp into `"HH:MM"` (`""` when legacy `0`). */
 export function formatVisitTime(visitedMs: number): string {
   if (!visitedMs || visitedMs <= 0) {
@@ -675,23 +657,4 @@ export function groupHistoryByDay(
     }
   }
   return groups;
-}
-
-/** Resolves a service definition helper for custom domain/app additions. */
-export function makeCustomServiceDef(
-  label: string,
-  domain: string | null,
-): ServiceDef {
-  const slug = label
-    .trim()
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, '-')
-    .replace(/^-|-$/g, '');
-  return {
-    id: `custom-${slug || Date.now()}`,
-    label: label.trim(),
-    packages: [],
-    linux_apps: [],
-    domain: domain ? hostOf(domain) : null,
-  };
 }

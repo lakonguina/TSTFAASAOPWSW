@@ -685,6 +685,8 @@ fn handle_nmh_command<W: Write>(cmd: &str, writer: &mut W) -> io::Result<()> {
                     "desktopFocusGranted": granted,
                     "desktopFocusNeedsRelogin": needs_relogin,
                     "isDefaultBrowser": is_default_browser(),
+                    "defaultCloudApiUrl": dorabora_core::cloud::DEFAULT_CLOUD_API_URL,
+                    "requiredTermsVersion": dorabora_core::cloud::REQUIRED_TERMS_VERSION,
                 }),
             )
         }

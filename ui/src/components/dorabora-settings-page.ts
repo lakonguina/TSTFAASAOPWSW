@@ -1,10 +1,7 @@
 /**
- * @fileoverview Material 3 Google-style Settings (`dorabora://settings`) using a clean
- * Hub -> Dedicated Subpage architecture across PC and Android.
- *
- * Follows Modern Web Guidance (`form-factor-adaptation`, `card`): native button
- * targets >= 44px, balanced headings, zero horizontal rails, and zero manual
- * controls for behaviors the app manages automatically.
+ * @fileoverview Material 3 Settings (`dorabora://settings` on Android) and
+ * shared Account, Unlock Wait Time, and App Management cards embedded in
+ * `Blocking -> Rules` and `Blocking -> Account` across PC and Android.
  */
 
 import {html, nothing, type TemplateResult} from 'lit';
@@ -22,7 +19,6 @@ import type {
 import type {StoreController} from '../state/store_controller.ts';
 import {formatCountdown, formatDelay} from '../utils/format.ts';
 import {
-  BLOCKING_URL,
   CORE_SITE_PERMISSIONS,
   formatPermissionLabel,
   SEARCH_ENGINES,
@@ -78,18 +74,14 @@ export function renderSettingsPage(store: StoreController): TemplateResult {
         style=${subpage === 'account' ? 'max-width:960px' : ''}
       >
         ${subpage === null
-          ? renderSettingsHub(store, snap)
+          ? renderSettingsHub(store)
           : renderSettingsSubpage(store, subpage)}
       </main>
     </div>
   `;
 }
 
-function renderSettingsHub(
-  store: StoreController,
-  snap: Snapshot,
-): TemplateResult {
-  const cloud = store.cloudStatus;
+function renderSettingsHub(store: StoreController): TemplateResult {
   const host = store.hostInfo;
   const engineLabel = SEARCH_ENGINES[store.searchEngine]?.label ?? 'Google';
   const modeLabel =
@@ -101,8 +93,6 @@ function renderSettingsHub(
   const seedLabel =
     store.themeSeed.charAt(0).toUpperCase() + store.themeSeed.slice(1);
   const overrideCount = Object.keys(store.sitePermissions.overrides).length;
-  const pendingDelay = snap.pending_delay;
-  const listCount = snap.rule_lists.length;
 
   const subpageItems: Array<{
     readonly id: SettingsSection;
@@ -110,38 +100,36 @@ function renderSettingsHub(
     readonly tone: string;
     readonly title: string;
     readonly subtitle: string;
-  }> = host.chromeExtension
-    ? []
-    : [
-        {
-          id: 'search',
-          icon: CHROME_ICONS.search,
-          tone: 'surface',
-          title: 'Search & startup',
-          subtitle: `${engineLabel} · ${
-            store.startupMode === 'restore'
-              ? 'Continue where you left off'
-              : 'Open New Tab page'
-          }`,
-        },
-        {
-          id: 'appearance',
-          icon: CHROME_ICONS.palette,
-          tone: 'surface',
-          title: 'Appearance',
-          subtitle: `${modeLabel} · ${seedLabel}`,
-        },
-        {
-          id: 'permissions',
-          icon: CHROME_ICONS.lock,
-          tone: 'surface',
-          title: 'Site permissions',
-          subtitle:
-            overrideCount > 0
-              ? `Popups, camera, location · ${overrideCount} saved exceptions`
-              : 'Popups, camera, microphone and location',
-        },
-      ];
+  }> = [
+    {
+      id: 'search',
+      icon: CHROME_ICONS.search,
+      tone: 'surface',
+      title: 'Search & startup',
+      subtitle: `${engineLabel} · ${
+        store.startupMode === 'restore'
+          ? 'Continue where you left off'
+          : 'Open New Tab page'
+      }`,
+    },
+    {
+      id: 'appearance',
+      icon: CHROME_ICONS.palette,
+      tone: 'surface',
+      title: 'Appearance',
+      subtitle: `${modeLabel} · ${seedLabel}`,
+    },
+    {
+      id: 'permissions',
+      icon: CHROME_ICONS.lock,
+      tone: 'surface',
+      title: 'Site permissions',
+      subtitle:
+        overrideCount > 0
+          ? `Popups, camera, location · ${overrideCount} saved exceptions`
+          : 'Popups, camera, microphone and location',
+    },
+  ];
 
   if (host.isDev) {
     subpageItems.push({
@@ -149,117 +137,12 @@ function renderSettingsHub(
       icon: CHROME_ICONS.bug,
       tone: 'surface',
       title: 'Developer tools',
-      subtitle: host.devSystemDaemon
-        ? 'Connected to system protection service'
-        : 'Isolated local test rules',
+      subtitle: 'Local test timer controls',
     });
   }
 
-  if (host.platform === 'android') {
-    return html`
-      <div class="cr-card" role="navigation" aria-label="Browser settings">
-        ${subpageItems.map(
-          (item) => html`
-            <button
-              type="button"
-              class="cr-row clickable"
-              style="width:100%;border:0;background:transparent;text-align:left;min-block-size:60px"
-              @click=${() => store.openSettingsSubpage(item.id)}
-            >
-              <span class="cr-icon-tile ${item.tone}" aria-hidden="true">
-                ${item.icon}
-              </span>
-              <div class="cr-row-body">
-                <div class="cr-row-title">${item.title}</div>
-                <div class="cr-row-subtitle" style="text-wrap:pretty">
-                  ${item.subtitle}
-                </div>
-              </div>
-              <span aria-hidden="true">${CHROME_ICONS.chevronRight}</span>
-            </button>
-          `,
-        )}
-      </div>
-    `;
-  }
-
   return html`
-    <div class="cr-card" role="navigation" aria-label="Settings categories">
-      <button
-        type="button"
-        class="cr-row clickable"
-        style="width:100%;border:0;background:transparent;text-align:left;min-block-size:60px"
-        @click=${() => store.openSettingsSubpage('account')}
-      >
-        <span
-          class="cr-icon-tile ${cloud?.signedIn ? 'emerald' : 'blue'}"
-          aria-hidden="true"
-        >
-          ${CHROME_ICONS.devices}
-        </span>
-        <div class="cr-row-body">
-          <div class="cr-row-title">Account</div>
-          <div class="cr-row-subtitle" style="text-wrap:pretty">
-            ${cloud?.signedIn
-              ? cloud.email || 'Signed in with Google'
-              : 'Sign in with Google to view activity across devices'}
-          </div>
-        </div>
-        <span aria-hidden="true">${CHROME_ICONS.chevronRight}</span>
-      </button>
-
-      <button
-        type="button"
-        class="cr-row clickable"
-        style="width:100%;border:0;background:transparent;text-align:left;min-block-size:60px"
-        @click=${() => store.openInternalPage(BLOCKING_URL)}
-      >
-        <span class="cr-icon-tile blue" aria-hidden="true">
-          ${CHROME_ICONS.shield}
-        </span>
-        <div class="cr-row-body">
-          <div class="cr-row-title">Blocking lists</div>
-          <div class="cr-row-subtitle" style="text-wrap:pretty">
-            ${listCount} ${listCount === 1 ? 'list' : 'lists'} · Websites, feed filters, apps and schedules
-          </div>
-        </div>
-        <span aria-hidden="true">${CHROME_ICONS.chevronRight}</span>
-      </button>
-
-      <button
-        type="button"
-        class="cr-row clickable"
-        style="width:100%;border:0;background:transparent;text-align:left;min-block-size:60px"
-        @click=${() =>
-          store.openDialog({
-            kind: 'delay',
-            listId: null,
-            title: 'Default unlock wait time',
-          })}
-      >
-        <span class="cr-icon-tile surface" aria-hidden="true">
-          ${CHROME_ICONS.schedule}
-        </span>
-        <div class="cr-row-body">
-          <div class="cr-row-title">Unlock wait time</div>
-          <div class="cr-row-subtitle" style="text-wrap:pretty">
-            Blocking is instant. Unblocking waits out this timer.
-          </div>
-          ${pendingDelay !== null
-            ? html`<div style="margin-top:6px">
-                <span class="cr-pending-chip">
-                  Changes to ${formatDelay(pendingDelay[0], store.isDevSandbox)}
-                  in ${formatCountdown(pendingDelay[1], store.nowMs)}
-                </span>
-              </div>`
-            : nothing}
-        </div>
-        <span style="font-weight:600;color:var(--cr-primary);flex-shrink:0">
-          ${formatDelay(snap.delay_minutes, store.isDevSandbox)}
-        </span>
-        <span aria-hidden="true">${CHROME_ICONS.chevronRight}</span>
-      </button>
-
+    <div class="cr-card" role="navigation" aria-label="Browser settings">
       ${subpageItems.map(
         (item) => html`
           <button
@@ -281,111 +164,6 @@ function renderSettingsHub(
           </button>
         `,
       )}
-    </div>
-
-    <div class="cr-card" style="margin-top:14px">
-      <div class="cr-row" style="flex-wrap:wrap">
-        <span class="cr-icon-tile surface" aria-hidden="true">
-          ${CHROME_ICONS.info}
-        </span>
-        <div class="cr-row-body">
-          <div class="cr-row-title">Dorabora Browser</div>
-          <div class="cr-row-subtitle">
-            Version ${host.appVersion} · Linux PC
-          </div>
-          ${store.updateStatus
-            ? html`<div
-                class="cr-row-subtitle"
-                style="color:var(--cr-primary);margin-top:4px;font-weight:500;white-space:normal"
-              >
-                ${store.updateStatus}
-              </div>`
-            : nothing}
-        </div>
-        <div style="display:flex;gap:8px;flex-shrink:0;flex-wrap:wrap">
-          ${store.updateReadyToRestart
-            ? html`
-                <button
-                  type="button"
-                  class="cr-btn cr-btn-primary"
-                  @click=${() => void store.restartApp()}
-                >
-                  Restart app
-                </button>
-              `
-            : nothing}
-          <button
-            type="button"
-            class="cr-btn cr-btn-tonal"
-            @click=${() => void store.checkForUpdates()}
-          >
-            Check for updates
-          </button>
-        </div>
-      </div>
-
-      ${(() => {
-        const uninstallAuthorized = Boolean(snap.uninstall_authorized);
-        const pendingUninstallAt = snap.pending_uninstall_at ?? null;
-        const maxDelayMin = Math.max(
-          snap.delay_minutes,
-          ...Object.values(snap.list_delays),
-          0,
-        );
-        return html`
-          <div class="cr-row" style="flex-wrap:wrap;gap:12px">
-            <span class="cr-icon-tile surface" aria-hidden="true">
-              ${CHROME_ICONS.lock}
-            </span>
-            <div class="cr-row-body">
-              <div class="cr-row-title">Uninstall Dorabora</div>
-              <div class="cr-row-subtitle" style="white-space:normal">
-                ${uninstallAuthorized
-                  ? 'Uninstall unlocked. Run: sudo apt remove dorabora (or delete the AppImage).'
-                  : pendingUninstallAt !== null
-                    ? html`Unlocks in
-                        <span class="cr-pending-chip">
-                          ${formatCountdown(pendingUninstallAt, store.nowMs)}
-                        </span>`
-                    : maxDelayMin > 0
-                      ? `Protected by your ${formatDelay(maxDelayMin, store.isDevSandbox)} wait timer.`
-                      : 'No wait timer active. Uninstall unlocks immediately.'}
-              </div>
-            </div>
-            <div style="display:flex;gap:8px;flex-shrink:0;flex-wrap:wrap">
-              ${uninstallAuthorized
-                ? html`
-                    <button
-                      type="button"
-                      class="cr-btn cr-btn-outline"
-                      @click=${() => void store.cancelUninstall()}
-                    >
-                      Lock again
-                    </button>
-                  `
-                : pendingUninstallAt !== null
-                  ? html`
-                      <button
-                        type="button"
-                        class="cr-btn cr-btn-outline"
-                        @click=${() => void store.cancelUninstall()}
-                      >
-                        Cancel uninstall
-                      </button>
-                    `
-                  : html`
-                      <button
-                        type="button"
-                        class="cr-btn cr-btn-outline"
-                        @click=${() => void store.requestUninstall()}
-                      >
-                        Request uninstall
-                      </button>
-                    `}
-            </div>
-          </div>
-        `;
-      })()}
     </div>
   `;
 }
@@ -457,6 +235,7 @@ export function renderAppManagementCard(
   snap: Snapshot,
 ): TemplateResult {
   const host = store.hostInfo;
+  const platformLabel = host.platform === 'android' ? 'Android' : 'Linux PC';
   const uninstallAuthorized = Boolean(snap.uninstall_authorized);
   const pendingUninstallAt = snap.pending_uninstall_at ?? null;
   const maxDelayMin = Math.max(
@@ -474,7 +253,7 @@ export function renderAppManagementCard(
         <div class="cr-row-body">
           <div class="cr-row-title">Dorabora</div>
           <div class="cr-row-subtitle">
-            Version ${host.appVersion} · Linux PC
+            Version ${host.appVersion} · ${platformLabel}
           </div>
           ${store.updateStatus
             ? html`<div
@@ -486,17 +265,6 @@ export function renderAppManagementCard(
             : nothing}
         </div>
         <div style="display:flex;gap:8px;flex-shrink:0;flex-wrap:wrap">
-          ${store.updateReadyToRestart
-            ? html`
-                <button
-                  type="button"
-                  class="cr-btn cr-btn-primary"
-                  @click=${() => void store.restartApp()}
-                >
-                  Restart app
-                </button>
-              `
-            : nothing}
           <button
             type="button"
             class="cr-btn cr-btn-tonal"
@@ -595,7 +363,9 @@ export function renderAppManagementCard(
         : nothing}
     </div>
 
-    ${host.isDev ? html`<div style="margin-top:14px">${renderDevSettings(store)}</div>` : nothing}
+    ${host.isDev
+      ? html`<div style="margin-top:14px">${renderDevSettings(store)}</div>`
+      : nothing}
   `;
 }
 
@@ -633,12 +403,18 @@ function renderAccountSettings(
     <div class="cr-card" style="margin-bottom:16px">
       ${cloud.signedIn
         ? html`
-            <div class="cr-row" style="justify-content:space-between;gap:12px;flex-wrap:wrap">
+            <div
+              class="cr-row"
+              style="justify-content:space-between;gap:12px;flex-wrap:wrap"
+            >
               <div class="cr-row-body">
                 <div class="cr-row-title">
                   ${cloud.email || 'Signed in with Google'}
                 </div>
-                <div class="cr-row-subtitle" style="white-space:normal;text-wrap:pretty">
+                <div
+                  class="cr-row-subtitle"
+                  style="white-space:normal;text-wrap:pretty"
+                >
                   ${cloud.desktopFocusNeedsRelogin
                     ? 'App tracking extension installed. Log out and back into your desktop session once to activate.'
                     : 'Cross-device activity syncs automatically in the background.'}
@@ -656,11 +432,18 @@ function renderAccountSettings(
             </div>
           `
         : html`
-            <div class="cr-row" style="justify-content:space-between;gap:12px;flex-wrap:wrap">
+            <div
+              class="cr-row"
+              style="justify-content:space-between;gap:12px;flex-wrap:wrap"
+            >
               <div class="cr-row-body">
                 <div class="cr-row-title">Sign in with Google</div>
-                <div class="cr-row-subtitle" style="white-space:normal;text-wrap:pretty">
-                  Sync screen time, websites, and open apps automatically across PC and Android.
+                <div
+                  class="cr-row-subtitle"
+                  style="white-space:normal;text-wrap:pretty"
+                >
+                  Sync screen time, websites, and open apps automatically across
+                  PC and Android.
                 </div>
               </div>
               <button
@@ -671,22 +454,38 @@ function renderAccountSettings(
                 @click=${() => void store.cloudSignInWithGoogle()}
               >
                 <svg width="16" height="16" viewBox="0 0 48 48" aria-hidden="true">
-                  <path fill="#fff" d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"/>
-                  <path fill="#fff" d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z"/>
-                  <path fill="#fff" d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z"/>
-                  <path fill="#fff" d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"/>
+                  <path
+                    fill="#fff"
+                    d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"
+                  />
+                  <path
+                    fill="#fff"
+                    d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z"
+                  />
+                  <path
+                    fill="#fff"
+                    d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z"
+                  />
+                  <path
+                    fill="#fff"
+                    d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"
+                  />
                 </svg>
                 ${store.cloudBusy ? 'Signing in…' : 'Continue with Google'}
               </button>
             </div>
           `}
 
-      ${store.hostInfo.platform === 'android' && cloud.usageAccessGranted === false
+      ${store.hostInfo.platform === 'android' &&
+      cloud.usageAccessGranted === false
         ? html`
             <div class="cr-row" style="justify-content:space-between;gap:12px">
               <div class="cr-row-body">
                 <div class="cr-row-title">Usage access</div>
-                <div class="cr-row-subtitle" style="white-space:normal;text-wrap:pretty">
+                <div
+                  class="cr-row-subtitle"
+                  style="white-space:normal;text-wrap:pretty"
+                >
                   Required by Android to measure screen time in other apps.
                 </div>
               </div>
@@ -708,8 +507,12 @@ function renderAccountSettings(
             <div class="cr-row" style="justify-content:space-between;gap:12px">
               <div class="cr-row-body">
                 <div class="cr-row-title">Notification triggers</div>
-                <div class="cr-row-subtitle" style="white-space:normal;text-wrap:pretty">
-                  Records only which app sent a notification and when (never message text).
+                <div
+                  class="cr-row-subtitle"
+                  style="white-space:normal;text-wrap:pretty"
+                >
+                  Records only which app sent a notification and when (never
+                  message text).
                 </div>
               </div>
               <button
@@ -729,8 +532,12 @@ function renderAccountSettings(
             <div class="cr-row" style="justify-content:space-between;gap:12px">
               <div class="cr-row-body">
                 <div class="cr-row-title">Coarse location context</div>
-                <div class="cr-row-subtitle" style="white-space:normal;text-wrap:pretty">
-                  Passive ~110 m zone only (0% extra battery) to separate home, work, and commute.
+                <div
+                  class="cr-row-subtitle"
+                  style="white-space:normal;text-wrap:pretty"
+                >
+                  Passive ~110 m zone only (0% extra battery) to separate home,
+                  work, and commute.
                 </div>
               </div>
               <button
@@ -750,7 +557,10 @@ function renderAccountSettings(
             <div class="cr-row" style="justify-content:space-between;gap:12px">
               <div class="cr-row-body">
                 <div class="cr-row-title">Default web browser</div>
-                <div class="cr-row-subtitle" style="white-space:normal;text-wrap:pretty">
+                <div
+                  class="cr-row-subtitle"
+                  style="white-space:normal;text-wrap:pretty"
+                >
                   Open web links across your device in Dorabora.
                 </div>
               </div>
@@ -791,7 +601,6 @@ function renderSearchAndStartupSettings(
     {id: 'restore', label: 'Continue where you left off'},
     {id: 'newtab', label: 'Open New Tab page'},
   ];
-  const isDesktop = store.hostInfo.platform === 'desktop';
 
   return html`
     <div class="cr-card">
@@ -840,47 +649,6 @@ function renderSearchAndStartupSettings(
           )}
         </div>
       </div>
-
-      ${isDesktop
-        ? html`
-            <div class="cr-row">
-              <div class="cr-row-body">
-                <div class="cr-row-title">Show bookmarks bar</div>
-                <div class="cr-row-subtitle">
-                  Shortcut <code>Ctrl+Shift+B</code>
-                </div>
-              </div>
-              <button
-                type="button"
-                class="md-switch"
-                role="switch"
-                aria-label="Show bookmarks bar"
-                aria-checked=${String(store.bookmarksBarVisible)}
-                @click=${() => store.toggleBookmarksBar()}
-              ></button>
-            </div>
-
-            <div class="cr-row">
-              <div class="cr-row-body">
-                <div class="cr-row-title">
-                  Ask where to save each file before downloading
-                </div>
-                <div class="cr-row-subtitle">
-                  Choose a folder instead of saving directly to Downloads
-                </div>
-              </div>
-              <button
-                type="button"
-                class="md-switch"
-                role="switch"
-                aria-label="Ask where to save each file before downloading"
-                aria-checked=${String(store.askDownloadPath)}
-                @click=${() =>
-                  store.setAskDownloadPath(!store.askDownloadPath)}
-              ></button>
-            </div>
-          `
-        : nothing}
     </div>
   `;
 }

@@ -55,14 +55,11 @@ internal class AndroidUiBridge(
         }
         return JSONObject()
             .put("platform", "android")
-            .put("inlineWebview", false)
             .put("appVersion", BuildConfig.VERSION_NAME)
             .put("coreVersion", coreVersion())
             .put("isDev", false)
-            .put("devSystemDaemon", false)
             .put("enforcementActive", isOwner)
             .put("enforcementSummary", summary)
-            .put("webviewPartition", "android-default")
             .toString()
     }
 

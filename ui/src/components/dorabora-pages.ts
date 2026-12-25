@@ -15,7 +15,6 @@ import type {StoreController} from '../state/store_controller.ts';
 import {
   buildUnifiedServices,
   displayListName,
-  formatBytes,
   formatCountdown,
   formatDelay,
   formatFacetLabel,
@@ -145,20 +144,6 @@ export function renderBlockingPage(store: StoreController): TemplateResult {
     <div class="cr-internal-page">
       <header class="cr-page-header">
         <div class="cr-page-header-inner">
-          ${store.hostInfo.chromeExtension ||
-          store.hostInfo.platform === 'android'
-            ? nothing
-            : html`
-                <button
-                  type="button"
-                  class="cr-icon-btn"
-                  aria-label="Back"
-                  title="Back"
-                  @click=${() => store.leaveInternalPage()}
-                >
-                  ${CHROME_ICONS.back}
-                </button>
-              `}
           <h1 class="cr-page-title">Blocking</h1>
           ${store.blockingTab === 'rules'
             ? html`
@@ -1507,7 +1492,7 @@ export function renderHistoryPage(store: StoreController): TemplateResult {
 }
 
 // =============================================================================
-// 4. `dorabora://downloads`: Live Progress & Downloads Manager
+// 4. `dorabora://downloads`: Downloads Manager
 // =============================================================================
 
 export function renderDownloadsPage(store: StoreController): TemplateResult {
@@ -1515,23 +1500,13 @@ export function renderDownloadsPage(store: StoreController): TemplateResult {
   if (!snap) {
     return html`${nothing}`;
   }
-  const isDesktop = store.hostInfo.platform === 'desktop';
   const q = store.pageSearchQuery.trim().toLowerCase();
-  const liveItems = q
-    ? store.liveDownloads.filter(
+  const filteredSaved = q
+    ? snap.downloads.filter(
         (d) =>
           d.name.toLowerCase().includes(q) || d.url.toLowerCase().includes(q),
       )
-    : store.liveDownloads;
-  const liveUrls = new Set(store.liveDownloads.map((d) => d.url));
-  const filteredSaved = (
-    q
-      ? snap.downloads.filter(
-          (d) =>
-            d.name.toLowerCase().includes(q) || d.url.toLowerCase().includes(q),
-        )
-      : snap.downloads
-  ).filter((d) => !liveUrls.has(d.url));
+    : snap.downloads;
 
   return html`
     <div class="cr-internal-page">
@@ -1555,7 +1530,7 @@ export function renderDownloadsPage(store: StoreController): TemplateResult {
             ${CHROME_ICONS.folder}
             <span>Open folder</span>
           </button>
-          ${snap.downloads.length > 0 || store.liveDownloads.length > 0
+          ${snap.downloads.length > 0
             ? html`
                 <button
                   type="button"
@@ -1571,7 +1546,7 @@ export function renderDownloadsPage(store: StoreController): TemplateResult {
       </header>
 
       <main class="cr-page-content">
-        ${snap.downloads.length + store.liveDownloads.length > 3
+        ${snap.downloads.length > 3
           ? renderMaterialSearchField(
               'Search downloads…',
               store.pageSearchQuery,
@@ -1579,156 +1554,32 @@ export function renderDownloadsPage(store: StoreController): TemplateResult {
             )
           : nothing}
 
-        ${isDesktop
-          ? html`
-              <div class="cr-card">
-                <div class="cr-row">
-                  <div class="cr-row-body">
-                    <div class="cr-row-title">
-                      Ask where to save each file before downloading
+        <div class="cr-card">
+          ${filteredSaved.length === 0
+            ? html`<div class="cr-row">
+                <span class="cr-row-subtitle">
+                  ${snap.downloads.length === 0
+                    ? 'No downloads yet.'
+                    : 'No matching downloads.'}
+                </span>
+              </div>`
+            : filteredSaved.map(
+                (d) => html`
+                  <div
+                    class="cr-row clickable"
+                    @click=${() => void store.bridge.openDownloadsFolder()}
+                  >
+                    <span class="cr-icon-tile blue">
+                      ${CHROME_ICONS.download}
+                    </span>
+                    <div class="cr-row-body">
+                      <div class="cr-row-title">${d.name}</div>
+                      <div class="cr-row-subtitle">${d.url}</div>
                     </div>
                   </div>
-                  <button
-                    type="button"
-                    class="md-switch"
-                    role="switch"
-                    aria-label="Ask where to save each file before downloading"
-                    aria-checked=${String(store.askDownloadPath)}
-                    @click=${() =>
-                      store.setAskDownloadPath(!store.askDownloadPath)}
-                  ></button>
-                </div>
-              </div>
-            `
-          : nothing}
-
-        ${liveItems.length > 0
-          ? html`
-              <div class="cr-card">
-                ${liveItems.map((dl) => {
-                  const isActive = dl.state === 'progressing';
-                  const hasTotal = dl.totalBytes > 0;
-                  const pct = hasTotal
-                    ? Math.min(
-                        100,
-                        Math.round((dl.receivedBytes / dl.totalBytes) * 100),
-                      )
-                    : null;
-                  const statusText =
-                    dl.state === 'completed'
-                      ? `${formatBytes(dl.receivedBytes || dl.totalBytes)} · Completed`
-                      : dl.state === 'cancelled'
-                        ? 'Cancelled'
-                        : dl.state === 'interrupted'
-                          ? 'Interrupted'
-                          : `${formatBytes(dl.receivedBytes)}${hasTotal ? ` / ${formatBytes(dl.totalBytes)} (${pct}%)` : ''}${dl.paused ? ' · Paused' : ''}`;
-
-                  return html`
-                    <div class="cr-row" style="align-items:flex-start">
-                      <span class="cr-icon-tile blue">
-                        ${CHROME_ICONS.download}
-                      </span>
-                      <div class="cr-row-body">
-                        <div class="cr-row-title">${dl.name}</div>
-                        <div class="cr-row-subtitle" role="status">
-                          ${statusText}
-                        </div>
-                        ${isActive
-                          ? hasTotal
-                            ? html`<progress
-                                class="cr-progress"
-                                aria-label="Download progress for ${dl.name}"
-                                max=${dl.totalBytes}
-                                .value=${dl.receivedBytes}
-                              ></progress>`
-                            : html`<progress
-                                class="cr-progress"
-                                aria-label="Downloading ${dl.name}"
-                              ></progress>`
-                          : nothing}
-                      </div>
-                      <div style="display:flex;align-items:center;gap:6px">
-                        ${isActive
-                          ? html`
-                              <button
-                                type="button"
-                                class="cr-icon-btn"
-                                title=${dl.paused ? 'Resume' : 'Pause'}
-                                @click=${() =>
-                                  void store.controlDownload(
-                                    dl.id,
-                                    dl.paused ? 'resume' : 'pause',
-                                  )}
-                              >
-                                ${dl.paused
-                                  ? CHROME_ICONS.play
-                                  : CHROME_ICONS.pause}
-                              </button>
-                              <button
-                                type="button"
-                                class="cr-icon-btn"
-                                title="Cancel download"
-                                @click=${() =>
-                                  void store.controlDownload(dl.id, 'cancel')}
-                              >
-                                ${CHROME_ICONS.close}
-                              </button>
-                            `
-                          : dl.state === 'completed'
-                            ? html`
-                                <button
-                                  type="button"
-                                  class="cr-btn cr-btn-tonal"
-                                  @click=${() =>
-                                    void store.controlDownload(
-                                      dl.id,
-                                      'show',
-                                      dl.savePath,
-                                    )}
-                                >
-                                  Show in folder
-                                </button>
-                              `
-                            : nothing}
-                      </div>
-                    </div>
-                  `;
-                })}
-              </div>
-            `
-          : nothing}
-
-        ${filteredSaved.length > 0 || liveItems.length === 0
-          ? html`
-              <div class="cr-card">
-                ${filteredSaved.length === 0
-                  ? html`<div class="cr-row">
-                      <span class="cr-row-subtitle">
-                        ${snap.downloads.length === 0
-                          ? 'No downloads yet.'
-                          : 'No matching downloads.'}
-                      </span>
-                    </div>`
-                  : filteredSaved.map(
-                      (d) => html`
-                        <div
-                          class="cr-row clickable"
-                          @click=${() =>
-                            void store.bridge.openDownloadsFolder()}
-                        >
-                          <span class="cr-icon-tile blue">
-                            ${CHROME_ICONS.download}
-                          </span>
-                          <div class="cr-row-body">
-                            <div class="cr-row-title">${d.name}</div>
-                            <div class="cr-row-subtitle">${d.url}</div>
-                          </div>
-                        </div>
-                      `,
-                    )}
-              </div>
-            `
-          : nothing}
+                `,
+              )}
+        </div>
       </main>
     </div>
   `;

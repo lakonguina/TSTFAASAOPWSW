@@ -6,6 +6,7 @@
 pub const CORE_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 pub mod catalog;
+pub mod cloud;
 pub mod cosmetics;
 pub mod imported;
 pub mod model;

@@ -12,7 +12,11 @@ fi
 
 OUT_DIR="${ROOT_DIR}/desktop/release"
 mkdir -p "${OUT_DIR}"
-rm -f "${OUT_DIR}/Dorabora_${VERSION}_amd64.deb" "${OUT_DIR}/Dorabora_${VERSION}_amd64.AppImage"
+rm -f \
+  "${OUT_DIR}/Dorabora_${VERSION}_amd64.deb" \
+  "${OUT_DIR}/Dorabora_${VERSION}_amd64.AppImage" \
+  "${OUT_DIR}/dorabora.crx" \
+  "${OUT_DIR}/updates.xml"
 
 CHROMIUM_CACHE_DIR="${HOME}/.cache/dorabora/chromium-linux"
 CHROMIUM_SRC_DIR="${CHROMIUM_CACHE_DIR}/chrome-linux"
@@ -55,7 +59,7 @@ PID_CHROMIUM=$!
 PID_APPIMAGETOOL=$!
 
 wait "${PID_CHROMIUM}"
-"${ROOT_DIR}/scripts/build-extension.sh"
+DORABORA_RELEASE_CRX_DIR="${OUT_DIR}" "${ROOT_DIR}/scripts/build-extension.sh"
 wait "${PID_RUST}"
 wait "${PID_APPIMAGETOOL}"
 
@@ -73,6 +77,7 @@ populate_opt_dorabora() {
     ln -s "chromium/chrome_sandbox" "${opt_dir}/chrome-sandbox"
   fi
   cp -a "${ROOT_DIR}/desktop/extension" "${opt_dir}/resources/extension"
+  rm -f "${opt_dir}/resources/extension/"*.test.mjs
   cp -a "${ROOT_DIR}/desktop/chromium/theme" "${opt_dir}/resources/chromium/theme"
   rm -f "${opt_dir}/resources/chromium/theme/Cached Theme.pak"
   cp -a "${ROOT_DIR}/desktop/chromium/policy" "${opt_dir}/resources/chromium/policy"

@@ -1,9 +1,6 @@
 /**
- * @fileoverview Central reactive StoreController driving the Lit Chrome WebUI.
- *
- * Implements unidirectional data flow, Material You tonal theme persistence,
- * systematic lock confirmations, draft multi-select list editing, system-app
- * safety filtering, tab audio/pin/reorder/tear-off, and diff-based cosmetic reloads.
+ * @fileoverview Central reactive StoreController driving the Lit Chrome WebUI
+ * across Pure Chromium MV3 Extension (PC) and GeckoView + WebUI (Android).
  */
 
 import type {HostBridge, NativeTabEvent} from '../bridge/host_bridge.ts';
@@ -13,15 +10,12 @@ import type {
   CloudActivityOverview,
   ColorMode,
   CoreMeta,
-  DevicePreset,
   HostInfo,
   InstalledApp,
-  LiveDownloadProgress,
   LockActionSpec,
   ModalDialogState,
   NavHistoryPopoverState,
   OmniboxSuggestion,
-  PermissionPromptRequest,
   SearchEngineId,
   ServiceDef,
   SettingsSection,
@@ -29,7 +23,6 @@ import type {
   SitePermissionsSnapshot,
   Snapshot,
   StartupMode,
-  TabContextMenuState,
   ThemeSeed,
   WindowRule,
 } from '../model/types.ts';
@@ -38,13 +31,9 @@ import {
   parseNetscapeBookmarksHtml,
 } from '../utils/bookmarks_io.ts';
 import {
-  displayListName,
-  effectiveDelayForFacet,
-  formatFacetLabel,
   hasAnyPendingAction,
   hasApplicableWebQuota,
   hasDuePendingAction,
-  isSystemUtilityApp,
 } from '../utils/format.ts';
 import {
   ACTIVITY_URL,
@@ -67,33 +56,29 @@ import {
   SETTINGS_URL,
   unwrapViewSource,
 } from '../utils/url.ts';
-
-/** Interface exposed by `<dorabora-app>` to drive inline Electron `<webview>` tags. */
-export interface InlineWebviewDriver {
-  navigate(tabId: string, url: string): void;
-  navAction(tabId: string, action: 'back' | 'forward' | 'reload' | 'stop'): void;
-  setZoom(tabId: string, factor: number): void;
-  setAudioMuted(tabId: string, muted: boolean): void;
-  setDesktopMode(tabId: string, desktopMode: boolean): void;
-  findInPage(tabId: string, query: string, forward: boolean): void;
-  clearFind(tabId: string): void;
-  reloadMatchingDomains(domains: readonly string[] | 'all'): void;
-  getWebContentsId(tabId: string): number | null;
-}
-
-export const CHROME_DEVICE_PRESETS: readonly DevicePreset[] = [
-  {id: 'responsive', label: 'Responsive', width: 400, height: 800, dpr: 2, mobile: false},
-  {id: 'iphone-se', label: 'iPhone SE', width: 375, height: 667, dpr: 2, mobile: true},
-  {id: 'iphone-11', label: 'iPhone 11 / XR', width: 414, height: 896, dpr: 2, mobile: true},
-  {id: 'iphone-14-pro', label: 'iPhone 12 / 13 / 14 Pro', width: 390, height: 844, dpr: 3, mobile: true},
-  {id: 'iphone-14-pro-max', label: 'iPhone 14 Pro Max', width: 430, height: 932, dpr: 3, mobile: true},
-  {id: 'pixel-9', label: 'Pixel 7 / Pixel 9', width: 412, height: 915, dpr: 2.625, mobile: true},
-  {id: 'galaxy-s20', label: 'Samsung Galaxy S20 Ultra', width: 412, height: 915, dpr: 3.5, mobile: true},
-  {id: 'ipad-mini', label: 'iPad Mini', width: 768, height: 1024, dpr: 2, mobile: true},
-  {id: 'ipad-air', label: 'iPad Air', width: 820, height: 1180, dpr: 2, mobile: true},
-  {id: 'ipad-pro', label: 'iPad Pro', width: 1024, height: 1366, dpr: 2, mobile: true},
-  {id: 'nest-hub', label: 'Nest Hub', width: 1024, height: 600, dpr: 2, mobile: true},
-];
+import {
+  commitDraftListChangesAction,
+  executeConfirmedLockAction,
+  importBlocklistAction,
+  requestLockAppAction,
+  requestLockElementAction,
+  requestLockPathRuleAction,
+  requestLockWebAction,
+  requestScheduleAction,
+} from './blocking_actions.ts';
+import {
+  cloudAcceptTermsAction,
+  cloudEnableDesktopFocusAction,
+  cloudSignInWithGoogleAction,
+  cloudSignOutAction,
+  cloudSyncNowAction,
+  cloudUpdatePrefsAction,
+  computeOnboardingGateStep,
+  loadActivityOverviewAction,
+  reportOpenTabsForTelemetry,
+  requestDefaultBrowserAction,
+  type OnboardingGateStep,
+} from './cloud_actions.ts';
 
 export type StateListener = () => void;
 
@@ -101,9 +86,6 @@ const STORAGE_THEME_SEED = 'dorabora.themeSeed';
 const STORAGE_COLOR_MODE = 'dorabora.colorMode';
 const STORAGE_SEARCH_ENGINE = 'dorabora.searchEngine';
 const STORAGE_STARTUP_MODE = 'dorabora.startupMode';
-const STORAGE_BOOKMARKS_BAR = 'dorabora.bookmarksBar';
-const STORAGE_ASK_DOWNLOAD_PATH = 'dorabora.askDownloadPath';
-const STORAGE_DEVTOOLS_WIDTH = 'dorabora.devtoolsWidth';
 
 const VALID_SEEDS: ReadonlySet<string> = new Set([
   'sage',
@@ -129,18 +111,15 @@ export class StoreController {
 
   hostInfo: HostInfo = {
     platform: 'desktop',
-    inlineWebview: true,
-    appVersion: '0.4.1',
-    coreVersion: '0.1.0',
+    appVersion: '0.8.8',
+    coreVersion: '0.8.8',
     isDev: false,
-    devSystemDaemon: false,
     enforcementActive: true,
     enforcementSummary: '',
-    webviewPartition: 'persist:dorabora-chromium',
   };
 
   meta: CoreMeta = {
-    core_version: '0.1.0',
+    core_version: '0.8.8',
     element_catalog: [],
     delay_choices: [0, 5, 10, 20, 30, 60, 120, 360, 720, 1440],
     blocklist_presets: [],
@@ -148,43 +127,22 @@ export class StoreController {
 
   snapshot: Snapshot | null = null;
   installedApps: readonly InstalledApp[] = [];
-  liveDownloads: readonly LiveDownloadProgress[] = [];
-  permissionPrompts: readonly PermissionPromptRequest[] = [];
   sitePermissions: SitePermissionsSnapshot = {defaults: {}, overrides: {}};
-
-  // Docked split-pane DevTools & Device Emulation Toolbar state (Desktop PC)
   initialized = false;
-  devtoolsWidth = 480;
-  devtoolsPreviewUrl: string | null = null;
-  deviceToolbarOpen = false;
-  devicePresetId = 'iphone-11';
-  deviceWidth = 414;
-  deviceHeight = 896;
-  deviceZoom: 'fit' | number = 'fit';
 
   // Material You Appearance & Browser preferences
   themeSeed: ThemeSeed = 'terracotta';
   colorMode: ColorMode = 'system';
   searchEngine: SearchEngineId = 'google';
   startupMode: StartupMode = 'restore';
-  bookmarksBarVisible = true;
-  askDownloadPath = false;
   private readonly darkMediaQuery = window.matchMedia(
     '(prefers-color-scheme: dark)',
   );
 
-  // Secondary torn-off / Ctrl+N windows do not overwrite the primary window's saved tabs
-  private isSecondaryWindow = false;
-  readonly windowToken = `win-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-  private readonly transferredOutTabIds = new Set<string>();
-
   tabs: BrowserTab[] = [];
   activeTabId = '';
   private nextTabId = 1;
-  private readonly closedTabUrls: string[] = [];
-  tabContextMenu: TabContextMenuState | null = null;
   navHistoryPopover: NavHistoryPopoverState | null = null;
-  draggingTabId: string | null = null;
 
   // Chrome Omnibox state
   omniboxFocused = false;
@@ -194,11 +152,10 @@ export class StoreController {
   private suggestionSeq = 0;
   private readonly tabNavSeq = new Map<string, number>();
 
-  // Chrome Popovers & Full-Screen Internal Pages (`dorabora://blocking`, `dorabora://bookmarks`, etc.)
+  // Chrome Popovers & Full-Screen Internal Pages
   sitePopoverOpen = false;
   appMenuOpen = false;
   bookmarkFolderFilter = '';
-  openBookmarkBarFolder: string | null = null;
   showSystemApps = false;
   openedListId: string | null = null;
   blockingTab: 'rules' | 'activity' | 'account' = 'rules';
@@ -229,9 +186,8 @@ export class StoreController {
   cloudStatus: CloudAccountStatus | null = null;
   cloudBusy = false;
   cloudError = '';
-  cloudApiUrlDraft = '';
-  cloudExcludedDraft = '';
   termsCheckboxChecked = false;
+  contextPromptDismissed = false;
   activityOverview: CloudActivityOverview | null = null;
   activityLoading = false;
   activityError = '';
@@ -251,12 +207,10 @@ export class StoreController {
   dialogDelayCustomText = '';
   dialogDelayConfirming = false;
   blockingRefreshing = false;
-  hoverUrl = '';
   toastMessage = '';
   nowMs = Date.now();
 
   private readonly busyRuleKeys = new Set<string>();
-  private inlineDriver: InlineWebviewDriver | null = null;
   private readonly listeners = new Set<StateListener>();
   private notifyScheduled = false;
   private toastTimer: number | null = null;
@@ -265,7 +219,7 @@ export class StoreController {
   private unlistenHost: (() => void) | null = null;
   private readonly onDarkMediaChange = (): void => {
     this.applyThemeAttributes();
-    this.notify();
+    this.emitChange();
   };
 
   constructor(bridge: HostBridge) {
@@ -277,7 +231,6 @@ export class StoreController {
     if (isChromeExt) {
       this.hostInfo = {
         ...this.hostInfo,
-        inlineWebview: false,
         chromeExtension: true,
       };
     }
@@ -304,20 +257,6 @@ export class StoreController {
       if (savedStartup === 'restore' || savedStartup === 'newtab') {
         this.startupMode = savedStartup;
       }
-      const savedBar = window.localStorage.getItem(STORAGE_BOOKMARKS_BAR);
-      if (savedBar === '0' || savedBar === 'false') {
-        this.bookmarksBarVisible = false;
-      }
-      const savedAskDl = window.localStorage.getItem(STORAGE_ASK_DOWNLOAD_PATH);
-      if (savedAskDl === '1' || savedAskDl === 'true') {
-        this.askDownloadPath = true;
-      }
-      const savedDtWidth = Number(
-        window.localStorage.getItem(STORAGE_DEVTOOLS_WIDTH),
-      );
-      if (Number.isFinite(savedDtWidth) && savedDtWidth >= 280) {
-        this.devtoolsWidth = Math.round(savedDtWidth);
-      }
     } catch {}
   }
 
@@ -332,9 +271,15 @@ export class StoreController {
     document.documentElement.setAttribute('data-resolved-scheme', resolved);
     try {
       const cr = (globalThis as unknown as {
-        chrome?: {storage?: {local?: {set?: (v: Record<string, unknown>) => Promise<void>}}};
+        chrome?: {
+          storage?: {
+            local?: {set?: (v: Record<string, unknown>) => Promise<void>};
+          };
+        };
       }).chrome;
-      void cr?.storage?.local?.set?.({resolvedScheme: resolved})?.catch?.(() => {});
+      void cr?.storage?.local
+        ?.set?.({resolvedScheme: resolved})
+        ?.catch?.(() => {});
     } catch {}
     queueMicrotask(() => {
       const surface = window
@@ -353,7 +298,7 @@ export class StoreController {
       window.localStorage.setItem(STORAGE_THEME_SEED, seed);
     } catch {}
     this.applyThemeAttributes();
-    this.notify();
+    this.emitChange();
   }
 
   setColorMode(mode: ColorMode): void {
@@ -362,7 +307,7 @@ export class StoreController {
       window.localStorage.setItem(STORAGE_COLOR_MODE, mode);
     } catch {}
     this.applyThemeAttributes();
-    this.notify();
+    this.emitChange();
   }
 
   setSearchEngine(engine: SearchEngineId): void {
@@ -370,8 +315,7 @@ export class StoreController {
     try {
       window.localStorage.setItem(STORAGE_SEARCH_ENGINE, engine);
     } catch {}
-    void this.bridge.setBrowserPrefs({searchEngine: engine});
-    this.notify();
+    this.emitChange();
   }
 
   setStartupMode(mode: StartupMode): void {
@@ -379,97 +323,7 @@ export class StoreController {
     try {
       window.localStorage.setItem(STORAGE_STARTUP_MODE, mode);
     } catch {}
-    this.notify();
-  }
-
-  toggleBookmarksBar(force?: boolean): void {
-    this.bookmarksBarVisible =
-      force !== undefined ? force : !this.bookmarksBarVisible;
-    this.openBookmarkBarFolder = null;
-    try {
-      window.localStorage.setItem(
-        STORAGE_BOOKMARKS_BAR,
-        this.bookmarksBarVisible ? '1' : '0',
-      );
-    } catch {}
-    this.notify();
-  }
-
-  setAskDownloadPath(ask: boolean): void {
-    this.askDownloadPath = ask;
-    try {
-      window.localStorage.setItem(STORAGE_ASK_DOWNLOAD_PATH, ask ? '1' : '0');
-    } catch {}
-    void this.bridge.setBrowserPrefs({askDownloadPath: ask});
-    this.notify();
-  }
-
-  setDevtoolsWidth(widthPx: number, silent = false): void {
-    const maxAllowed = Math.max(320, window.innerWidth - 260);
-    const clamped = Math.round(Math.max(280, Math.min(maxAllowed, widthPx)));
-    if (clamped === this.devtoolsWidth) return;
-    this.devtoolsWidth = clamped;
-    try {
-      window.localStorage.setItem(STORAGE_DEVTOOLS_WIDTH, String(clamped));
-    } catch {}
-    if (!silent) {
-      this.notify();
-    }
-  }
-
-  closeActiveTabDevTools(): void {
-    const tab = this.activeTab;
-    this.updateTab(tab.id, {devtoolsOpen: false});
-    this.devtoolsPreviewUrl = null;
-    if (this.deviceToolbarOpen) {
-      this.deviceToolbarOpen = false;
-      this.syncActiveDeviceEmulation();
-    }
-    this.notify();
-    const guestId = this.inlineDriver?.getWebContentsId(tab.id) ?? null;
-    void this.bridge.guestAction(guestId, 'close-devtools');
-  }
-
-  toggleDeviceToolbar(): void {
-    if (this.hostInfo.platform !== 'desktop') return;
-    this.deviceToolbarOpen = !this.deviceToolbarOpen;
-    this.syncActiveDeviceEmulation();
-    this.notify();
-  }
-
-  selectDevicePreset(presetId: string): void {
-    const found = CHROME_DEVICE_PRESETS.find((p) => p.id === presetId);
-    if (!found) return;
-    this.devicePresetId = found.id;
-    if (found.id !== 'responsive') {
-      this.deviceWidth = found.width;
-      this.deviceHeight = found.height;
-    }
-    this.syncActiveDeviceEmulation();
-    this.notify();
-  }
-
-  setDeviceDimensions(
-    width: number,
-    height: number,
-    switchToResponsive = true,
-  ): void {
-    const w = Math.round(Math.max(200, Math.min(3840, width || this.deviceWidth)));
-    const h = Math.round(Math.max(200, Math.min(3840, height || this.deviceHeight)));
-    this.deviceWidth = w;
-    this.deviceHeight = h;
-    if (switchToResponsive && this.devicePresetId !== 'responsive') {
-      this.devicePresetId = 'responsive';
-      this.syncActiveDeviceEmulation();
-    }
-    this.notify();
-  }
-
-  rotateDevice(): void {
-    const prevW = this.deviceWidth;
-    this.deviceWidth = this.deviceHeight;
-    this.deviceHeight = prevW;
-    this.notify();
+    this.emitChange();
   }
 
   setBlockingTab(tab: 'rules' | 'activity' | 'account'): void {
@@ -478,63 +332,34 @@ export class StoreController {
     if (tab === 'activity' && !this.activityOverview && !this.activityLoading) {
       void this.loadActivityOverview({flush: false});
     }
-    this.notify();
+    this.emitChange();
   }
 
   setActivityPage(page: number): void {
     const next = Math.max(1, Math.floor(page));
     if (this.activityPage === next) return;
     this.activityPage = next;
-    this.notify();
+    this.emitChange();
   }
 
   switchSpace(space: 'browser' | 'blocking' | 'settings'): void {
     this.closeTransientMenus();
     if (this.hostInfo.chromeExtension) {
       const cr = (globalThis as unknown as {
-        chrome?: {runtime?: {sendMessage?: (msg: unknown) => Promise<unknown>}};
+        chrome?: {
+          runtime?: {sendMessage?: (msg: unknown) => Promise<unknown>};
+        };
       }).chrome;
-      if (this.hostInfo.platform === 'android') {
       if (space === 'browser') {
-        if (this.mobileActiveSpace !== 'browser') {
-          this.mobileActiveSpace = 'browser';
-          this.syncAndroidActiveTab();
-          this.notify();
-        } else {
-          const kind = parseInternalPage(this.activeTab.url);
-          if (kind === 'blocking' || kind === 'activity') {
-            this.leaveInternalPage();
-          }
-        }
-        return;
-      }
-      this.mobileTabsOpen = false;
-      this.openedListId = null;
-      this.listRulePickerOpen = false;
-      this.listDraftMembers.clear();
-      if (space === 'settings') {
-        this.blockingTab = 'account';
-      }
-      this.mobileActiveSpace = 'blocking';
-      void this.refreshInstalledApps();
-      if (
-        this.blockingTab === 'activity' &&
-        this.cloudStatus?.signedIn &&
-        !this.activityOverview &&
-        !this.activityLoading
-      ) {
-        void this.loadActivityOverview({flush: false});
-      }
-      this.syncAndroidActiveTab();
-      this.notify();
-      return;
-    }
-    if (space === 'browser') {
-        void cr?.runtime?.sendMessage?.({type: 'switch_space', space: 'browser'}).catch(() => {});
+        void cr?.runtime
+          ?.sendMessage?.({type: 'switch_space', space: 'browser'})
+          .catch(() => {});
         return;
       }
       if (window.location.pathname.endsWith('/newtab.html')) {
-        void cr?.runtime?.sendMessage?.({type: 'switch_space', space}).catch(() => {});
+        void cr?.runtime
+          ?.sendMessage?.({type: 'switch_space', space})
+          .catch(() => {});
         return;
       }
       this.openedListId = null;
@@ -545,54 +370,40 @@ export class StoreController {
       this.openInternalPage(BLOCKING_URL);
       return;
     }
-    if (this.hostInfo.platform === 'android') {
-      if (space === 'browser') {
-        if (this.mobileActiveSpace !== 'browser') {
-          this.mobileActiveSpace = 'browser';
-          this.syncAndroidActiveTab();
-          this.notify();
-        } else {
-          const kind = parseInternalPage(this.activeTab.url);
-          if (kind === 'blocking' || kind === 'activity') {
-            this.leaveInternalPage();
-          }
-        }
-        return;
-      }
-      this.mobileTabsOpen = false;
-      this.openedListId = null;
-      this.listRulePickerOpen = false;
-      this.listDraftMembers.clear();
-      if (space === 'settings') {
-        this.blockingTab = 'account';
-      }
-      this.mobileActiveSpace = 'blocking';
-      void this.refreshInstalledApps();
-      if (
-        this.blockingTab === 'activity' &&
-        this.cloudStatus?.signedIn &&
-        !this.activityOverview &&
-        !this.activityLoading
-      ) {
-        void this.loadActivityOverview({flush: false});
-      }
-      this.syncAndroidActiveTab();
-      this.notify();
-      return;
-    }
+
     if (space === 'browser') {
-      const kind = parseInternalPage(this.activeTab.url);
-      if (kind !== null && kind !== 'newtab') {
-        this.leaveInternalPage();
+      if (this.mobileActiveSpace !== 'browser') {
+        this.mobileActiveSpace = 'browser';
+        this.syncAndroidActiveTab();
+        this.emitChange();
+      } else {
+        const kind = parseInternalPage(this.activeTab.url);
+        if (kind === 'blocking' || kind === 'activity') {
+          this.leaveInternalPage();
+        }
       }
       return;
     }
-    if (space === 'blocking') {
-      this.openedListId = null;
-      this.openInternalPage(BLOCKING_URL);
-      return;
+
+    this.mobileTabsOpen = false;
+    this.openedListId = null;
+    this.listRulePickerOpen = false;
+    this.listDraftMembers.clear();
+    if (space === 'settings') {
+      this.blockingTab = 'account';
     }
-    this.openSettingsTab();
+    this.mobileActiveSpace = 'blocking';
+    void this.refreshInstalledApps();
+    if (
+      this.blockingTab === 'activity' &&
+      this.cloudStatus?.signedIn &&
+      !this.activityOverview &&
+      !this.activityLoading
+    ) {
+      void this.loadActivityOverview({flush: false});
+    }
+    this.syncAndroidActiveTab();
+    this.emitChange();
   }
 
   syncFromChromeHash(): void {
@@ -611,7 +422,7 @@ export class StoreController {
             }
           : t,
       );
-      this.notify();
+      this.emitChange();
       return;
     }
     this.tabs = this.tabs.map((t) =>
@@ -629,64 +440,11 @@ export class StoreController {
     }
   }
 
-  setDeviceZoom(zoom: 'fit' | number): void {
-    this.deviceZoom = zoom;
-    this.notify();
-  }
-
-  private syncActiveDeviceEmulation(): void {
-    if (!this.hostInfo.inlineWebview) return;
-    const guestId = this.inlineDriver?.getWebContentsId(this.activeTab.id) ?? null;
-    if (guestId === null) return;
-    const preset = CHROME_DEVICE_PRESETS.find((p) => p.id === this.devicePresetId);
-    const enabled = this.deviceToolbarOpen && this.activeTab.devtoolsOpen;
-    void this.bridge.setDeviceEmulation({
-      guestId,
-      enabled,
-      mobile: Boolean(enabled && preset?.mobile),
-    });
-  }
-
-  activePermissionPrompt(): PermissionPromptRequest | null {
-    if (this.permissionPrompts.length === 0) return null;
-    const activeGuestId =
-      this.inlineDriver?.getWebContentsId(this.activeTabId) ?? null;
-    if (activeGuestId !== null) {
-      return (
-        this.permissionPrompts.find((p) => p.guestId === activeGuestId) ?? null
-      );
-    }
-    return null;
-  }
-
-  resolvePermissionPrompt(
-    id: string,
-    decision: 'allow' | 'block' | 'dismiss',
-  ): void {
-    this.permissionPrompts = this.permissionPrompts.filter((p) => p.id !== id);
-    void this.bridge
-      .resolvePermission(id, decision)
-      .then(() => this.bridge.getSitePermissions())
-      .then((perms) => {
-        this.sitePermissions = perms;
-        this.notify();
-      })
-      .catch(() => {});
-    this.notify();
-  }
-
   defaultPermissionDecision(permission: string): SitePermissionDecision {
     const explicit = this.sitePermissions.defaults[permission];
     if (explicit) return explicit;
     const def = CORE_SITE_PERMISSIONS.find((p) => p.id === permission);
     return def ? def.defaultDecision : 'ask';
-  }
-
-  sitePermissionOverride(
-    origin: string,
-    permission: string,
-  ): SitePermissionDecision {
-    return this.sitePermissions.overrides[`${origin}|${permission}`] ?? 'ask';
   }
 
   async setSitePermission(
@@ -699,7 +457,7 @@ export class StoreController {
       permission,
       setting,
     );
-    this.notify();
+    this.emitChange();
   }
 
   async setDefaultPermission(
@@ -710,7 +468,7 @@ export class StoreController {
       permission,
       setting,
     );
-    this.notify();
+    this.emitChange();
   }
 
   async resetSitePermissions(origin?: string): Promise<void> {
@@ -718,7 +476,7 @@ export class StoreController {
     this.showToast(
       origin ? 'Site permissions reset' : 'All site permissions reset',
     );
-    this.notify();
+    this.emitChange();
   }
 
   isRuleBusy(key: string): boolean {
@@ -733,17 +491,13 @@ export class StoreController {
       return;
     }
     this.busyRuleKeys.add(key);
-    this.notify();
+    this.emitChange();
     try {
       await fn();
     } finally {
       this.busyRuleKeys.delete(key);
-      this.notify();
+      this.emitChange();
     }
-  }
-
-  attachInlineDriver(driver: InlineWebviewDriver | null): void {
-    this.inlineDriver = driver;
   }
 
   subscribe(listener: StateListener): () => void {
@@ -753,7 +507,7 @@ export class StoreController {
     };
   }
 
-  private notify(): void {
+  emitChange(): void {
     this.syncAndroidOverlayBounds();
     if (this.notifyScheduled) {
       return;
@@ -769,7 +523,6 @@ export class StoreController {
 
   async init(): Promise<void> {
     const params = new URLSearchParams(window.location.search);
-    this.isSecondaryWindow = params.get('freshWindow') === '1';
     const launchUrlParam = params.get('initialUrl');
 
     const withStartupRetry = async <T>(fn: () => Promise<T>): Promise<T> => {
@@ -810,13 +563,6 @@ export class StoreController {
     this.sitePermissions = sitePerms;
     this.applyCloudStatus(cloudStatus);
 
-    this.bridge.registerWindowToken(this.windowToken);
-
-    void this.bridge.setBrowserPrefs({
-      askDownloadPath: this.askDownloadPath,
-      searchEngine: this.searchEngine,
-    });
-
     this.unlistenHost = this.bridge.subscribe({
       onTabEvent: (ev) => this.applyNativeTabEvent(ev),
       onNewTabRequested: (url, incog) => {
@@ -839,108 +585,20 @@ export class StoreController {
         this.showToast(`Downloading ${name}`);
         void this.refreshSnapshot();
       },
-      onDownloadProgress: (item) => {
-        const idx = this.liveDownloads.findIndex((d) => d.id === item.id);
-        if (idx === -1) {
-          this.liveDownloads = [item, ...this.liveDownloads].slice(0, 40);
-        } else {
-          this.liveDownloads = [
-            ...this.liveDownloads.slice(0, idx),
-            item,
-            ...this.liveDownloads.slice(idx + 1),
-          ];
-        }
-        if (item.state === 'completed') {
-          void this.refreshSnapshot();
-        }
-        this.notify();
-      },
-      onCosmeticScriptUpdated: () => {},
       onSnapshotPushed: (snap) => {
         this.applySnapshot(snap);
       },
       onUpdateStatus: (status) => {
         this.updateStatus = status;
-        if (/restart app/i.test(status)) {
-          this.showToast(status);
-        }
-        this.notify();
+        this.emitChange();
       },
       onHtmlFullscreenChanged: (fullscreen) => {
         this.htmlFullscreen = fullscreen;
-        this.notify();
-      },
-      onSslError: (guestId, url, host) => {
-        const matched =
-          this.tabs.find(
-            (t) => this.inlineDriver?.getWebContentsId(t.id) === guestId,
-          ) ?? this.activeTab;
-        if (matched) {
-          this.updateTab(matched.id, {
-            url: url || matched.url,
-            sslErrorHost: host,
-            loading: false,
-            progress: 100,
-          });
-          this.notify();
-        }
-      },
-      onPermissionRequest: (req) => {
-        if (!this.permissionPrompts.some((p) => p.id === req.id)) {
-          this.permissionPrompts = [...this.permissionPrompts, req];
-          this.notify();
-        }
-      },
-      onPermissionDismissed: (id) => {
-        this.permissionPrompts = this.permissionPrompts.filter(
-          (p) => p.id !== id,
-        );
-        this.notify();
-      },
-      onSitePermissionsChanged: (perms) => {
-        this.sitePermissions = perms;
-        this.notify();
+        this.emitChange();
       },
       onCloudStatusChanged: (status) => {
         this.applyCloudStatus(status);
-        this.notify();
-      },
-      onTabTransferredOut: (sourceWindowToken, tabId) => {
-        if (sourceWindowToken !== this.windowToken) return;
-        this.transferredOutTabIds.add(tabId);
-        if (this.draggingTabId === tabId) {
-          this.draggingTabId = null;
-        }
-        this.closeTab(tabId);
-      },
-      onDevToolsStateChanged: (guestId, open) => {
-        const matched =
-          this.tabs.find(
-            (t) => this.inlineDriver?.getWebContentsId(t.id) === guestId,
-          ) ?? (open ? this.activeTab : undefined);
-        if (matched) {
-          this.updateTab(matched.id, {devtoolsOpen: open});
-          if (!open) {
-            this.devtoolsPreviewUrl = null;
-            if (matched.id === this.activeTabId && this.deviceToolbarOpen) {
-              this.deviceToolbarOpen = false;
-              this.syncActiveDeviceEmulation();
-            }
-          }
-          this.notify();
-        }
-      },
-      onForwardedShortcut: (ev) => {
-        window.dispatchEvent(
-          new KeyboardEvent('keydown', {
-            key: ev.key,
-            ctrlKey: ev.ctrl,
-            shiftKey: ev.shift,
-            altKey: ev.alt,
-            bubbles: true,
-            cancelable: true,
-          }),
-        );
+        this.emitChange();
       },
     });
 
@@ -960,28 +618,29 @@ export class StoreController {
     const normalizedLaunch = launchUrlParam
       ? normalizeOmniboxInput(launchUrlParam, this.searchEngine)
       : null;
-    const initialUrls = this.isSecondaryWindow
-      ? [normalizedLaunch ?? NEW_TAB_URL]
-      : normalizedLaunch
-        ? [...baseSavedTabs, normalizedLaunch]
-        : baseSavedTabs;
+    const initialUrls = normalizedLaunch
+      ? [...baseSavedTabs, normalizedLaunch]
+      : baseSavedTabs;
 
     this.tabs = initialUrls.map((rawUrl) => {
       const url = rawUrl || NEW_TAB_URL;
       return this.makeTabRecord(url, hostInfo.platform === 'desktop', false);
     });
     const clampedIdx =
-      this.isSecondaryWindow || this.startupMode === 'newtab' || this.hostInfo.chromeExtension
+      this.startupMode === 'newtab' || this.hostInfo.chromeExtension
         ? normalizedLaunch
           ? this.tabs.length - 1
           : 0
         : normalizedLaunch
           ? this.tabs.length - 1
-          : Math.max(0, Math.min(snapshot?.saved_tab_index ?? 0, this.tabs.length - 1));
+          : Math.max(
+              0,
+              Math.min(snapshot?.saved_tab_index ?? 0, this.tabs.length - 1),
+            );
     this.activeTabId = this.tabs[clampedIdx]?.id ?? this.tabs[0].id;
     this.omniboxDraft = displayOmniboxUrl(this.activeTab.url);
 
-    if (!this.hostInfo.inlineWebview && !this.hostInfo.chromeExtension) {
+    if (!this.hostInfo.chromeExtension) {
       for (const t of this.tabs) {
         if (isNavigableWebUrl(t.url)) {
           this.bridge.nativeTabOpen(t.id, t.url);
@@ -997,115 +656,40 @@ export class StoreController {
       this.onSecondTick();
     }, 1000);
 
-    this.telemetryTimer = window.setInterval(() => {
-      this.reportOpenTabsForTelemetry();
-    }, 15_000);
+    if (!this.hostInfo.chromeExtension) {
+      this.telemetryTimer = window.setInterval(() => {
+        reportOpenTabsForTelemetry(this);
+      }, 15_000);
+    }
 
     this.initialized = true;
-    this.notify();
-    if (
-      !this.hostInfo.chromeExtension &&
-      parseInternalPage(this.activeTab.url) === 'newtab'
-    ) {
-      this.focusOmniboxInput();
-    }
+    this.emitChange();
   }
 
-  focusOmniboxInput(): void {
-    if (
-      this.hostInfo.platform !== 'desktop' ||
-      this.onboardingGateStep !== null
-    ) {
-      return;
-    }
-    if (!this.omniboxFocused) {
-      this.omniboxFocused = true;
-      this.omniboxSelectedIndex = 0;
-      this.omniboxDraft = displayOmniboxUrl(this.activeTab.url);
-      this.notify();
-    }
-    const tryFocus = (): void => {
-      const active = document.activeElement as HTMLElement | null;
-      if (active && active.id !== 'cr-omnibox-input') {
-        try {
-          active.blur();
-        } catch {}
-      }
-      const input = document.getElementById(
-        'cr-omnibox-input',
-      ) as HTMLInputElement | null;
-      if (input) {
-        input.focus();
-        input.select();
-      }
-    };
-    queueMicrotask(tryFocus);
-    window.requestAnimationFrame(tryFocus);
-    window.setTimeout(() => {
-      if (!this.omniboxFocused) return;
-      const input = document.getElementById(
-        'cr-omnibox-input',
-      ) as HTMLInputElement | null;
-      if (input && document.activeElement !== input) {
-        input.focus();
-        input.select();
-      }
-    }, 28);
-  }
+  // ---------------------------------------------------------------------------
+  // Cloud Account & Activity Delegates
+  // ---------------------------------------------------------------------------
 
-  private applyCloudStatus(status: CloudAccountStatus | null): void {
+  applyCloudStatus(status: CloudAccountStatus | null): void {
     this.cloudStatus = status;
-    if (status) {
-      this.cloudApiUrlDraft = status.apiUrl;
-      this.cloudExcludedDraft = status.excludedDomains.join(', ');
-    }
     this.syncAndroidActiveTab();
   }
 
-  get onboardingGateStep():
-    | 'terms'
-    | 'android-usage'
-    | 'android-context'
-    | 'desktop-focus'
-    | null {
-    const cloud = this.cloudStatus;
-    if (!cloud?.signedIn) {
-      return null;
-    }
-    if (
-      cloud.requiredTermsVersion &&
-      cloud.termsAcceptedVersion !== cloud.requiredTermsVersion
-    ) {
-      return 'terms';
-    }
-    if (
-      this.hostInfo.platform === 'android' &&
-      cloud.usageAccessGranted === false
-    ) {
-      return 'android-usage';
-    }
-    if (
-      this.hostInfo.platform === 'android' &&
-      !this.contextPromptDismissed &&
-      (cloud.notificationAccessGranted === false ||
-        cloud.locationGranted === false)
-    ) {
-      return 'android-context';
-    }
-    if (
-      this.hostInfo.platform === 'desktop' &&
-      cloud.desktopFocusGranted === false
-    ) {
-      return 'desktop-focus';
-    }
-    return null;
+  get onboardingGateStep(): OnboardingGateStep {
+    return computeOnboardingGateStep(this);
   }
 
-  private contextPromptDismissed = false;
+  get currentActivityLoadSeq(): number {
+    return this.activityLoadSeq;
+  }
+
+  nextActivityLoadSeq(): number {
+    return ++this.activityLoadSeq;
+  }
 
   dismissContextOnboarding(): void {
     this.contextPromptDismissed = true;
-    this.notify();
+    this.emitChange();
   }
 
   async openNotificationAccessSettings(): Promise<void> {
@@ -1116,224 +700,55 @@ export class StoreController {
     await this.bridge.requestLocationPermission();
   }
 
-  setTermsCheckboxChecked(checked: boolean): void {
-    this.termsCheckboxChecked = checked;
-    this.notify();
-  }
-
-  async cloudAcceptTerms(): Promise<void> {
-    const version = this.cloudStatus?.requiredTermsVersion || '2026-12-23';
-    this.cloudBusy = true;
-    this.cloudError = '';
-    this.notify();
-    try {
-      const status = await this.bridge.cloudAcceptTerms(version);
-      this.termsCheckboxChecked = false;
-      this.applyCloudStatus(status);
-    } catch (err) {
-      this.cloudError = err instanceof Error ? err.message : String(err);
-    } finally {
-      this.cloudBusy = false;
-      this.notify();
-    }
-  }
-
-  async cloudEnableDesktopFocus(): Promise<void> {
-    this.cloudBusy = true;
-    this.cloudError = '';
-    this.notify();
-    try {
-      const status = await this.bridge.cloudEnableDesktopFocus();
-      this.applyCloudStatus(status);
-      if (status?.desktopFocusNeedsRelogin) {
-        this.showToast(
-          'Extension installed. Log out and back in once to activate tracking',
-        );
-      } else if (status?.desktopFocusGranted) {
-        this.showToast('Desktop app tracking enabled');
-      }
-    } catch (err) {
-      this.cloudError = err instanceof Error ? err.message : String(err);
-    } finally {
-      this.cloudBusy = false;
-      this.notify();
-    }
-  }
-
-  private reportOpenTabsForTelemetry(): void {
-    if (!this.cloudStatus?.signedIn || !this.cloudStatus.telemetryEnabled) {
-      return;
-    }
-    const active = this.activeTab;
-    const activeTab =
-      active && isNavigableWebUrl(active.url)
-        ? {
-            url: active.url,
-            title: active.title,
-            incognito: active.incognito,
-            referrerHost: active.referrerHost || 'direct',
-            audible: active.audible,
-          }
-        : null;
-    const openTabs = this.tabs
-      .filter((t) => isNavigableWebUrl(t.url))
-      .map((t) => ({
-        url: t.url,
-        title: t.title,
-        incognito: t.incognito,
-        referrerHost: t.referrerHost || 'direct',
-        audible: t.audible,
-      }));
-    this.bridge.reportOpenTabs({activeTab, openTabs});
-  }
-
-  async cloudSignInWithGoogle(): Promise<void> {
-    this.cloudBusy = true;
-    this.cloudError = '';
-    this.notify();
-    try {
-      const status = await this.bridge.cloudSignInGoogle();
-      this.applyCloudStatus(status);
-      this.showToast('Signed in with Google');
-      this.reportOpenTabsForTelemetry();
-      if (
-        status?.signedIn &&
-        parseInternalPage(this.activeTab.url) === 'settings' &&
-        this.settingsSubpage === 'account'
-      ) {
-        void this.loadActivityOverview({flush: true});
-      }
-    } catch (err) {
-      this.cloudError = err instanceof Error ? err.message : String(err);
-    } finally {
-      this.cloudBusy = false;
-      this.notify();
-    }
-  }
-
   async openUsageAccessSettings(): Promise<void> {
     await this.bridge.openUsageAccessSettings();
   }
 
-  async requestDefaultBrowser(): Promise<void> {
-    await this.bridge.setDefaultBrowser();
-    const fresh = await this.bridge.cloudGetStatus().catch(() => null);
-    if (fresh) {
-      this.applyCloudStatus(fresh);
-      this.notify();
-    }
+  setTermsCheckboxChecked(checked: boolean): void {
+    this.termsCheckboxChecked = checked;
+    this.emitChange();
   }
 
-  async cloudSignOut(): Promise<void> {
-    this.cloudBusy = true;
-    this.cloudError = '';
-    this.notify();
-    try {
-      const status = await this.bridge.cloudSignOut();
-      this.applyCloudStatus(status);
-      this.showToast('Signed out');
-    } catch (err) {
-      this.cloudError = err instanceof Error ? err.message : String(err);
-    } finally {
-      this.cloudBusy = false;
-      this.notify();
-    }
+  cloudAcceptTerms(): Promise<void> {
+    return cloudAcceptTermsAction(this);
   }
 
-  async cloudUpdatePrefs(patch: {
+  cloudEnableDesktopFocus(): Promise<void> {
+    return cloudEnableDesktopFocusAction(this);
+  }
+
+  cloudSignInWithGoogle(): Promise<void> {
+    return cloudSignInWithGoogleAction(this);
+  }
+
+  requestDefaultBrowser(): Promise<void> {
+    return requestDefaultBrowserAction(this);
+  }
+
+  cloudSignOut(): Promise<void> {
+    return cloudSignOutAction(this);
+  }
+
+  cloudUpdatePrefs(patch: {
     readonly apiUrl?: string;
     readonly telemetryEnabled?: boolean;
     readonly capturePageTitles?: boolean;
     readonly excludedDomains?: readonly string[];
   }): Promise<void> {
-    this.cloudBusy = true;
-    this.cloudError = '';
-    this.notify();
-    try {
-      const status = await this.bridge.cloudUpdatePrefs(patch);
-      this.applyCloudStatus(status);
-      this.reportOpenTabsForTelemetry();
-    } catch (err) {
-      this.cloudError = err instanceof Error ? err.message : String(err);
-    } finally {
-      this.cloudBusy = false;
-      this.notify();
-    }
+    return cloudUpdatePrefsAction(this, patch);
   }
 
-  async cloudSyncNow(): Promise<void> {
-    this.reportOpenTabsForTelemetry();
-    this.cloudBusy = true;
-    this.cloudError = '';
-    this.notify();
-    try {
-      const status = await this.bridge.cloudSyncNow();
-      this.applyCloudStatus(status);
-      this.showToast(
-        status?.lastSyncError
-          ? `Sync error: ${status.lastSyncError}`
-          : 'Activity synced',
-      );
-    } catch (err) {
-      this.cloudError = err instanceof Error ? err.message : String(err);
-    } finally {
-      this.cloudBusy = false;
-      this.notify();
-    }
+  cloudSyncNow(): Promise<void> {
+    return cloudSyncNowAction(this);
   }
 
-  async loadActivityOverview(options?: {readonly flush?: boolean}): Promise<void> {
-    if (!this.cloudStatus?.signedIn) {
-      this.activityOverview = null;
-      this.activityError = '';
-      this.notify();
-      return;
-    }
-    const seq = ++this.activityLoadSeq;
-    const params = {
-      days: this.activityDays,
-      platform: this.activityPlatform,
-      state: this.activityState,
-    };
-    this.activityLoading = true;
-    this.activityError = '';
-    this.hoveredDailyIndex = null;
-    this.hoveredHourlyIndex = null;
-    this.notify();
-    try {
-      // Stale-while-revalidate: fetch existing BigQuery stats immediately (~0.5s) before any slow flush.
-      const quick = await this.bridge.cloudGetStatsOverview({
-        ...params,
-        flush: false,
-      });
-      if (seq !== this.activityLoadSeq) return;
-      this.activityOverview = quick;
-      if (!options?.flush) {
-        return;
-      }
-      this.notify();
-      // Background flush + refresh so freshly recorded segments appear without blocking initial render.
-      const fresh = await this.bridge.cloudGetStatsOverview({
-        ...params,
-        flush: true,
-      });
-      if (seq !== this.activityLoadSeq) return;
-      this.activityOverview = fresh;
-    } catch (err) {
-      if (seq !== this.activityLoadSeq) return;
-      this.activityError =
-        err instanceof Error ? err.message : 'Failed to load activity stats';
-    } finally {
-      if (seq === this.activityLoadSeq) {
-        this.activityLoading = false;
-        this.notify();
-      }
-    }
+  loadActivityOverview(options?: {readonly flush?: boolean}): Promise<void> {
+    return loadActivityOverviewAction(this, options);
   }
 
   setActivityFilter(query: string): void {
     this.activityFilter = query;
-    this.notify();
+    this.emitChange();
   }
 
   setHoveredChartBar(chart: 'daily' | 'hourly', index: number | null): void {
@@ -1344,7 +759,7 @@ export class StoreController {
       if (this.hoveredHourlyIndex === index) return;
       this.hoveredHourlyIndex = index;
     }
-    this.notify();
+    this.emitChange();
   }
 
   dispose(): void {
@@ -1369,12 +784,12 @@ export class StoreController {
     return (
       this.tabs.find((t) => t.id === this.activeTabId) ??
       this.tabs[0] ??
-      this.makeTabRecord(NEW_TAB_URL, true)
+      this.makeTabRecord(NEW_TAB_URL, false)
     );
   }
 
   get isDevSandbox(): boolean {
-    return this.hostInfo.isDev && !this.hostInfo.devSystemDaemon;
+    return this.hostInfo.isDev;
   }
 
   showToast(msg: string): void {
@@ -1384,13 +799,13 @@ export class StoreController {
     }
     this.toastTimer = window.setTimeout(() => {
       this.toastMessage = '';
-      this.notify();
+      this.emitChange();
     }, 2600);
-    this.notify();
+    this.emitChange();
   }
 
   // ---------------------------------------------------------------------------
-  // Tab, Audio, Pin, Reorder, Tear-off & Multi-Window Operations
+  // Android Native Tab Pool & Internal Routing Operations
   // ---------------------------------------------------------------------------
 
   private makeTabRecord(
@@ -1411,13 +826,9 @@ export class StoreController {
       blockedUrl: null,
       networkError: null,
       sslErrorHost: null,
-      zoom: 1,
       desktopMode: desktopDefault,
       audible: false,
-      muted: false,
-      pinned: false,
       incognito,
-      devtoolsOpen: false,
       referrerHost: 'direct',
       internalHistory: [url],
       internalIndex: 0,
@@ -1442,7 +853,7 @@ export class StoreController {
   }
 
   private persistTabs(): void {
-    if (this.isSecondaryWindow) {
+    if (this.hostInfo.chromeExtension) {
       return;
     }
     const normalTabs = this.tabs.filter((t) => !t.incognito);
@@ -1473,6 +884,10 @@ export class StoreController {
     incognito = false,
   ): Promise<void> {
     const url = normalizeOmniboxInput(rawUrl, this.searchEngine);
+    if (this.hostInfo.chromeExtension && isNavigableWebUrl(url)) {
+      window.open(url, activate ? '_self' : '_blank', 'noopener');
+      return;
+    }
     const tab = this.makeTabRecord(
       url,
       this.hostInfo.platform === 'desktop',
@@ -1492,28 +907,15 @@ export class StoreController {
     } else {
       this.tabs = [...this.tabs, tab];
     }
-    const isNewTabPage = parseInternalPage(url) === 'newtab';
     if (activate) {
       this.activeTabId = tab.id;
       this.mobileTabsOpen = false;
       this.closeTransientMenus();
       this.omniboxDraft = displayOmniboxUrl(url);
-      if (
-        isNewTabPage &&
-        this.hostInfo.platform === 'desktop' &&
-        this.onboardingGateStep === null
-      ) {
-        this.omniboxFocused = true;
-        this.omniboxSelectedIndex = 0;
-      }
     }
     this.persistTabs();
-    this.reportOpenTabsForTelemetry();
-    this.notify();
-
-    if (activate && isNewTabPage) {
-      this.focusOmniboxInput();
-    }
+    reportOpenTabsForTelemetry(this);
+    this.emitChange();
 
     if (isNavigableWebUrl(url)) {
       const navSeq = (this.tabNavSeq.get(tab.id) ?? 0) + 1;
@@ -1532,187 +934,15 @@ export class StoreController {
           progress: 100,
         });
         this.syncAndroidActiveTab();
-        this.notify();
+        this.emitChange();
         return;
       }
-      if (!this.hostInfo.inlineWebview) {
-        this.bridge.nativeTabOpen(tab.id, url, incognito);
-        if (activate) {
-          this.syncAndroidActiveTab();
-        }
+      this.bridge.nativeTabOpen(tab.id, url, incognito);
+      if (activate) {
+        this.syncAndroidActiveTab();
       }
     } else {
       this.syncAndroidActiveTab();
-    }
-  }
-
-  openNewWindow(url = NEW_TAB_URL): void {
-    this.closeTransientMenus();
-    void this.bridge.openNewWindow(url);
-  }
-
-  detachTabToNewWindow(
-    tabId: string,
-    screenX?: number,
-    screenY?: number,
-  ): void {
-    if (this.transferredOutTabIds.has(tabId)) {
-      return;
-    }
-    const tab = this.tabs.find((t) => t.id === tabId);
-    if (!tab || this.hostInfo.platform !== 'desktop' || this.tabs.length <= 1) {
-      return;
-    }
-    this.closeTransientMenus();
-    void this.bridge.openNewWindow(tab.url, screenX, screenY);
-    this.closeTab(tabId);
-  }
-
-  wasTabTransferredOut(tabId: string): boolean {
-    return this.transferredOutTabIds.has(tabId);
-  }
-
-  async acceptDroppedTab(
-    payload: {
-      readonly sourceWindowToken: string;
-      readonly tabId: string;
-      readonly url: string;
-      readonly title?: string;
-      readonly pinned?: boolean;
-      readonly incognito?: boolean;
-    },
-    beforeTabId?: string,
-  ): Promise<void> {
-    if (
-      !payload ||
-      payload.sourceWindowToken === this.windowToken ||
-      !payload.tabId
-    ) {
-      return;
-    }
-    const tab = this.makeTabRecord(
-      payload.url || NEW_TAB_URL,
-      this.hostInfo.platform === 'desktop',
-      Boolean(payload.incognito),
-    );
-    const enriched: BrowserTab = {
-      ...tab,
-      title: payload.title?.trim() || tab.title,
-      pinned: Boolean(payload.pinned),
-    };
-    const beforeIdx = beforeTabId
-      ? this.tabs.findIndex((t) => t.id === beforeTabId)
-      : -1;
-    if (beforeIdx !== -1) {
-      this.tabs = [
-        ...this.tabs.slice(0, beforeIdx),
-        enriched,
-        ...this.tabs.slice(beforeIdx),
-      ];
-    } else {
-      this.tabs = [...this.tabs, enriched];
-    }
-    this.activeTabId = enriched.id;
-    this.omniboxDraft = displayOmniboxUrl(enriched.url);
-    this.persistTabs();
-    this.reportOpenTabsForTelemetry();
-    this.notify();
-    await this.bridge.completeTabTransfer(
-      payload.sourceWindowToken,
-      payload.tabId,
-    );
-  }
-
-  duplicateTab(tabId: string): void {
-    const tab = this.tabs.find((t) => t.id === tabId);
-    if (!tab) return;
-    this.closeTransientMenus();
-    void this.openTab(tab.url, true, tabId, tab.incognito);
-  }
-
-  toggleTabMuted(tabId: string): void {
-    const tab = this.tabs.find((t) => t.id === tabId);
-    if (!tab) return;
-    const nextMuted = !tab.muted;
-    this.updateTab(tabId, {muted: nextMuted});
-    this.inlineDriver?.setAudioMuted(tabId, nextMuted);
-    this.closeTabContextMenu();
-    this.showToast(nextMuted ? 'Tab muted' : 'Tab unmuted');
-  }
-
-  toggleTabPinned(tabId: string): void {
-    const tab = this.tabs.find((t) => t.id === tabId);
-    if (!tab) return;
-    const nextPinned = !tab.pinned;
-    this.updateTab(tabId, {pinned: nextPinned});
-    const pinned = this.tabs.filter((t) => t.pinned);
-    const unpinned = this.tabs.filter((t) => !t.pinned);
-    this.tabs = [...pinned, ...unpinned];
-    this.closeTabContextMenu();
-    this.persistTabs();
-    this.reportOpenTabsForTelemetry();
-    this.notify();
-  }
-
-  closeOtherTabs(keepTabId: string): void {
-    const keep = this.tabs.find((t) => t.id === keepTabId);
-    if (!keep) return;
-    const toRemove = this.tabs.filter((t) => t.id !== keepTabId && !t.pinned);
-    let closedIncognito = false;
-    for (const r of toRemove) {
-      if (r.incognito) {
-        closedIncognito = true;
-      } else if (isHttpUrl(r.url)) {
-        this.closedTabUrls.push(r.url);
-      }
-      if (!this.hostInfo.inlineWebview) {
-        this.bridge.nativeTabClose(r.id);
-      }
-    }
-    this.tabs = this.tabs.filter((t) => t.id === keepTabId || t.pinned);
-    if (closedIncognito && !this.tabs.some((t) => t.incognito)) {
-      void this.bridge.clearIncognitoData();
-    }
-    this.activeTabId = keepTabId;
-    this.omniboxDraft = displayOmniboxUrl(keep.url);
-    this.closeTabContextMenu();
-    this.persistTabs();
-    this.syncAndroidActiveTab();
-    this.reportOpenTabsForTelemetry();
-    this.notify();
-  }
-
-  moveTab(fromTabId: string, toTabId: string): void {
-    if (fromTabId === toTabId) return;
-    const fromIdx = this.tabs.findIndex((t) => t.id === fromTabId);
-    const toIdx = this.tabs.findIndex((t) => t.id === toTabId);
-    if (fromIdx === -1 || toIdx === -1) return;
-    const moving = this.tabs[fromIdx];
-    const target = this.tabs[toIdx];
-    if (moving.pinned !== target.pinned) return;
-    const copy = [...this.tabs];
-    copy.splice(fromIdx, 1);
-    copy.splice(toIdx, 0, moving);
-    this.tabs = copy;
-    this.persistTabs();
-    this.reportOpenTabsForTelemetry();
-    this.notify();
-  }
-
-  openTabContextMenu(tabId: string, x: number, y: number): void {
-    this.closeTransientMenus();
-    this.tabContextMenu = {
-      tabId,
-      x: Math.min(x, window.innerWidth - 230),
-      y: Math.min(y, window.innerHeight - 280),
-    };
-    this.notify();
-  }
-
-  closeTabContextMenu(): void {
-    if (this.tabContextMenu !== null) {
-      this.tabContextMenu = null;
-      this.notify();
     }
   }
 
@@ -1723,25 +953,12 @@ export class StoreController {
     this.activeTabId = tabId;
     this.mobileTabsOpen = false;
     this.closeTransientMenus();
-    this.hoverUrl = '';
     this.findMatchInfo = null;
     this.omniboxDraft = displayOmniboxUrl(this.activeTab.url);
     this.persistTabs();
     this.syncAndroidActiveTab();
-    this.reportOpenTabsForTelemetry();
-    this.notify();
-  }
-
-  selectTabByOrdinal(indexZeroBased: number): void {
-    if (this.tabs.length === 0) return;
-    const idx =
-      indexZeroBased >= 8
-        ? this.tabs.length - 1
-        : Math.min(indexZeroBased, this.tabs.length - 1);
-    const target = this.tabs[idx];
-    if (target) {
-      this.selectTab(target.id);
-    }
+    reportOpenTabsForTelemetry(this);
+    this.emitChange();
   }
 
   closeTab(tabId: string): void {
@@ -1750,15 +967,7 @@ export class StoreController {
       return;
     }
     const closing = this.tabs[idx];
-    if (!closing.incognito && isHttpUrl(closing.url)) {
-      this.closedTabUrls.push(closing.url);
-      if (this.closedTabUrls.length > 20) {
-        this.closedTabUrls.shift();
-      }
-    }
-    if (!this.hostInfo.inlineWebview) {
-      this.bridge.nativeTabClose(tabId);
-    }
+    this.bridge.nativeTabClose(tabId);
 
     const remaining = this.tabs.filter((t) => t.id !== tabId);
     if (closing.incognito && !remaining.some((t) => t.incognito)) {
@@ -1767,18 +976,9 @@ export class StoreController {
     }
     if (remaining.length === 0) {
       this.tabs = [];
-      this.notify();
-      if (!this.isSecondaryWindow) {
-        void this.bridge.saveTabs([NEW_TAB_URL], 0).catch(() => {});
-      }
+      this.emitChange();
+      void this.bridge.saveTabs([NEW_TAB_URL], 0).catch(() => {});
       void this.bridge.windowClose();
-      for (const retryMs of [120, 320]) {
-        window.setTimeout(() => {
-          if (this.tabs.length === 0) {
-            void this.bridge.windowClose();
-          }
-        }, retryMs);
-      }
       return;
     }
     this.tabs = remaining;
@@ -1787,33 +987,14 @@ export class StoreController {
       this.activeTabId = remaining[nextIdx].id;
       this.omniboxDraft = displayOmniboxUrl(this.activeTab.url);
     }
-    this.closeTabContextMenu();
     this.persistTabs();
     this.syncAndroidActiveTab();
-    this.reportOpenTabsForTelemetry();
-    this.notify();
-  }
-
-  reopenClosedTab(): void {
-    const last = this.closedTabUrls.pop();
-    if (last) {
-      void this.openTab(last, true);
-    }
-  }
-
-  cycleTab(delta: 1 | -1): void {
-    if (this.tabs.length <= 1) {
-      return;
-    }
-    const idx = this.tabs.findIndex((t) => t.id === this.activeTabId);
-    const next = (idx + delta + this.tabs.length) % this.tabs.length;
-    this.selectTab(this.tabs[next].id);
+    reportOpenTabsForTelemetry(this);
+    this.emitChange();
   }
 
   goHome(): void {
-    void this.navigateActiveTab(NEW_TAB_URL).then(() => {
-      this.focusOmniboxInput();
-    });
+    void this.navigateActiveTab(NEW_TAB_URL);
   }
 
   commitOmniboxSuggestion(suggestion: OmniboxSuggestion): void {
@@ -1858,10 +1039,7 @@ export class StoreController {
       });
       this.persistTabs();
       this.syncAndroidActiveTab();
-      this.notify();
-      if (parseInternalPage(url) === 'newtab') {
-        this.focusOmniboxInput();
-      }
+      this.emitChange();
       return;
     }
 
@@ -1870,8 +1048,6 @@ export class StoreController {
       return;
     }
 
-    // Optimistically reflect target URL & loading state immediately so background SPA events
-    // (e.g. music.youtube.com history/media ticks) never stall or revert the Omnibox.
     this.updateTab(targetTabId, {
       url,
       title: defaultTitleForUrl(url),
@@ -1885,7 +1061,7 @@ export class StoreController {
       internalHistory: trimmedStack,
       internalIndex: nextIndex,
     });
-    this.notify();
+    this.emitChange();
 
     const blocked = await this.bridge
       .checkUrlBlocked(url, !tab.incognito)
@@ -1903,20 +1079,16 @@ export class StoreController {
       });
     }
     this.persistTabs();
-    this.reportOpenTabsForTelemetry();
-    this.notify();
+    reportOpenTabsForTelemetry(this);
+    this.emitChange();
 
     if (blocked) {
       this.syncAndroidActiveTab();
       return;
     }
 
-    if (this.hostInfo.inlineWebview) {
-      this.inlineDriver?.navigate(targetTabId, url);
-    } else {
-      this.bridge.nativeTabOpen(targetTabId, url, live.incognito);
-      this.syncAndroidActiveTab();
-    }
+    this.bridge.nativeTabOpen(targetTabId, url, live.incognito);
+    this.syncAndroidActiveTab();
   }
 
   openInternalPage(
@@ -1956,7 +1128,7 @@ export class StoreController {
         void this.loadActivityOverview({flush: true});
       }
       this.syncAndroidActiveTab();
-      this.notify();
+      this.emitChange();
       return;
     }
     this.mobileActiveSpace = 'browser';
@@ -1989,7 +1161,7 @@ export class StoreController {
         }
         this.selectTab(existing.id);
       } else {
-        this.notify();
+        this.emitChange();
       }
     } else if (currentKind === 'newtab') {
       void this.navigateActiveTab(targetUrl);
@@ -2003,11 +1175,9 @@ export class StoreController {
     if (targetKind === 'blocking') {
       void this.refreshInstalledApps();
     }
-
     if (targetKind === 'activity' && this.cloudStatus?.signedIn) {
       void this.loadActivityOverview({flush: true});
     }
-
     if (targetKind === 'settings') {
       this.settingsSubpage = options?.section ?? null;
       if (this.settingsSubpage === 'account' && this.cloudStatus?.signedIn) {
@@ -2021,15 +1191,7 @@ export class StoreController {
     if (section === 'account' && this.cloudStatus?.signedIn) {
       void this.loadActivityOverview({flush: true});
     }
-    this.notify();
-  }
-
-  toggleBlockingPage(): void {
-    if (parseInternalPage(this.activeTab.url) === 'blocking') {
-      this.leaveInternalPage();
-      return;
-    }
-    this.openInternalPage(BLOCKING_URL);
+    this.emitChange();
   }
 
   leaveInternalPage(): void {
@@ -2062,11 +1224,7 @@ export class StoreController {
       return;
     }
     if (parseInternalPage(tab.url) === null && tab.canGoBack) {
-      if (this.hostInfo.inlineWebview) {
-        this.inlineDriver?.navAction(tab.id, 'back');
-      } else {
-        this.bridge.nativeTabNav(tab.id, 'back');
-      }
+      this.bridge.nativeTabNav(tab.id, 'back');
       return;
     }
     if (tab.internalIndex > 0) {
@@ -2080,11 +1238,7 @@ export class StoreController {
   goForward(): void {
     const tab = this.activeTab;
     if (parseInternalPage(tab.url) === null && tab.canGoForward) {
-      if (this.hostInfo.inlineWebview) {
-        this.inlineDriver?.navAction(tab.id, 'forward');
-      } else {
-        this.bridge.nativeTabNav(tab.id, 'forward');
-      }
+      this.bridge.nativeTabNav(tab.id, 'forward');
       return;
     }
     if (tab.internalIndex < tab.internalHistory.length - 1) {
@@ -2112,7 +1266,7 @@ export class StoreController {
         audible: false,
       });
       this.syncAndroidActiveTab();
-      this.notify();
+      this.emitChange();
       return;
     }
     const currentTab = this.tabs.find((t) => t.id === tabId);
@@ -2136,14 +1290,10 @@ export class StoreController {
       audible: false,
     });
     if (!blocked) {
-      if (this.hostInfo.inlineWebview) {
-        this.inlineDriver?.navigate(tabId, targetUrl);
-      } else {
-        this.bridge.nativeTabOpen(tabId, targetUrl, live.incognito);
-      }
+      this.bridge.nativeTabOpen(tabId, targetUrl, live.incognito);
     }
     this.syncAndroidActiveTab();
-    this.notify();
+    this.emitChange();
   }
 
   openNavHistoryPopover(x: number, y: number): void {
@@ -2156,7 +1306,7 @@ export class StoreController {
       x: Math.max(8, Math.min(x, window.innerWidth - 280)),
       y: Math.max(46, Math.min(y, window.innerHeight - 300)),
     };
-    this.notify();
+    this.emitChange();
   }
 
   jumpToTabHistoryIndex(targetIndex: number): void {
@@ -2167,7 +1317,7 @@ export class StoreController {
       targetIndex >= tab.internalHistory.length ||
       targetIndex === tab.internalIndex
     ) {
-      this.notify();
+      this.emitChange();
       return;
     }
     const targetUrl = tab.internalHistory[targetIndex];
@@ -2177,16 +1327,15 @@ export class StoreController {
 
   async refreshInstalledApps(): Promise<void> {
     try {
-      const apps = await this.bridge.getInstalledApps();
-      this.installedApps = apps;
-      this.notify();
+      this.installedApps = await this.bridge.getInstalledApps();
+      this.emitChange();
     } catch {}
   }
 
   async refreshBlockingPage(showToast = false): Promise<void> {
     if (this.blockingRefreshing) return;
     this.blockingRefreshing = true;
-    this.notify();
+    this.emitChange();
     try {
       const [snap, apps] = await Promise.all([
         this.bridge.getSnapshot(),
@@ -2201,7 +1350,7 @@ export class StoreController {
       }
     } finally {
       this.blockingRefreshing = false;
-      this.notify();
+      this.emitChange();
     }
   }
 
@@ -2226,23 +1375,22 @@ export class StoreController {
         progress: 20,
       });
       this.syncAndroidActiveTab();
-      if (this.hostInfo.inlineWebview) {
-        this.inlineDriver?.navigate(tab.id, tab.url);
-      } else {
-        this.bridge.nativeTabOpen(tab.id, tab.url, tab.incognito);
-      }
-      this.notify();
+      this.bridge.nativeTabOpen(tab.id, tab.url, tab.incognito);
+      this.emitChange();
       return;
     }
-    const action = tab.loading ? 'stop' : 'reload';
-    if (this.hostInfo.inlineWebview) {
-      this.inlineDriver?.navAction(tab.id, action);
-    } else {
-      this.bridge.nativeTabNav(tab.id, action);
-    }
+    this.bridge.nativeTabNav(tab.id, tab.loading ? 'stop' : 'reload');
   }
 
   leaveBlockedPage(): void {
+    if (this.hostInfo.chromeExtension) {
+      if (window.history.length > 1) {
+        window.history.back();
+      } else {
+        window.location.href = 'https://www.google.com';
+      }
+      return;
+    }
     const tab = this.activeTab;
     if (tab.canGoBack) {
       this.updateTab(tab.id, {
@@ -2251,29 +1399,11 @@ export class StoreController {
         sslErrorHost: null,
       });
       this.syncAndroidActiveTab();
-      if (this.hostInfo.inlineWebview) {
-        this.inlineDriver?.navAction(tab.id, 'back');
-      } else {
-        this.bridge.nativeTabNav(tab.id, 'back');
-      }
-      this.notify();
+      this.bridge.nativeTabNav(tab.id, 'back');
+      this.emitChange();
       return;
     }
     void this.navigateActiveTab(NEW_TAB_URL);
-  }
-
-  adjustZoom(delta: number | 'reset'): void {
-    const tab = this.activeTab;
-    if (!isNavigableWebUrl(tab.url)) {
-      return;
-    }
-    const nextZoom =
-      delta === 'reset'
-        ? 1
-        : Math.round(Math.min(2.5, Math.max(0.5, tab.zoom + delta)) * 10) / 10;
-    this.updateTab(tab.id, {zoom: nextZoom});
-    this.inlineDriver?.setZoom(tab.id, nextZoom);
-    this.showToast(`Zoom ${Math.round(nextZoom * 100)}%`);
   }
 
   viewPageSource(targetUrl = this.activeTab.url): void {
@@ -2285,16 +1415,6 @@ export class StoreController {
     void this.openTab(`view-source:${inner}`, true, this.activeTabId);
   }
 
-  inspectActiveTab(): void {
-    this.closeTransientMenus();
-    if (this.hostInfo.platform !== 'desktop') {
-      return;
-    }
-    const guestId =
-      this.inlineDriver?.getWebContentsId(this.activeTabId) ?? null;
-    void this.bridge.guestAction(guestId, 'devtools');
-  }
-
   printActiveTab(): void {
     const tab = this.activeTab;
     this.closeTransientMenus();
@@ -2302,12 +1422,7 @@ export class StoreController {
       window.print();
       return;
     }
-    if (this.hostInfo.inlineWebview) {
-      const guestId = this.inlineDriver?.getWebContentsId(tab.id) ?? null;
-      void this.bridge.guestAction(guestId, 'print');
-    } else {
-      this.bridge.nativeTabPrint(tab.id);
-    }
+    this.bridge.nativeTabPrint(tab.id);
   }
 
   saveActiveTab(): void {
@@ -2316,16 +1431,7 @@ export class StoreController {
     if (!isHttpUrl(unwrapViewSource(tab.url))) {
       return;
     }
-    if (this.hostInfo.inlineWebview) {
-      const guestId = this.inlineDriver?.getWebContentsId(tab.id) ?? null;
-      void this.bridge.guestAction(guestId, 'save').then((saved) => {
-        if (saved) {
-          this.showToast('Page saved');
-        }
-      });
-    } else {
-      this.bridge.nativeTabSavePage(tab.id);
-    }
+    this.bridge.nativeTabSavePage(tab.id);
   }
 
   async clearActiveSiteData(): Promise<void> {
@@ -2352,12 +1458,8 @@ export class StoreController {
       progress: 25,
     });
     this.syncAndroidActiveTab();
-    if (this.hostInfo.inlineWebview) {
-      this.inlineDriver?.navigate(tab.id, tab.url);
-    } else {
-      this.bridge.nativeTabOpen(tab.id, tab.url, tab.incognito);
-    }
-    this.notify();
+    this.bridge.nativeTabOpen(tab.id, tab.url, tab.incognito);
+    this.emitChange();
   }
 
   async pasteAndGo(): Promise<void> {
@@ -2369,22 +1471,12 @@ export class StoreController {
     await this.navigateActiveTab(text);
   }
 
-  toggleWindowFullScreen(): void {
-    if (this.hostInfo.platform === 'desktop') {
-      void this.bridge.windowToggleFullScreen();
-    }
-  }
-
   toggleDesktopMode(): void {
     const tab = this.activeTab;
     const next = !tab.desktopMode;
     this.updateTab(tab.id, {desktopMode: next});
     this.closeTransientMenus();
-    if (this.hostInfo.inlineWebview) {
-      this.inlineDriver?.setDesktopMode(tab.id, next);
-    } else {
-      this.bridge.nativeTabSetDesktopMode(tab.id, next);
-    }
+    this.bridge.nativeTabSetDesktopMode(tab.id, next);
     this.showToast(next ? 'Desktop site on' : 'Mobile site on');
   }
 
@@ -2480,9 +1572,6 @@ export class StoreController {
       if (urlChanged && !this.omniboxFocused) {
         this.omniboxDraft = displayOmniboxUrl(nextUrl);
       }
-      if (ev.hoverUrl !== undefined) {
-        this.hoverUrl = ev.hoverUrl;
-      }
       if (
         ev.findActiveMatch !== undefined &&
         ev.findTotalMatches !== undefined
@@ -2505,13 +1594,13 @@ export class StoreController {
       if (urlChanged) {
         this.persistTabs();
       }
-      this.reportOpenTabsForTelemetry();
+      reportOpenTabsForTelemetry(this);
     }
-    this.notify();
+    this.emitChange();
   }
 
   // ---------------------------------------------------------------------------
-  // Omnibox Autocomplete
+  // Omnibox Autocomplete (Android Chrome Toolbar)
   // ---------------------------------------------------------------------------
 
   setOmniboxFocus(focused: boolean): void {
@@ -2520,21 +1609,20 @@ export class StoreController {
     if (focused) {
       this.sitePopoverOpen = false;
       this.appMenuOpen = false;
-      this.tabContextMenu = null;
       this.omniboxDraft = displayOmniboxUrl(this.activeTab.url);
       void this.updateOmniboxSuggestions(this.omniboxDraft);
     } else {
       this.omniboxSuggestions = [];
       this.omniboxDraft = displayOmniboxUrl(this.activeTab.url);
     }
-    this.notify();
+    this.emitChange();
   }
 
   setOmniboxDraft(value: string): void {
     this.omniboxDraft = value;
     this.omniboxSelectedIndex = 0;
     void this.updateOmniboxSuggestions(value);
-    this.notify();
+    this.emitChange();
   }
 
   moveOmniboxSelection(delta: 1 | -1): void {
@@ -2548,7 +1636,7 @@ export class StoreController {
     if (picked) {
       this.omniboxDraft = picked.value;
     }
-    this.notify();
+    this.emitChange();
   }
 
   private async updateOmniboxSuggestions(rawQuery: string): Promise<void> {
@@ -2556,7 +1644,7 @@ export class StoreController {
     const seq = ++this.suggestionSeq;
     if (!q) {
       this.omniboxSuggestions = [];
-      this.notify();
+      this.emitChange();
       return;
     }
 
@@ -2583,7 +1671,6 @@ export class StoreController {
     const formatCleanSecondary = (rawUrl: string): string =>
       displayOmniboxUrl(rawUrl).replace(/^https?:\/\//i, '').replace(/\/$/, '');
 
-    // 1. Matching open tabs in other slots ("Switch to this tab" like Chrome)
     for (const openTab of this.tabs) {
       if (
         openTab.id === this.activeTabId ||
@@ -2614,7 +1701,6 @@ export class StoreController {
       }
     }
 
-    // 2. Internal dorabora:// / chrome:// pages
     const internalRoutes: ReadonlyArray<{
       readonly label: string;
       readonly url: string;
@@ -2628,7 +1714,13 @@ export class StoreController {
       {
         label: 'Activity',
         url: ACTIVITY_URL,
-        keywords: ['activity', 'stats', 'screen time', 'dorabora://activity', 'chrome://activity'],
+        keywords: [
+          'activity',
+          'stats',
+          'screen time',
+          'dorabora://activity',
+          'chrome://activity',
+        ],
       },
       {
         label: 'Bookmarks',
@@ -2668,7 +1760,6 @@ export class StoreController {
       }
     }
 
-    // 3. Bookmarks & History (with site favicons)
     if (this.snapshot) {
       const sortedBookmarks = [...this.snapshot.bookmarks].sort((a, b) => {
         const aHost = hostOf(a.url).startsWith(lower) ? 0 : 1;
@@ -2732,19 +1823,34 @@ export class StoreController {
       }
     }
 
-    // 4. Chrome-style Navigational Domain Suggestions (with crisp site favicons even before first visit)
     const popularSites: Array<{
       readonly label: string;
       readonly domain: string;
       readonly aliases?: readonly string[];
     }> = [
       {label: 'YouTube', domain: 'youtube.com', aliases: ['yt']},
-      {label: 'YouTube Music', domain: 'music.youtube.com', aliases: ['yt music']},
-      {label: 'Google Docs', domain: 'docs.google.com', aliases: ['docs', 'gdocs']},
-      {label: 'Google Drive', domain: 'drive.google.com', aliases: ['drive', 'gdrive']},
+      {
+        label: 'YouTube Music',
+        domain: 'music.youtube.com',
+        aliases: ['yt music'],
+      },
+      {
+        label: 'Google Docs',
+        domain: 'docs.google.com',
+        aliases: ['docs', 'gdocs'],
+      },
+      {
+        label: 'Google Drive',
+        domain: 'drive.google.com',
+        aliases: ['drive', 'gdrive'],
+      },
       {label: 'Google Sheets', domain: 'sheets.google.com', aliases: ['sheets']},
       {label: 'Gmail', domain: 'mail.google.com', aliases: ['gmail', 'mail']},
-      {label: 'Google Calendar', domain: 'calendar.google.com', aliases: ['calendar']},
+      {
+        label: 'Google Calendar',
+        domain: 'calendar.google.com',
+        aliases: ['calendar'],
+      },
       {label: 'Google Maps', domain: 'maps.google.com', aliases: ['maps']},
       {label: 'GitHub', domain: 'github.com'},
       {label: 'ChatGPT', domain: 'chatgpt.com', aliases: ['openai']},
@@ -2804,7 +1910,7 @@ export class StoreController {
     }
 
     this.omniboxSuggestions = localItems;
-    this.notify();
+    this.emitChange();
 
     if (isUrl || q.length < 2) {
       return;
@@ -2834,31 +1940,27 @@ export class StoreController {
       if (merged.length >= 8) break;
     }
     this.omniboxSuggestions = merged;
-    this.notify();
+    this.emitChange();
   }
 
   // ---------------------------------------------------------------------------
-  // Popovers, Unified Side Panel, Draft Multi-Select List Editor & Find Bar
+  // Popovers, Draft Multi-Select List Editor, Dialogs & Find Bar
   // ---------------------------------------------------------------------------
 
   closeTransientMenus(): void {
     const hadAny =
       this.sitePopoverOpen ||
       this.appMenuOpen ||
-      this.tabContextMenu !== null ||
       this.navHistoryPopover !== null ||
-      this.openBookmarkBarFolder !== null ||
       this.omniboxFocused;
     this.sitePopoverOpen = false;
     this.appMenuOpen = false;
-    this.tabContextMenu = null;
     this.navHistoryPopover = null;
-    this.openBookmarkBarFolder = null;
     this.omniboxFocused = false;
     this.omniboxSuggestions = [];
     this.omniboxSelectedIndex = 0;
     if (hadAny) {
-      this.notify();
+      this.emitChange();
     }
   }
 
@@ -2866,14 +1968,14 @@ export class StoreController {
     const next = !this.sitePopoverOpen;
     this.closeTransientMenus();
     this.sitePopoverOpen = next;
-    this.notify();
+    this.emitChange();
   }
 
   toggleAppMenu(): void {
     const next = !this.appMenuOpen;
     this.closeTransientMenus();
     this.appMenuOpen = next;
-    this.notify();
+    this.emitChange();
   }
 
   openListDetail(listId: string): void {
@@ -2881,7 +1983,7 @@ export class StoreController {
     this.listRulePickerOpen = false;
     this.listRulePickerQuery = '';
     this.listDraftMembers.clear();
-    this.notify();
+    this.emitChange();
   }
 
   closeOpenedList(): void {
@@ -2889,7 +1991,7 @@ export class StoreController {
     this.listRulePickerOpen = false;
     this.listRulePickerQuery = '';
     this.listDraftMembers.clear();
-    this.notify();
+    this.emitChange();
   }
 
   openListRulePicker(_listId: string): void {
@@ -2897,14 +1999,14 @@ export class StoreController {
     this.listRulePickerQuery = '';
     this.listRulePickerOpen = true;
     void this.refreshInstalledApps();
-    this.notify();
+    this.emitChange();
   }
 
   cancelListRulePicker(): void {
     this.listRulePickerOpen = false;
     this.listRulePickerQuery = '';
     this.listDraftMembers.clear();
-    this.notify();
+    this.emitChange();
   }
 
   toggleDraftListFacet(facet: string): void {
@@ -2913,107 +2015,45 @@ export class StoreController {
     } else {
       this.listDraftMembers.add(facet);
     }
-    this.notify();
+    this.emitChange();
   }
 
-  async commitDraftListChanges(listId: string): Promise<void> {
-    if (!this.snapshot) return;
-    const alreadyInList = new Set(this.snapshot.list_members[listId] ?? []);
-    const addFacets = [...this.listDraftMembers].filter(
-      (f) => !alreadyInList.has(f),
-    );
-
-    if (addFacets.length === 0) {
-      this.cancelListRulePicker();
-      return;
-    }
-
-    const list = this.snapshot.rule_lists.find((l) => l.id === listId);
-    const listTitle = list ? displayListName(list) : 'this list';
-    const delayMin =
-      this.snapshot.list_delays[listId] ?? this.snapshot.delay_minutes;
-    const hasSystemTool = addFacets.some((f) => {
-      if (!f.startsWith('app:')) return false;
-      const appId = f.slice(4);
-      const found = this.installedApps.find((a) => a.app_id === appId);
-      return isSystemUtilityApp(
-        appId,
-        found?.label ?? appId,
-        this.hostInfo.platform,
-      );
-    });
-    const labels = addFacets.slice(0, 3).map((f) => {
-      if (f.startsWith('preset:')) {
-        const url = f.slice(7);
-        return (
-          this.meta.blocklist_presets.find((p) => p.url === url)?.label ??
-          'Website blocklist'
-        );
-      }
-      return formatFacetLabel(f, this.snapshot!, this.installedApps).label;
-    });
-    const extraCount = addFacets.length - labels.length;
-    const summary =
-      extraCount > 0
-        ? `${labels.join(', ')} + ${extraCount} more`
-        : labels.join(', ');
-
-    this.openDialog({
-      kind: 'confirm-lock',
-      title:
-        addFacets.length === 1
-          ? `Add & lock ${summary} in "${listTitle}"?`
-          : `Add & lock ${addFacets.length} items in "${listTitle}"?`,
-      detail: summary,
-      delayMinutes: delayMin,
-      isSystemTool: hasSystemTool,
-      confirmLabel:
-        addFacets.length === 1 ? 'Add & lock' : `Lock ${addFacets.length} items`,
-      action: {
-        op: 'list-batch',
-        listId,
-        addFacets,
-      },
-    });
+  commitDraftListChanges(listId: string): Promise<void> {
+    return commitDraftListChangesAction(this, listId);
   }
 
   setListRulePickerTab(tab: 'websites' | 'apps' | 'blocklists'): void {
     this.listRulePickerTab = tab;
-    this.notify();
+    this.emitChange();
   }
 
   setListRulePickerQuery(query: string): void {
     this.listRulePickerQuery = query;
-    this.notify();
+    this.emitChange();
   }
 
   setPageSearchQuery(query: string): void {
     this.pageSearchQuery = query;
-    this.notify();
+    this.emitChange();
   }
 
   toggleShowSystemApps(): void {
     this.showSystemApps = !this.showSystemApps;
-    this.notify();
+    this.emitChange();
   }
 
   openFindBar(): void {
     this.closeTransientMenus();
     this.findBarOpen = true;
-    this.notify();
+    this.emitChange();
   }
 
   closeFindBar(): void {
     this.findBarOpen = false;
     this.findQuery = '';
     this.findMatchInfo = null;
-    const tab = this.activeTab;
-    if (this.hostInfo.inlineWebview) {
-      this.inlineDriver?.clearFind(tab.id);
-    } else {
-      this.bridge.nativeTabClearFind(tab.id);
-    }
-    this.notify();
+    this.bridge.nativeTabClearFind(this.activeTab.id);
+    this.emitChange();
   }
 
   runFind(query: string, forward = true): void {
@@ -3021,20 +2061,12 @@ export class StoreController {
     const tab = this.activeTab;
     if (!query) {
       this.findMatchInfo = null;
-      if (this.hostInfo.inlineWebview) {
-        this.inlineDriver?.clearFind(tab.id);
-      } else {
-        this.bridge.nativeTabClearFind(tab.id);
-      }
-      this.notify();
+      this.bridge.nativeTabClearFind(tab.id);
+      this.emitChange();
       return;
     }
-    if (this.hostInfo.inlineWebview) {
-      this.inlineDriver?.findInPage(tab.id, query, forward);
-    } else {
-      this.bridge.nativeTabFind(tab.id, query, forward);
-    }
-    this.notify();
+    this.bridge.nativeTabFind(tab.id, query, forward);
+    this.emitChange();
   }
 
   openDialog(dialog: ModalDialogState): void {
@@ -3052,14 +2084,14 @@ export class StoreController {
       this.dialogDelayCustomText = '';
       this.dialogDelayConfirming = false;
     }
-    this.notify();
+    this.emitChange();
   }
 
   selectDialogDelayDraft(minutes: number | null): void {
     this.dialogDelayDraft = minutes;
     this.dialogDelayCustomText = '';
     this.dialogDelayConfirming = false;
-    this.notify();
+    this.emitChange();
   }
 
   setDialogDelayCustomText(raw: string): void {
@@ -3079,12 +2111,12 @@ export class StoreController {
         this.dialogDelayDraft = Math.round(parsed);
       }
     }
-    this.notify();
+    this.emitChange();
   }
 
   cancelDialogDelayConfirm(): void {
     this.dialogDelayConfirming = false;
-    this.notify();
+    this.emitChange();
   }
 
   async stageOrApplyDialogDelay(): Promise<void> {
@@ -3103,7 +2135,7 @@ export class StoreController {
       this.dialogDelayDraft ?? this.snapshot.delay_minutes;
     if (targetEffective > 0) {
       this.dialogDelayConfirming = true;
-      this.notify();
+      this.emitChange();
       return;
     }
     await this.confirmDialogDelay();
@@ -3123,17 +2155,12 @@ export class StoreController {
 
   setDialogScheduleHoursEnabled(enabled: boolean): void {
     this.dialogScheduleHoursEnabled = enabled;
-    this.notify();
+    this.emitChange();
   }
 
   closeDialog(): void {
     this.dialog = {kind: 'none'};
-    this.notify();
-  }
-
-  setSettingsSection(section: SettingsSection): void {
-    this.settingsSection = section;
-    this.notify();
+    this.emitChange();
   }
 
   setMobileTabsOpen(open: boolean): void {
@@ -3141,11 +2168,11 @@ export class StoreController {
       this.closeTransientMenus();
     }
     this.mobileTabsOpen = open;
-    this.notify();
+    this.emitChange();
   }
 
-  private syncAndroidActiveTab(): void {
-    if (this.hostInfo.inlineWebview) {
+  syncAndroidActiveTab(): void {
+    if (this.hostInfo.chromeExtension) {
       return;
     }
     const tab = this.activeTab;
@@ -3162,7 +2189,7 @@ export class StoreController {
   }
 
   private syncAndroidOverlayBounds(): void {
-    if (this.hostInfo.inlineWebview) {
+    if (this.hostInfo.chromeExtension) {
       return;
     }
     const tab = this.activeTab;
@@ -3196,19 +2223,17 @@ export class StoreController {
       this.settingsSubpage !== null
     ) {
       this.settingsSubpage = null;
-      this.notify();
+      this.emitChange();
       return true;
     }
     if (
       this.sitePopoverOpen ||
       this.appMenuOpen ||
-      this.tabContextMenu !== null ||
       this.navHistoryPopover !== null ||
-      this.openBookmarkBarFolder !== null ||
       this.omniboxFocused
     ) {
       this.closeTransientMenus();
-      this.notify();
+      this.emitChange();
       return true;
     }
     if (this.findBarOpen) {
@@ -3217,7 +2242,7 @@ export class StoreController {
     }
     if (this.mobileTabsOpen) {
       this.mobileTabsOpen = false;
-      this.notify();
+      this.emitChange();
       return true;
     }
     if (
@@ -3231,7 +2256,7 @@ export class StoreController {
       } else {
         this.mobileActiveSpace = 'browser';
         this.syncAndroidActiveTab();
-        this.notify();
+        this.emitChange();
       }
       return true;
     }
@@ -3267,7 +2292,7 @@ export class StoreController {
   }
 
   // ---------------------------------------------------------------------------
-  // Systematic Lock Confirmation & Self-Commitment Mutations
+  // Snapshot Application, Bookmarks/History/Downloads & Blocking Delegates
   // ---------------------------------------------------------------------------
 
   async refreshSnapshot(): Promise<void> {
@@ -3275,7 +2300,7 @@ export class StoreController {
     this.applySnapshot(snap);
   }
 
-  private applySnapshot(snap: Snapshot, forceReloadAllCosmetics = false): void {
+  applySnapshot(snap: Snapshot, forceReloadAllCosmetics = false): void {
     const hadPreviousSnapshot = this.snapshot !== null;
     const prevEffective = new Set(
       this.snapshot?.effective_enabled_elements ?? [],
@@ -3300,44 +2325,38 @@ export class StoreController {
 
     this.snapshot = snap;
 
-    for (const t of this.tabs) {
-      if (!isNavigableWebUrl(t.url)) continue;
-      const checkedUrl = t.url;
-      const tabId = t.id;
-      void this.bridge
-        .checkUrlBlocked(checkedUrl)
-        .then((blocked) => {
-          const live = this.tabs.find((cur) => cur.id === tabId);
-          if (!live || live.url !== checkedUrl) return;
-          if (blocked && live.blockedUrl === null) {
-            this.updateTab(tabId, {
-              blockedUrl: unwrapViewSource(checkedUrl),
-              loading: false,
-              audible: false,
-            });
-            this.syncAndroidActiveTab();
-            this.notify();
-          } else if (!blocked && live.blockedUrl !== null) {
-            this.updateTab(tabId, {blockedUrl: null});
-            if (this.hostInfo.inlineWebview) {
-              this.inlineDriver?.navigate(tabId, checkedUrl);
-            } else {
+    if (!this.hostInfo.chromeExtension) {
+      for (const t of this.tabs) {
+        if (!isNavigableWebUrl(t.url)) continue;
+        const checkedUrl = t.url;
+        const tabId = t.id;
+        void this.bridge
+          .checkUrlBlocked(checkedUrl)
+          .then((blocked) => {
+            const live = this.tabs.find((cur) => cur.id === tabId);
+            if (!live || live.url !== checkedUrl) return;
+            if (blocked && live.blockedUrl === null) {
+              this.updateTab(tabId, {
+                blockedUrl: unwrapViewSource(checkedUrl),
+                loading: false,
+                audible: false,
+              });
+              this.syncAndroidActiveTab();
+              this.emitChange();
+            } else if (!blocked && live.blockedUrl !== null) {
+              this.updateTab(tabId, {blockedUrl: null});
               this.bridge.nativeTabOpen(tabId, checkedUrl, live.incognito);
+              this.syncAndroidActiveTab();
+              this.emitChange();
             }
-            this.syncAndroidActiveTab();
-            this.notify();
-          }
-        })
-        .catch(() => {});
-    }
+          })
+          .catch(() => {});
+      }
 
-    if (forceReloadAllCosmetics || changedCosmeticSites.size > 0) {
-      const targetSites = forceReloadAllCosmetics
-        ? ('all' as const)
-        : [...changedCosmeticSites];
-      if (this.hostInfo.inlineWebview) {
-        this.inlineDriver?.reloadMatchingDomains(targetSites);
-      } else {
+      if (forceReloadAllCosmetics || changedCosmeticSites.size > 0) {
+        const targetSites = forceReloadAllCosmetics
+          ? ('all' as const)
+          : [...changedCosmeticSites];
         for (const t of this.tabs) {
           if (!isHttpUrl(t.url) || t.blockedUrl !== null) continue;
           if (
@@ -3349,189 +2368,27 @@ export class StoreController {
         }
       }
     }
-    this.notify();
+    this.emitChange();
   }
 
-  /**
-   * Called when user clicks ON/Pending on a website switch:
-   * - If already locked & pending unlock, cancels the unlock immediately.
-   * - If unlocked, opens systematic lock confirmation dialog.
-   */
   requestLockWeb(pattern: string, displayLabel?: string): void {
-    const snap = this.snapshot;
-    if (!snap) return;
-    if (snap.blocked_web.includes(pattern)) {
-      void this.setWebBlocked(pattern, true);
-      this.showToast('Unlock cancelled. Stays blocked');
-      return;
-    }
-    const label = displayLabel || pattern;
-    this.openDialog({
-      kind: 'confirm-lock',
-      title: `Block ${label}?`,
-      detail: `${pattern} will be blocked across the browser and device.`,
-      delayMinutes: effectiveDelayForFacet(`web:${pattern}`, snap),
-      isSystemTool: false,
-      confirmLabel: 'Block website',
-      action: {op: 'web', pattern},
-    });
+    requestLockWebAction(this, pattern, displayLabel);
   }
 
-  /** Opens systematic lock confirmation for a URL path rule (`x.com/explore`). */
   requestLockPathRule(rawPattern: string, listId?: string): void {
-    const snap = this.snapshot;
-    if (!snap) return;
-    const clean = rawPattern
-      .trim()
-      .replace(/^https?:\/\//i, '')
-      .replace(/^www\./i, '')
-      .replace(/\/+$/, '');
-    if (!clean) return;
-    const targetListId = listId ?? this.openedListId ?? 'default';
-    const facet = `web:${clean}`;
-    for (const other of snap.rule_lists) {
-      if (other.source_url !== null || other.id === targetListId) continue;
-      if ((snap.list_members[other.id] ?? []).includes(facet)) {
-        this.showToast(`Already in list "${displayListName(other)}"`);
-        return;
-      }
-    }
-    if (snap.blocked_web.includes(clean)) {
-      void this.setWebBlocked(clean, true);
-      this.showToast('Unlock cancelled. Stays blocked');
-      return;
-    }
-    const delayMin =
-      snap.list_delays[targetListId] ?? snap.delay_minutes;
-    this.openDialog({
-      kind: 'confirm-lock',
-      title: `Block ${clean}?`,
-      detail: `Access to ${clean} will be blocked.`,
-      delayMinutes: delayMin,
-      isSystemTool: false,
-      confirmLabel: clean.includes('/') ? 'Block page' : 'Block website',
-      action: {op: 'path', pattern: clean, listId: targetListId},
-    });
+    requestLockPathRuleAction(this, rawPattern, listId);
   }
 
-  /** Opens systematic lock confirmation for an OS application. */
   requestLockApp(appId: string, label?: string): void {
-    const snap = this.snapshot;
-    if (!snap) return;
-    if (snap.blocked_apps.includes(appId)) {
-      void this.setAppBlocked(appId, true);
-      this.showToast('Unlock cancelled. Stays blocked');
-      return;
-    }
-    const found = this.installedApps.find((a) => a.app_id === appId);
-    const appLabel = label || found?.label || appId;
-    const isSys = isSystemUtilityApp(appId, appLabel, this.hostInfo.platform);
-    this.openDialog({
-      kind: 'confirm-lock',
-      title: `Block ${appLabel}?`,
-      detail: `${appLabel} will not open on this device while blocked.`,
-      delayMinutes: effectiveDelayForFacet(`app:${appId}`, snap),
-      isSystemTool: isSys,
-      confirmLabel: 'Block app',
-      action: {op: 'app', appId},
-    });
+    requestLockAppAction(this, appId, label);
   }
 
-  /** Opens systematic lock confirmation for a distraction feed filter. */
   requestLockElement(elemId: string, friendlyName?: string): void {
-    const snap = this.snapshot;
-    if (!snap) return;
-    if (snap.enabled_elements.includes(elemId)) {
-      void this.setElementEnabled(elemId, true);
-      this.showToast('Unlock cancelled. Stays hidden');
-      return;
-    }
-    const [site, rawName] = elemId.split('|');
-    const name = friendlyName || rawName || elemId;
-    this.openDialog({
-      kind: 'confirm-lock',
-      title: `Hide ${name} on ${site}?`,
-      detail: `The ${name.toLowerCase()} section on ${site} will be hidden.`,
-      delayMinutes: effectiveDelayForFacet(`elem:${elemId}`, snap),
-      isSystemTool: false,
-      confirmLabel: `Hide ${name}`,
-      action: {op: 'element', id: elemId},
-    });
+    requestLockElementAction(this, elemId, friendlyName);
   }
 
-  /** Executes the user-confirmed lock action from the confirmation modal. */
-  async executeConfirmedLock(action: LockActionSpec): Promise<void> {
-    this.closeDialog();
-    try {
-      if (action.op === 'web') {
-        await this.setWebBlocked(action.pattern, true);
-        this.showToast(`Blocked ${action.pattern}`);
-      } else if (action.op === 'path') {
-        if (action.listId && action.listId !== 'default') {
-          await this.assignFacetToList(`web:${action.pattern}`, action.listId);
-        }
-        await this.addPathRule(action.pattern);
-      } else if (action.op === 'app') {
-        await this.setAppBlocked(action.appId, true);
-        this.showToast('App blocked');
-      } else if (action.op === 'element') {
-        await this.setElementEnabled(action.id, true);
-      } else if (action.op === 'list-batch') {
-        for (const f of action.addFacets) {
-          if (f.startsWith('preset:')) {
-            const presetUrl = f.slice(7);
-            const preset = this.meta.blocklist_presets.find(
-              (p) => p.url === presetUrl,
-            );
-            await this.importBlocklist(
-              preset?.label ?? 'Imported blocklist',
-              presetUrl,
-              action.listId,
-            );
-            continue;
-          }
-          if (f.startsWith('import:')) {
-            const impId = f.slice(7);
-            if (this.snapshot?.pending_list_removals[impId] !== undefined) {
-              await this.bridge.cancelImportedListRemoval(impId);
-            }
-            await this.assignFacetToList(f, action.listId);
-            continue;
-          }
-          // Assign the facet to the target list BEFORE locking so it never lands in Default
-          // when Default has a stricter unlock wait time, window, or daily quota.
-          await this.assignFacetToList(f, action.listId);
-          if (f.startsWith('web:')) {
-            const pattern = f.slice(4);
-            if (!this.snapshot?.blocked_web.includes(pattern)) {
-              if (pattern.includes('/')) {
-                const snap = await this.bridge.addUserRule(pattern);
-                this.applySnapshot(snap);
-              } else {
-                await this.setWebBlocked(pattern, true);
-              }
-            }
-          } else if (
-            f.startsWith('elem:') &&
-            !this.snapshot?.enabled_elements.includes(f.slice(5))
-          ) {
-            await this.setElementEnabled(f.slice(5), true);
-          } else if (
-            f.startsWith('app:') &&
-            !this.snapshot?.blocked_apps.includes(f.slice(4))
-          ) {
-            await this.setAppBlocked(f.slice(4), true);
-          }
-        }
-        this.cancelListRulePicker();
-        this.showToast('List saved');
-      }
-    } catch (err) {
-      this.showToast(
-        err instanceof Error ? err.message : 'Failed to apply lock rule',
-      );
-      void this.refreshSnapshot().catch(() => {});
-    }
+  executeConfirmedLock(action: LockActionSpec): Promise<void> {
+    return executeConfirmedLockAction(this, action);
   }
 
   async toggleBookmarkActiveTab(): Promise<void> {
@@ -3590,13 +2447,7 @@ export class StoreController {
 
   setBookmarkFolderFilter(folder: string): void {
     this.bookmarkFolderFilter = folder;
-    this.notify();
-  }
-
-  toggleBookmarkBarFolderMenu(folder: string): void {
-    this.openBookmarkBarFolder =
-      this.openBookmarkBarFolder === folder ? null : folder;
-    this.notify();
+    this.emitChange();
   }
 
   exportBookmarksHtml(): void {
@@ -3642,19 +2493,8 @@ export class StoreController {
   }
 
   async clearDownloads(): Promise<void> {
-    this.liveDownloads = this.liveDownloads.filter(
-      (d) => d.state === 'progressing',
-    );
     const snap = await this.bridge.clearDownloads();
     this.applySnapshot(snap);
-  }
-
-  async controlDownload(
-    id: string,
-    action: 'pause' | 'resume' | 'cancel' | 'show',
-    savePath?: string,
-  ): Promise<void> {
-    await this.bridge.downloadControl(id, action, savePath);
   }
 
   async setWebBlocked(pattern: string, blocked: boolean): Promise<void> {
@@ -3705,16 +2545,6 @@ export class StoreController {
     });
   }
 
-  async setRemoteCosmetics(enabled: boolean): Promise<void> {
-    const snap = await this.bridge.setRemoteCosmetics(enabled);
-    this.applySnapshot(snap, true);
-  }
-
-  async setFirewallLockdown(enabled: boolean): Promise<void> {
-    const snap = await this.bridge.setFirewallLockdown(enabled);
-    this.applySnapshot(snap);
-  }
-
   async requestDelay(minutes: number): Promise<void> {
     const snap = await this.bridge.requestDelay(minutes);
     this.applySnapshot(snap);
@@ -3724,11 +2554,11 @@ export class StoreController {
   async requestUninstall(): Promise<void> {
     const snap = await this.bridge.requestUninstall();
     this.applySnapshot(snap);
-    if (snap.uninstall_authorized) {
-      this.showToast('Uninstall unlocked');
-    } else {
-      this.showToast('Uninstall timer started');
-    }
+    this.showToast(
+      snap.uninstall_authorized
+        ? 'Uninstall unlocked'
+        : 'Uninstall timer started',
+    );
   }
 
   async cancelUninstall(): Promise<void> {
@@ -3750,22 +2580,12 @@ export class StoreController {
     this.closeDialog();
   }
 
-  async requestSchedule(
+  requestSchedule(
     key: string,
     windowRule: WindowRule | null,
     quotaMinutes: number | null,
   ): Promise<void> {
-    try {
-      await this.bridge.requestWindow(key, windowRule);
-      const snap = await this.bridge.requestQuota(key, quotaMinutes);
-      this.applySnapshot(snap);
-      this.closeDialog();
-    } catch (err) {
-      this.showToast(
-        err instanceof Error ? err.message : 'Failed to save schedule',
-      );
-      void this.refreshSnapshot().catch(() => {});
-    }
+    return requestScheduleAction(this, key, windowRule, quotaMinutes);
   }
 
   async createList(name: string): Promise<void> {
@@ -3794,43 +2614,12 @@ export class StoreController {
     this.applySnapshot(snap);
   }
 
-  async importBlocklist(
+  importBlocklist(
     name: string,
     url: string,
     targetListId?: string,
   ): Promise<void> {
-    const cleanUrl = url.trim();
-    this.showToast('Downloading blocklist…');
-    try {
-      let snap = await this.bridge.importBlocklistUrl(
-        name,
-        cleanUrl,
-        targetListId,
-      );
-      if (targetListId && targetListId !== 'default') {
-        const created = [...snap.rule_lists]
-          .reverse()
-          .find((l) => l.source_url === cleanUrl);
-        if (
-          created &&
-          !(snap.list_members[targetListId] ?? []).includes(
-            `import:${created.id}`,
-          )
-        ) {
-          snap = await this.bridge.assignToList(
-            `import:${created.id}`,
-            targetListId,
-          );
-        }
-      }
-      this.applySnapshot(snap);
-      this.closeDialog();
-      this.showToast('Blocklist added to list');
-    } catch (err) {
-      this.showToast(
-        err instanceof Error ? err.message : 'Blocklist import failed',
-      );
-    }
+    return importBlocklistAction(this, name, url, targetListId);
   }
 
   async cancelImportedListRemoval(listId: string): Promise<void> {
@@ -3860,32 +2649,16 @@ export class StoreController {
     this.applySnapshot(snap);
   }
 
-  get updateReadyToRestart(): boolean {
-    return (
-      this.hostInfo.platform === 'desktop' &&
-      /restart app/i.test(this.updateStatus)
-    );
-  }
-
   async checkForUpdates(): Promise<void> {
     this.updateStatus = 'Checking for updates…';
-    this.notify();
+    this.emitChange();
     try {
       this.updateStatus = await this.bridge.checkForUpdates();
     } catch (err) {
       this.updateStatus =
         err instanceof Error ? err.message : 'Update check failed';
     }
-    this.notify();
-  }
-
-  async restartApp(): Promise<void> {
-    await this.bridge.restartApp();
-  }
-
-  async devSetSystemDaemon(enabled: boolean): Promise<void> {
-    this.hostInfo = await this.bridge.devSetSystemDaemon(enabled);
-    await this.refreshSnapshot();
+    this.emitChange();
   }
 
   async devFastForwardPending(): Promise<void> {
@@ -3901,18 +2674,16 @@ export class StoreController {
   }
 
   // ---------------------------------------------------------------------------
-  // 1-second Ticker (Quota Metering + Pending Countdown Refresh)
+  // 1-second Ticker (Android Quota Metering + Pending Countdown Refresh)
   // ---------------------------------------------------------------------------
 
-  private tickCounter = 0;
   private tickInFlight = false;
 
   private onSecondTick(): void {
     this.nowMs = Date.now();
-    this.tickCounter++;
-
     const tab = this.activeTab;
     if (
+      !this.hostInfo.chromeExtension &&
       !this.tickInFlight &&
       !document.hidden &&
       isHttpUrl(tab.url) &&
@@ -3933,14 +2704,11 @@ export class StoreController {
           this.tickInFlight = false;
         });
     }
-    if (this.isSecondaryWindow && this.tickCounter % 15 === 0) {
-      void this.refreshSnapshot().catch(() => {});
-    }
 
     if (hasDuePendingAction(this.snapshot, this.nowMs)) {
       void this.refreshSnapshot();
     } else if (hasAnyPendingAction(this.snapshot)) {
-      this.notify();
+      this.emitChange();
     }
   }
 }

@@ -255,22 +255,6 @@ export function renderSitePopover(store: StoreController): TemplateResult {
           ${CHROME_ICONS.code}
           <span>Page source</span>
         </button>
-
-        ${!isMobile && tab.zoom !== 1
-          ? html`
-              <button
-                type="button"
-                class="cr-btn cr-btn-outline"
-                style="flex:1"
-                @click=${() => {
-                  store.adjustZoom('reset');
-                  store.closeTransientMenus();
-                }}
-              >
-                <span>Reset zoom (${Math.round(tab.zoom * 100)}%)</span>
-              </button>
-            `
-          : nothing}
       </div>
     </div>
   `;

@@ -1,6 +1,6 @@
 /**
  * @fileoverview Immutable domain, browser, theme, and host-capability types
- * shared across Desktop (Electron) and Android (Chromium WebView).
+ * shared across PC (Pure Chromium Extension) and Android (GeckoView + WebUI).
  *
  * Follows the Google TypeScript Style Guide: named exports only, readonly
  * data structures, and strict nullability.
@@ -47,14 +47,11 @@ export type SettingsSection =
 /** Runtime metadata and capability flags provided by the native host. */
 export interface HostInfo {
   readonly platform: HostPlatform;
-  readonly inlineWebview: boolean;
   readonly appVersion: string;
   readonly coreVersion: string;
   readonly isDev: boolean;
-  readonly devSystemDaemon: boolean;
   readonly enforcementActive: boolean;
   readonly enforcementSummary: string;
-  readonly webviewPartition: string;
   readonly chromeExtension?: boolean;
 }
 
@@ -113,18 +110,6 @@ export interface DownloadEntry {
   readonly url: string;
   readonly name: string;
   readonly time_ms: number;
-}
-
-/** Real-time progress snapshot for an active or completed Electron download. */
-export interface LiveDownloadProgress {
-  readonly id: string;
-  readonly url: string;
-  readonly name: string;
-  readonly receivedBytes: number;
-  readonly totalBytes: number;
-  readonly state: string;
-  readonly paused: boolean;
-  readonly savePath: string;
 }
 
 /** Discovered launchable OS application (Android package or Linux `.desktop`). */
@@ -187,7 +172,7 @@ export interface Snapshot {
   readonly saved_tab_index: number;
 }
 
-/** Live UI model of one browser tab (including Chrome audio, pin & Incognito state). */
+/** Live UI model of one browser tab (Android native GeckoView + internal pages). */
 export interface BrowserTab {
   readonly id: string;
   readonly url: string;
@@ -199,13 +184,9 @@ export interface BrowserTab {
   readonly blockedUrl: string | null;
   readonly networkError: string | null;
   readonly sslErrorHost: string | null;
-  readonly zoom: number;
   readonly desktopMode: boolean;
   readonly audible: boolean;
-  readonly muted: boolean;
-  readonly pinned: boolean;
   readonly incognito: boolean;
-  readonly devtoolsOpen: boolean;
   readonly referrerHost: string;
   readonly internalHistory: readonly string[];
   readonly internalIndex: number;
@@ -308,24 +289,8 @@ export interface OpenTabsTelemetryPayload {
   }[];
 }
 
-/** Non-blocking Chrome Omnibox permission chip request for a guest tab. */
-export interface PermissionPromptRequest {
-  readonly id: string;
-  readonly guestId: number;
-  readonly origin: string;
-  readonly permission: string;
-  readonly blockedPopupUrl?: string;
-}
-
 /** Anchor coordinates for the Back/Forward tab navigation history popover. */
 export interface NavHistoryPopoverState {
-  readonly x: number;
-  readonly y: number;
-}
-
-/** Desktop right-click context menu state for a tab in the tab strip. */
-export interface TabContextMenuState {
-  readonly tabId: string;
   readonly x: number;
   readonly y: number;
 }
@@ -357,16 +322,6 @@ export type LockActionSpec =
       readonly listId: string;
       readonly addFacets: readonly string[];
     };
-
-/** Emulated device preset for Chrome DevTools Device Toolbar (`Ctrl+Shift+M`). */
-export interface DevicePreset {
-  readonly id: string;
-  readonly label: string;
-  readonly width: number;
-  readonly height: number;
-  readonly dpr: number;
-  readonly mobile: boolean;
-}
 
 /** Modal schedule/delay/list/confirmation dialog state. */
 export type ModalDialogState =
