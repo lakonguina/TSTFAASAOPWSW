@@ -417,7 +417,17 @@ export function renderActivityDashboard(
 
     <div class="cr-card">
       <div class="cr-row" style="justify-content:space-between;gap:12px;flex-wrap:wrap">
-        <div class="cr-row-title">Top apps &amp; websites</div>
+        <div class="cr-row-title">
+          Top apps &amp; websites
+          ${filteredTargets.length > 0
+            ? html`<span
+                class="cr-row-subtitle"
+                style="display:inline;margin-left:6px;font-weight:400"
+              >
+                (${filteredTargets.length})
+              </span>`
+            : nothing}
+        </div>
         <input
           type="search"
           class="cr-input"
@@ -425,12 +435,14 @@ export function renderActivityDashboard(
           placeholder="Filter app, domain or path…"
           .value=${store.activityFilter}
           @input=${(e: Event) => {
+            store.setActivityPage(1);
             store.setActivityFilter((e.target as HTMLInputElement).value);
           }}
         />
       </div>
-      ${filteredTargets.length === 0
-        ? html`
+      ${(() => {
+        if (filteredTargets.length === 0) {
+          return html`
             <div class="cr-row">
               <div class="cr-row-subtitle">
                 ${store.activityLoading
@@ -438,8 +450,19 @@ export function renderActivityDashboard(
                   : 'No activity recorded yet. Your usage syncs automatically.'}
               </div>
             </div>
-          `
-        : filteredTargets.map(
+          `;
+        }
+        const pageSize = 10;
+        const totalPages = Math.max(
+          1,
+          Math.ceil(filteredTargets.length / pageSize),
+        );
+        const currentPage = Math.min(Math.max(1, store.activityPage), totalPages);
+        const startIdx = (currentPage - 1) * pageSize;
+        const pageRows = filteredTargets.slice(startIdx, startIdx + pageSize);
+
+        return html`
+          ${pageRows.map(
             (row) => html`
               <div class="cr-row" style="justify-content:space-between;gap:12px">
                 <div class="cr-row-body" style="min-width:0">
@@ -455,6 +478,42 @@ export function renderActivityDashboard(
               </div>
             `,
           )}
+          ${totalPages > 1
+            ? html`
+                <div
+                  class="cr-row"
+                  style="justify-content:space-between;align-items:center;gap:12px"
+                >
+                  <span class="cr-row-subtitle" style="font-variant-numeric:tabular-nums">
+                    ${startIdx + 1}–${Math.min(startIdx + pageSize, filteredTargets.length)} of
+                    ${filteredTargets.length}
+                  </span>
+                  <div style="display:flex;align-items:center;gap:8px">
+                    <button
+                      type="button"
+                      class="cr-btn cr-btn-outline"
+                      ?disabled=${currentPage <= 1}
+                      @click=${() => store.setActivityPage(currentPage - 1)}
+                    >
+                      Previous
+                    </button>
+                    <span class="cr-row-subtitle" style="font-variant-numeric:tabular-nums">
+                      ${currentPage} / ${totalPages}
+                    </span>
+                    <button
+                      type="button"
+                      class="cr-btn cr-btn-outline"
+                      ?disabled=${currentPage >= totalPages}
+                      @click=${() => store.setActivityPage(currentPage + 1)}
+                    >
+                      Next
+                    </button>
+                  </div>
+                </div>
+              `
+            : nothing}
+        `;
+      })()}
     </div>
   `;
 }

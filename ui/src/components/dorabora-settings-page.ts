@@ -110,36 +110,38 @@ function renderSettingsHub(
     readonly tone: string;
     readonly title: string;
     readonly subtitle: string;
-  }> = [
-    {
-      id: 'search',
-      icon: CHROME_ICONS.search,
-      tone: 'surface',
-      title: 'Search & startup',
-      subtitle: `${engineLabel} · ${
-        store.startupMode === 'restore'
-          ? 'Continue where you left off'
-          : 'Open New Tab page'
-      }`,
-    },
-    {
-      id: 'appearance',
-      icon: CHROME_ICONS.palette,
-      tone: 'surface',
-      title: 'Appearance',
-      subtitle: `${modeLabel} · ${seedLabel}`,
-    },
-    {
-      id: 'permissions',
-      icon: CHROME_ICONS.lock,
-      tone: 'surface',
-      title: 'Site permissions',
-      subtitle:
-        overrideCount > 0
-          ? `Popups, camera, location · ${overrideCount} saved exceptions`
-          : 'Popups, camera, microphone and location',
-    },
-  ];
+  }> = host.chromeExtension
+    ? []
+    : [
+        {
+          id: 'search',
+          icon: CHROME_ICONS.search,
+          tone: 'surface',
+          title: 'Search & startup',
+          subtitle: `${engineLabel} · ${
+            store.startupMode === 'restore'
+              ? 'Continue where you left off'
+              : 'Open New Tab page'
+          }`,
+        },
+        {
+          id: 'appearance',
+          icon: CHROME_ICONS.palette,
+          tone: 'surface',
+          title: 'Appearance',
+          subtitle: `${modeLabel} · ${seedLabel}`,
+        },
+        {
+          id: 'permissions',
+          icon: CHROME_ICONS.lock,
+          tone: 'surface',
+          title: 'Site permissions',
+          subtitle:
+            overrideCount > 0
+              ? `Popups, camera, location · ${overrideCount} saved exceptions`
+              : 'Popups, camera, microphone and location',
+        },
+      ];
 
   if (host.isDev) {
     subpageItems.push({
@@ -151,6 +153,34 @@ function renderSettingsHub(
         ? 'Connected to system protection service'
         : 'Isolated local test rules',
     });
+  }
+
+  if (host.platform === 'android') {
+    return html`
+      <div class="cr-card" role="navigation" aria-label="Browser settings">
+        ${subpageItems.map(
+          (item) => html`
+            <button
+              type="button"
+              class="cr-row clickable"
+              style="width:100%;border:0;background:transparent;text-align:left;min-block-size:60px"
+              @click=${() => store.openSettingsSubpage(item.id)}
+            >
+              <span class="cr-icon-tile ${item.tone}" aria-hidden="true">
+                ${item.icon}
+              </span>
+              <div class="cr-row-body">
+                <div class="cr-row-title">${item.title}</div>
+                <div class="cr-row-subtitle" style="text-wrap:pretty">
+                  ${item.subtitle}
+                </div>
+              </div>
+              <span aria-hidden="true">${CHROME_ICONS.chevronRight}</span>
+            </button>
+          `,
+        )}
+      </div>
+    `;
   }
 
   return html`
@@ -261,8 +291,7 @@ function renderSettingsHub(
         <div class="cr-row-body">
           <div class="cr-row-title">Dorabora Browser</div>
           <div class="cr-row-subtitle">
-            Version ${host.appVersion} ·
-            ${host.platform === 'android' ? 'Android' : 'Linux PC'}
+            Version ${host.appVersion} · Linux PC
           </div>
           ${store.updateStatus
             ? html`<div
@@ -312,9 +341,7 @@ function renderSettingsHub(
               <div class="cr-row-title">Uninstall Dorabora</div>
               <div class="cr-row-subtitle" style="white-space:normal">
                 ${uninstallAuthorized
-                  ? host.platform === 'android'
-                    ? 'Uninstall unlocked. Tap Complete uninstall to remove protection and uninstall Dorabora.'
-                    : 'Uninstall unlocked. Run: sudo apt remove dorabora (or delete the AppImage).'
+                  ? 'Uninstall unlocked. Run: sudo apt remove dorabora (or delete the AppImage).'
                   : pendingUninstallAt !== null
                     ? html`Unlocks in
                         <span class="cr-pending-chip">
@@ -328,17 +355,6 @@ function renderSettingsHub(
             <div style="display:flex;gap:8px;flex-shrink:0;flex-wrap:wrap">
               ${uninstallAuthorized
                 ? html`
-                    ${host.platform === 'android'
-                      ? html`
-                          <button
-                            type="button"
-                            class="cr-btn cr-btn-danger"
-                            @click=${() => void store.completeUninstall()}
-                          >
-                            Complete uninstall
-                          </button>
-                        `
-                      : nothing}
                     <button
                       type="button"
                       class="cr-btn cr-btn-outline"
@@ -392,7 +408,211 @@ function renderSettingsSubpage(
   }
 }
 
-function renderAccountSettings(store: StoreController): TemplateResult {
+export function renderUnlockWaitTimeCard(
+  store: StoreController,
+  snap: Snapshot,
+): TemplateResult {
+  const pendingDelay = snap.pending_delay;
+  return html`
+    <div class="cr-card">
+      <button
+        type="button"
+        class="cr-row clickable"
+        style="width:100%;border:0;background:transparent;text-align:left;min-block-size:60px"
+        @click=${() =>
+          store.openDialog({
+            kind: 'delay',
+            listId: null,
+            title: 'Default unlock wait time',
+          })}
+      >
+        <span class="cr-icon-tile surface" aria-hidden="true">
+          ${CHROME_ICONS.schedule}
+        </span>
+        <div class="cr-row-body">
+          <div class="cr-row-title">Unlock wait time</div>
+          <div class="cr-row-subtitle" style="text-wrap:pretty">
+            Blocking is instant. Unblocking waits out this timer.
+          </div>
+          ${pendingDelay !== null
+            ? html`<div style="margin-top:6px">
+                <span class="cr-pending-chip">
+                  Changes to ${formatDelay(pendingDelay[0], store.isDevSandbox)}
+                  in ${formatCountdown(pendingDelay[1], store.nowMs)}
+                </span>
+              </div>`
+            : nothing}
+        </div>
+        <span style="font-weight:600;color:var(--cr-primary);flex-shrink:0">
+          ${formatDelay(snap.delay_minutes, store.isDevSandbox)}
+        </span>
+        <span aria-hidden="true">${CHROME_ICONS.chevronRight}</span>
+      </button>
+    </div>
+  `;
+}
+
+export function renderAppManagementCard(
+  store: StoreController,
+  snap: Snapshot,
+): TemplateResult {
+  const host = store.hostInfo;
+  const uninstallAuthorized = Boolean(snap.uninstall_authorized);
+  const pendingUninstallAt = snap.pending_uninstall_at ?? null;
+  const maxDelayMin = Math.max(
+    snap.delay_minutes,
+    ...Object.values(snap.list_delays),
+    0,
+  );
+
+  return html`
+    <div class="cr-card">
+      <div class="cr-row" style="flex-wrap:wrap">
+        <span class="cr-icon-tile surface" aria-hidden="true">
+          ${CHROME_ICONS.info}
+        </span>
+        <div class="cr-row-body">
+          <div class="cr-row-title">Dorabora</div>
+          <div class="cr-row-subtitle">
+            Version ${host.appVersion} · Linux PC
+          </div>
+          ${store.updateStatus
+            ? html`<div
+                class="cr-row-subtitle"
+                style="color:var(--cr-primary);margin-top:4px;font-weight:500;white-space:normal"
+              >
+                ${store.updateStatus}
+              </div>`
+            : nothing}
+        </div>
+        <div style="display:flex;gap:8px;flex-shrink:0;flex-wrap:wrap">
+          ${store.updateReadyToRestart
+            ? html`
+                <button
+                  type="button"
+                  class="cr-btn cr-btn-primary"
+                  @click=${() => void store.restartApp()}
+                >
+                  Restart app
+                </button>
+              `
+            : nothing}
+          <button
+            type="button"
+            class="cr-btn cr-btn-tonal"
+            @click=${() => void store.checkForUpdates()}
+          >
+            Check for updates
+          </button>
+        </div>
+      </div>
+
+      <div class="cr-row" style="flex-wrap:wrap;gap:12px">
+        <span class="cr-icon-tile surface" aria-hidden="true">
+          ${CHROME_ICONS.lock}
+        </span>
+        <div class="cr-row-body">
+          <div class="cr-row-title">Uninstall Dorabora</div>
+          <div class="cr-row-subtitle" style="white-space:normal">
+            ${uninstallAuthorized
+              ? host.platform === 'android'
+                ? 'Uninstall unlocked. Tap Complete uninstall to remove protection and uninstall Dorabora.'
+                : 'Uninstall unlocked. Run: sudo apt remove dorabora.'
+              : pendingUninstallAt !== null
+                ? html`Unlocks in
+                    <span class="cr-pending-chip">
+                      ${formatCountdown(pendingUninstallAt, store.nowMs)}
+                    </span>`
+                : maxDelayMin > 0
+                  ? `Protected by your ${formatDelay(maxDelayMin, store.isDevSandbox)} wait timer.`
+                  : 'No wait timer active. Uninstall unlocks immediately.'}
+          </div>
+        </div>
+        <div style="display:flex;gap:8px;flex-shrink:0;flex-wrap:wrap">
+          ${uninstallAuthorized
+            ? html`
+                ${host.platform === 'android'
+                  ? html`
+                      <button
+                        type="button"
+                        class="cr-btn cr-btn-danger"
+                        @click=${() => void store.completeUninstall()}
+                      >
+                        Complete uninstall
+                      </button>
+                    `
+                  : nothing}
+                <button
+                  type="button"
+                  class="cr-btn cr-btn-outline"
+                  @click=${() => void store.cancelUninstall()}
+                >
+                  Lock again
+                </button>
+              `
+            : pendingUninstallAt !== null
+              ? html`
+                  <button
+                    type="button"
+                    class="cr-btn cr-btn-outline"
+                    @click=${() => void store.cancelUninstall()}
+                  >
+                    Cancel uninstall
+                  </button>
+                `
+              : html`
+                  <button
+                    type="button"
+                    class="cr-btn cr-btn-outline"
+                    @click=${() => void store.requestUninstall()}
+                  >
+                    Request uninstall
+                  </button>
+                `}
+        </div>
+      </div>
+
+      ${!host.chromeExtension
+        ? html`
+            <button
+              type="button"
+              class="cr-row clickable"
+              style="width:100%;border:0;background:transparent;text-align:left;min-block-size:56px"
+              @click=${() => store.openSettingsTab()}
+            >
+              <span class="cr-icon-tile surface" aria-hidden="true">
+                ${CHROME_ICONS.settings}
+              </span>
+              <div class="cr-row-body">
+                <div class="cr-row-title">Browser settings</div>
+                <div class="cr-row-subtitle">
+                  Search engine, appearance and site permissions
+                </div>
+              </div>
+              <span aria-hidden="true">${CHROME_ICONS.chevronRight}</span>
+            </button>
+          `
+        : nothing}
+    </div>
+
+    ${host.isDev ? html`<div style="margin-top:14px">${renderDevSettings(store)}</div>` : nothing}
+  `;
+}
+
+export function renderAccountCard(
+  store: StoreController,
+  snap?: Snapshot,
+): TemplateResult {
+  return html`
+    ${renderAccountSettings(store, false)}
+    ${snap ? renderAppManagementCard(store, snap) : nothing}
+  `;
+}
+
+function renderAccountSettings(
+  store: StoreController,
+  includeActivity = true,
+): TemplateResult {
   const cloud = store.cloudStatus ?? {
     signedIn: false,
     uid: null,
@@ -557,7 +777,7 @@ function renderAccountSettings(store: StoreController): TemplateResult {
         : nothing}
     </div>
 
-    ${cloud.signedIn ? renderActivityDashboard(store) : nothing}
+    ${includeActivity && cloud.signedIn ? renderActivityDashboard(store) : nothing}
   `;
 }
 
@@ -840,48 +1060,24 @@ function renderAppearanceSettings(store: StoreController): TemplateResult {
 }
 
 function renderDevSettings(store: StoreController): TemplateResult {
-  const onSystem = store.hostInfo.devSystemDaemon;
   return html`
     <div class="cr-card">
-      <div class="cr-row">
-        <div class="cr-row-body">
-          <div class="cr-row-title">Use real computer rules</div>
-          <div class="cr-row-subtitle" style="white-space:normal;text-wrap:pretty">
-            ${onSystem
-              ? 'Using real installed rules with zero wait time.'
-              : 'Isolated test rules capped at 30 seconds.'}
-          </div>
-        </div>
+      <div class="cr-row" style="gap:10px;flex-wrap:wrap">
         <button
           type="button"
-          class="md-switch"
-          role="switch"
-          aria-label="Use real computer rules"
-          aria-checked=${String(onSystem)}
-          @click=${() => void store.devSetSystemDaemon(!onSystem)}
-        ></button>
+          class="cr-btn cr-btn-tonal"
+          @click=${() => void store.devFastForwardPending()}
+        >
+          Skip active wait timers
+        </button>
+        <button
+          type="button"
+          class="cr-btn cr-btn-outline"
+          @click=${() => void store.devResetState()}
+        >
+          Reset test rules
+        </button>
       </div>
-
-      ${!onSystem
-        ? html`
-            <div class="cr-row" style="gap:10px;flex-wrap:wrap">
-              <button
-                type="button"
-                class="cr-btn cr-btn-tonal"
-                @click=${() => void store.devFastForwardPending()}
-              >
-                Skip active wait timers
-              </button>
-              <button
-                type="button"
-                class="cr-btn cr-btn-outline"
-                @click=${() => void store.devResetState()}
-              >
-                Reset test rules
-              </button>
-            </div>
-          `
-        : nothing}
     </div>
   `;
 }

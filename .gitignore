@@ -21,6 +21,12 @@
 /desktop/app/node_modules/
 /desktop/app/dist/
 /desktop/app/release/
+/desktop/extension/ui/
+/desktop/extension/icons/
+/desktop/extension/cosmetics_rules.js
+/app/src/main/assets/gecko_extension/cosmetics_rules.js
+/app/src/main/assets/gecko_extension/cosmetics_content.js
+Cached Theme.pak
 
 # Secrets de signature & config Firebase projet: NE JAMAIS committer
 /keystore.properties

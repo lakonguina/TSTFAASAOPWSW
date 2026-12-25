@@ -22,9 +22,10 @@ import {
 
 export function renderNewTabPage(store: StoreController): TemplateResult {
   const snap = store.snapshot;
-  if (!snap) {
+  if (!snap && !store.hostInfo.chromeExtension) {
     return html`${nothing}`;
   }
+  const bookmarks = snap?.bookmarks ?? [];
   const isMobile = store.hostInfo.platform === 'android';
   const isIncognito = store.activeTab.incognito;
   const engineLabel = SEARCH_ENGINES[store.searchEngine].label;
@@ -88,10 +89,13 @@ export function renderNewTabPage(store: StoreController): TemplateResult {
                 </div>
               </div>
             `
-          : snap.bookmarks.length > 0
+          : bookmarks.filter((bm) => /^https?:\/\//i.test(bm.url)).length > 0
             ? html`
                 <div class="cr-ntp-shortcuts">
-                  ${snap.bookmarks.slice(0, isMobile ? 8 : 10).map(
+                  ${bookmarks
+                    .filter((bm) => /^https?:\/\//i.test(bm.url))
+                    .slice(0, isMobile ? 8 : 10)
+                    .map(
                     (bm) => html`
                       <button
                         type="button"

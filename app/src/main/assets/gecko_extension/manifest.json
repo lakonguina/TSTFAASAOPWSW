@@ -1,0 +1,33 @@
+{
+  "manifest_version": 2,
+  "name": "Dorabora Core Extension",
+  "version": "0.8.6",
+  "description": "Shared PC/Android cosmetic feed hider and Chrome surface sampler.",
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "dorabora-extension@dorabora.app"
+    }
+  },
+  "permissions": [
+    "storage",
+    "nativeMessaging",
+    "nativeMessagingFromContent",
+    "geckoViewAddons",
+    "<all_urls>"
+  ],
+  "background": {
+    "scripts": ["background.js"],
+    "persistent": true
+  },
+  "content_scripts": [
+    {
+      "matches": ["http://*/*", "https://*/*"],
+      "js": [
+        "cosmetics_rules.js",
+        "cosmetics_content.js",
+        "theme_sampler_content.js"
+      ],
+      "run_at": "document_start"
+    }
+  ]
+}

@@ -398,6 +398,13 @@ internal class AndroidUiBridge(
     fun completeUninstall(): Boolean = PolicyManager.releaseDeviceOwnerForUninstall(activity)
 
     @JavascriptInterface
+    fun setFloatingNavState(activeSpace: String, visible: Boolean) {
+        mainHandler.post {
+            activity.updateFloatingNavState(activeSpace, visible)
+        }
+    }
+
+    @JavascriptInterface
     fun closeApp() {
         mainHandler.post {
             activity.finish()

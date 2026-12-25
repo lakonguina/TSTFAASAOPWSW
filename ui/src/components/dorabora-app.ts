@@ -123,13 +123,23 @@ export class DoraboraAppElement extends LitElement implements InlineWebviewDrive
     this.store.attachInlineDriver(this);
     this.unsubscribeStore = this.store.subscribe(() => {
       this.syncTransparentRootAttribute();
+      this.syncAndroidFloatingNav();
       this.requestUpdate();
     });
     window.addEventListener('keydown', this.handleGlobalKeyDown);
     window.addEventListener('mouseup', this.handleGlobalMouseUp);
     window.addEventListener('wheel', this.handleGlobalWheel, {passive: false});
     window.addEventListener('resize', this.handleWindowResize);
-    void this.store.init();
+    window.addEventListener('hashchange', this.handleHashChange);
+    window.__doraboraSwitchSpace = (space) => {
+      this.store.switchSpace(space);
+    };
+    void this.store.init().then(() => {
+      if (this.store.hostInfo.chromeExtension) {
+        this.store.syncFromChromeHash();
+      }
+      this.syncAndroidFloatingNav();
+    });
   }
 
   override disconnectedCallback(): void {
@@ -138,6 +148,10 @@ export class DoraboraAppElement extends LitElement implements InlineWebviewDrive
     window.removeEventListener('mouseup', this.handleGlobalMouseUp);
     window.removeEventListener('wheel', this.handleGlobalWheel);
     window.removeEventListener('resize', this.handleWindowResize);
+    window.removeEventListener('hashchange', this.handleHashChange);
+    if (window.__doraboraSwitchSpace) {
+      window.__doraboraSwitchSpace = undefined;
+    }
     this.devtoolsResizeObserver?.disconnect();
     this.devtoolsResizeObserver = null;
     this.viewportResizeObserver?.disconnect();
@@ -153,6 +167,84 @@ export class DoraboraAppElement extends LitElement implements InlineWebviewDrive
       this.syncImperativeWebviews();
       this.syncDockedDevtoolsBounds();
     }
+  }
+
+  private readonly handleHashChange = (): void => {
+    this.store.syncFromChromeHash();
+  };
+
+  private syncAndroidFloatingNav(): void {
+    if (!window.doraboraAndroid?.setFloatingNavState) return;
+    const activeTab = this.store.activeTab;
+    const internalKind = parseInternalPage(activeTab.url);
+    const activeSpace =
+      this.store.mobileActiveSpace === 'blocking' ||
+      internalKind === 'blocking' ||
+      internalKind === 'activity'
+        ? 'blocking'
+        : 'browser';
+    const cloud = this.store.cloudStatus;
+    const onboardingGateOpen = Boolean(
+      cloud &&
+        (!cloud.signedIn ||
+          cloud.termsAcceptedVersion !== cloud.requiredTermsVersion),
+    );
+    const visible =
+      !this.store.htmlFullscreen &&
+      this.store.dialog.kind === 'none' &&
+      !this.store.mobileTabsOpen &&
+      !this.store.sitePopoverOpen &&
+      !this.store.appMenuOpen &&
+      !this.store.omniboxFocused &&
+      !onboardingGateOpen;
+    window.doraboraAndroid.setFloatingNavState(activeSpace, visible);
+  }
+
+  private renderFloatingNav(
+    _isMobile: boolean,
+    isChromeExt: boolean,
+    internalKind: ReturnType<typeof parseInternalPage>,
+  ): TemplateResult | typeof nothing {
+    // Android renders its own unclipped 120Hz native Material 3 floating pill in BrowserActivity.kt.
+    if (!isChromeExt) return nothing;
+    if (this.store.htmlFullscreen || this.store.dialog.kind !== 'none') {
+      return nothing;
+    }
+    const activeSpace: 'browser' | 'blocking' =
+      internalKind === 'blocking' ||
+      internalKind === 'activity' ||
+      internalKind === 'settings'
+        ? 'blocking'
+        : 'browser';
+    return html`
+      <nav
+        class="cr-floating-nav is-bottom-right"
+        aria-label="Primary"
+      >
+        <button
+          type="button"
+          class="cr-floating-nav-item ${activeSpace === 'browser'
+            ? 'is-active'
+            : ''}"
+          aria-current=${activeSpace === 'browser' ? 'page' : nothing}
+          @click=${() => this.store.switchSpace('browser')}
+        >
+          ${CHROME_ICONS.globe}
+          <span>Browser</span>
+        </button>
+        <button
+          type="button"
+          class="cr-floating-nav-item ${activeSpace === 'blocking'
+            ? 'is-active'
+            : ''}"
+          aria-current=${activeSpace === 'blocking' ? 'page' : nothing}
+          @click=${() => this.store.switchSpace('blocking')}
+        >
+          ${CHROME_ICONS.shield}
+          <span>Blocking</span>
+        </button>
+      </nav>
+    `;
   }
 
   private syncViewportObserver(): void {
@@ -1040,8 +1132,12 @@ export class DoraboraAppElement extends LitElement implements InlineWebviewDrive
 
   override render(): TemplateResult {
     const isMobile = this.store.hostInfo.platform === 'android';
+    const isAndroidBlockingSpace =
+      isMobile && this.store.mobileActiveSpace === 'blocking';
     const activeTab = this.store.activeTab;
-    const internalKind = parseInternalPage(activeTab.url);
+    const internalKind = isAndroidBlockingSpace
+      ? 'blocking'
+      : parseInternalPage(activeTab.url);
     const hasClickAway =
       this.store.sitePopoverOpen ||
       this.store.appMenuOpen ||
@@ -1122,12 +1218,17 @@ export class DoraboraAppElement extends LitElement implements InlineWebviewDrive
           }
         }}
       >
-        ${isMobile
-          ? html`<div class="android-status-spacer"></div>`
-          : renderDesktopTabStrip(this.store)}
-
-        ${renderChromeToolbar(this.store)}
-        ${!isMobile ? renderBookmarksBar(this.store) : nothing}
+        ${this.store.hostInfo.chromeExtension
+          ? nothing
+          : html`
+              ${isMobile
+                ? html`<div class="android-status-spacer"></div>`
+                : renderDesktopTabStrip(this.store)}
+              ${isAndroidBlockingSpace
+                ? nothing
+                : renderChromeToolbar(this.store)}
+              ${!isMobile ? renderBookmarksBar(this.store) : nothing}
+            `}
 
         <div class="cr-workspace">
           <div class="cr-main-col">
@@ -1280,8 +1381,10 @@ export class DoraboraAppElement extends LitElement implements InlineWebviewDrive
                   : nothing}
               </div>
 
-              ${activeTab.blockedUrl !== null
-                ? renderBlockedPage(this.store, activeTab.blockedUrl)
+              ${isAndroidBlockingSpace
+                ? renderBlockingPage(this.store)
+                : activeTab.blockedUrl !== null
+                  ? renderBlockedPage(this.store, activeTab.blockedUrl)
                 : activeTab.sslErrorHost !== null
                   ? renderSslWarningPage(this.store, activeTab)
                   : activeTab.networkError !== null
@@ -1384,6 +1487,11 @@ export class DoraboraAppElement extends LitElement implements InlineWebviewDrive
         ${renderMobileTabGrid(this.store)}
         ${renderModalDialog(this.store)}
         ${renderOnboardingGate(this.store)}
+        ${this.renderFloatingNav(
+          isMobile,
+          Boolean(this.store.hostInfo.chromeExtension),
+          internalKind,
+        )}
 
         ${this.store.toastMessage
           ? html`<div class="cr-toast">${this.store.toastMessage}</div>`

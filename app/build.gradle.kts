@@ -28,11 +28,11 @@ android {
 
     defaultConfig {
         applicationId = "com.dorabora"
-        minSdk = 24
+        minSdk = 26
         targetSdk = 34
-        // En CI : ./gradlew assembleRelease -PversionCode=38 (dérivé du tag vN).
-        versionCode = (project.findProperty("versionCode") as String?)?.toIntOrNull() ?: 38
-        versionName = ((project.findProperty("versionCode") as String?)?.toIntOrNull() ?: 38).toString()
+        // En CI : ./gradlew assembleRelease -PversionCode=39 (dérivé du tag vN).
+        versionCode = (project.findProperty("versionCode") as String?)?.toIntOrNull() ?: 39
+        versionName = ((project.findProperty("versionCode") as String?)?.toIntOrNull() ?: 39).toString()
         buildConfigField("String", "SENTRY_DSN", "\"${sentryDsn.replace("\"", "\\\"")}\"")
 
         // Bibliothèques natives Rust (dorabora_core_ffi) : arm64 pour le téléphone réel,
@@ -92,9 +92,28 @@ kotlin {
     }
 }
 
+configurations.all {
+    resolutionStrategy {
+        // Align kotlin-stdlib with AGP 9.1's bundled Kotlin 2.2 compiler (GeckoView itself is pure Java).
+        force(
+            "org.jetbrains.kotlin:kotlin-stdlib:2.2.10",
+            "org.jetbrains.kotlin:kotlin-stdlib-jdk7:2.2.10",
+            "org.jetbrains.kotlin:kotlin-stdlib-jdk8:2.2.10",
+        )
+    }
+}
+
 dependencies {
-    // Coquille système Android minimale : Activity, WindowInsets, PullToRefresh, et Chromium WebView.
-    // Toute l'interface utilisateur (@tst/ui, Lit + Material 3) est partagée avec la version PC.
+    // Coquille système Android minimale : Activity, WindowInsets, PullToRefresh,
+    // WebViewAssetLoader pour le shell UI local, et moteur complet Mozilla GeckoView 162
+    // (compatibilité Google OAuth 100% + WebExtensions partagées avec PC, 0 build C++).
+    val geckoViewVersion = "162.0.20261218144139"
+    val includeEmulatorAbis = (project.findProperty("includeEmulatorAbis") as String?) == "true"
+    if (includeEmulatorAbis) {
+        implementation("org.mozilla.geckoview:geckoview:$geckoViewVersion")
+    } else {
+        implementation("org.mozilla.geckoview:geckoview-arm64-v8a:$geckoViewVersion")
+    }
     implementation("androidx.activity:activity-ktx:1.9.3")
     implementation("androidx.core:core-ktx:1.13.1")
     implementation("androidx.fragment:fragment-ktx:1.8.6") // overrides transitive 1.0.0 from play-services-base
@@ -115,4 +134,14 @@ dependencies {
 
     testImplementation("junit:junit:4.13.2")
     testImplementation("net.java.dev.jna:jna:5.15.0")
+}
+
+val syncGeckoExtensionAssets by tasks.registering(Exec::class) {
+    description = "Compiles shared PC/Android WebExtension cosmetics into app/src/main/assets/gecko_extension"
+    workingDir = rootProject.projectDir
+    commandLine("python3", rootProject.file("scripts/compile-cosmetics.py").absolutePath)
+}
+
+tasks.named("preBuild") {
+    dependsOn(syncGeckoExtensionAssets)
 }

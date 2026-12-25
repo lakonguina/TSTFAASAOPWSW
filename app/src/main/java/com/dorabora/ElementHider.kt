@@ -1,50 +1,33 @@
 package com.dorabora
 
-import android.annotation.SuppressLint
-import android.webkit.WebView
-import androidx.webkit.ScriptHandler
-import androidx.webkit.WebViewCompat
-import androidx.webkit.WebViewFeature
 import java.util.concurrent.CopyOnWriteArrayList
 
 /**
- * Injects the shared Rust `document_start` cosmetic CSS/JS script into Android's
- * built-in Chromium [WebView] before first paint via [WebViewCompat.addDocumentStartJavaScript].
+ * Coordinates reactive propagation of active `dorabora_core` cosmetic feed-hiding rules
+ * (`effectiveEnabledElements` + `remoteCosmeticsEnabled`) from [Store], [PolicyManager],
+ * and [AndroidUiBridge] to the active [com.dorabora.engine.BrowserEngine].
  */
 object ElementHider {
-    private val listeners = CopyOnWriteArrayList<() -> Unit>()
+    private val listeners = CopyOnWriteArrayList<(List<String>, Boolean) -> Unit>()
 
-    fun addListener(listener: () -> Unit) {
+    fun addListener(listener: (List<String>, Boolean) -> Unit) {
         listeners.add(listener)
     }
 
-    fun removeListener(listener: () -> Unit) {
+    fun removeListener(listener: (List<String>, Boolean) -> Unit) {
         listeners.remove(listener)
     }
 
-    fun scriptFor(store: Store): String =
-        runCatching { store.core.cosmeticScript() }.getOrDefault("")
+    fun currentState(store: Store): Pair<List<String>, Boolean> = runCatching {
+        val snap = store.core.snapshot()
+        snap.effectiveEnabledElements to snap.remoteCosmeticsEnabled
+    }.getOrElse { emptyList<String>() to false }
 
     fun sync(store: Store, onComplete: (() -> Unit)? = null) {
+        val (enabled, remote) = currentState(store)
         for (listener in listeners) {
-            runCatching { listener() }
+            runCatching { listener(enabled, remote) }
         }
         onComplete?.invoke()
-    }
-
-    @SuppressLint("RequiresFeature")
-    fun attachDocumentStart(
-        webView: WebView,
-        script: String,
-        previous: ScriptHandler?,
-    ): ScriptHandler? {
-        runCatching { previous?.remove() }
-        if (script.isEmpty()) return null
-        if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
-            return runCatching {
-                WebViewCompat.addDocumentStartJavaScript(webView, script, setOf("*"))
-            }.getOrNull()
-        }
-        return null
     }
 }

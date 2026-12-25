@@ -27,14 +27,13 @@ cargo test --workspace
 
 ```bash
 pnpm --dir ui install
-pnpm --dir desktop/app install
-pnpm --dir desktop/app dev
+./scripts/dev-chromium.sh
 ```
 
 Build `.deb` and `.AppImage` packages locally:
 
 ```bash
-pnpm --dir desktop/app run dist
+./scripts/build-desktop-packages.sh
 ```
 
 ### Android

@@ -47,7 +47,8 @@ export interface NativeTabEvent {
 /** Event stream emitted asynchronously by the native host. */
 export interface HostEventHandlers {
   onTabEvent(ev: NativeTabEvent): void;
-  onNewTabRequested(url: string): void;
+  onNewTabRequested(url: string, incognito?: boolean): void;
+  onCloseTabRequested?(tabId: string): void;
   onDownloadStarted(url: string, name: string): void;
   onDownloadProgress?(item: LiveDownloadProgress): void;
   onCosmeticScriptUpdated(): void;
@@ -276,6 +277,7 @@ interface AndroidJsInterface {
   allowInsecureHost?(host: string): void;
   openDownloads(): void;
   setOverlayExpanded(expanded: boolean): void;
+  setFloatingNavState?(activeSpace: string, visible: boolean): void;
   setThemeSurface?(surfaceHex: string, isDark: boolean): void;
   tabOpen(tabId: string, url: string): void;
   tabOpenIncognito?(tabId: string, url: string): void;
@@ -323,6 +325,7 @@ declare global {
     readonly doraboraAndroid?: AndroidJsInterface;
     __doraboraOnHostEvent?: (eventName: string, payload: unknown) => void;
     __doraboraHandleSystemBack?: () => boolean;
+    __doraboraSwitchSpace?: (space: 'browser' | 'blocking' | 'settings') => void;
   }
 }
 
@@ -1462,7 +1465,16 @@ class AndroidHostBridge extends BaseHostBridge {
       if (eventName === 'tab-event') {
         handlers.onTabEvent(payload as NativeTabEvent);
       } else if (eventName === 'new-tab') {
-        handlers.onNewTabRequested(String(p['url'] ?? ''));
+        const incog =
+          typeof p['incognito'] === 'boolean' ? p['incognito'] : undefined;
+        handlers.onNewTabRequested(String(p['url'] ?? ''), incog);
+      } else if (eventName === 'close-tab') {
+        const tabId = String(p['tabId'] ?? '');
+        if (tabId) {
+          handlers.onCloseTabRequested?.(tabId);
+        }
+      } else if (eventName === 'fullscreen') {
+        handlers.onHtmlFullscreenChanged?.(Boolean(p['fullscreen']));
       } else if (eventName === 'download') {
         handlers.onDownloadStarted(
           String(p['url'] ?? ''),
@@ -1517,6 +1529,311 @@ class AndroidHostBridge extends BaseHostBridge {
   }
 }
 
+interface ChromeRuntimeApi {
+  readonly id?: string;
+  sendMessage<T = unknown>(message: unknown): Promise<T>;
+  onMessage?: {
+    addListener(
+      cb: (
+        message: unknown,
+        sender: unknown,
+        sendResponse: (resp?: unknown) => void,
+      ) => void,
+    ): void;
+    removeListener(
+      cb: (
+        message: unknown,
+        sender: unknown,
+        sendResponse: (resp?: unknown) => void,
+      ) => void,
+    ): void;
+  };
+}
+
+function getChromeRuntime(): ChromeRuntimeApi | null {
+  const g = globalThis as unknown as {chrome?: {runtime?: ChromeRuntimeApi}};
+  return g.chrome?.runtime?.id ? g.chrome.runtime : null;
+}
+
+/**
+ * Pure Chromium Manifest V3 Extension bridge.
+ * Forwards all `dorabora_core` RPCs to the extension service worker (`sw.js`),
+ * which communicates with `dorabora_daemon` via Chrome Native Messaging (`dorabora_nmh`).
+ */
+class ChromeExtensionHostBridge extends BaseHostBridge {
+  private readonly runtime: ChromeRuntimeApi;
+
+  constructor(runtime: ChromeRuntimeApi) {
+    super();
+    this.runtime = runtime;
+  }
+
+  protected override async dispatchCoreRpc(
+    req: Record<string, unknown>,
+  ): Promise<Record<string, unknown>> {
+    const resp = await this.runtime.sendMessage<Record<string, unknown>>({
+      type: 'daemon_rpc',
+      payload: req,
+    });
+    if (!resp || typeof resp !== 'object') {
+      throw new Error('Daemon unreachable via Native Messaging');
+    }
+    if (resp['status'] === 'error') {
+      throw new Error(String(resp['message'] ?? 'Daemon RPC failed'));
+    }
+    return resp;
+  }
+
+  override async openDownloadsFolder(): Promise<void> {
+    await this.runtime.sendMessage({type: 'open_downloads_folder'});
+  }
+
+  override async fetchSearchSuggestions(query: string): Promise<string[]> {
+    const resp = await this.runtime
+      .sendMessage<{readonly suggestions?: string[]}>({
+        type: 'fetch_suggestions',
+        query,
+      })
+      .catch(() => null);
+    return Array.isArray(resp?.suggestions) ? resp.suggestions : [];
+  }
+
+  override async shareUrl(url: string): Promise<void> {
+    await this.copyText(url);
+  }
+
+  override async restartApp(): Promise<void> {}
+
+  override async clearSiteData(url: string): Promise<void> {
+    await this.runtime.sendMessage({type: 'clear_site_data', url});
+  }
+
+  override async clearIncognitoData(): Promise<void> {}
+
+  override async allowInsecureHost(): Promise<void> {}
+
+  override async devSetSystemDaemon(): Promise<HostInfo> {
+    return this.getHostInfo();
+  }
+
+  override async devFastForwardPending(): Promise<Snapshot> {
+    const resp = await this.dispatchCoreRpc({op: 'dev_fast_forward_pending'});
+    return resp['snapshot'] as Snapshot;
+  }
+
+  override async devResetState(): Promise<Snapshot> {
+    const resp = await this.dispatchCoreRpc({op: 'dev_reset_state'});
+    return resp['snapshot'] as Snapshot;
+  }
+
+  override async getHostInfo(): Promise<HostInfo> {
+    const resp = await this.runtime
+      .sendMessage<Partial<HostInfo>>({type: 'get_host_info'})
+      .catch(() => null);
+    return {
+      platform: 'desktop',
+      inlineWebview: false,
+      appVersion: resp?.appVersion ?? '0.8.5',
+      coreVersion: resp?.coreVersion ?? '0.8.5',
+      isDev: Boolean(resp?.isDev),
+      devSystemDaemon: Boolean(resp?.devSystemDaemon),
+      enforcementActive: resp?.enforcementActive ?? true,
+      enforcementSummary:
+        resp?.enforcementSummary ?? 'Pure Chromium + dorabora_daemon',
+      webviewPartition: '',
+      chromeExtension: true,
+    };
+  }
+
+  override async getMeta(): Promise<CoreMeta> {
+    const resp = await this.dispatchCoreRpc({op: 'get_desktop_meta'});
+    return {
+      core_version: String(resp['core_version'] ?? '0.8.5'),
+      element_catalog: Array.isArray(resp['element_catalog'])
+        ? (resp['element_catalog'] as CoreMeta['element_catalog'])
+        : [],
+      delay_choices: Array.isArray(resp['delay_choices'])
+        ? (resp['delay_choices'] as number[])
+        : [0, 5, 15, 60, 1440],
+      blocklist_presets: Array.isArray(resp['blocklist_presets'])
+        ? (resp['blocklist_presets'] as CoreMeta['blocklist_presets'])
+        : [],
+    };
+  }
+
+  override async getInstalledApps(): Promise<InstalledApp[]> {
+    const resp = await this.runtime
+      .sendMessage<{readonly apps?: InstalledApp[]}>({type: 'get_installed_apps'})
+      .catch(() => null);
+    return Array.isArray(resp?.apps) ? resp.apps : [];
+  }
+
+  override async importBlocklistUrl(
+    name: string,
+    url: string,
+    targetListId?: string,
+  ): Promise<Snapshot> {
+    const resp = await this.runtime.sendMessage<{
+      readonly ok?: boolean;
+      readonly snapshot?: Snapshot;
+      readonly error?: string;
+    }>({
+      type: 'import_blocklist_url',
+      name,
+      url,
+      targetListId: targetListId ?? null,
+    });
+    if (!resp?.ok || !resp.snapshot) {
+      throw new Error(resp?.error || 'Failed to import blocklist URL');
+    }
+    return resp.snapshot;
+  }
+
+  override async checkForUpdates(): Promise<string> {
+    const resp = await this.dispatchCoreRpc({op: 'check_update'});
+    const outcome = resp['outcome'] as
+      | {readonly kind?: string; readonly current_version?: string; readonly target_version?: string; readonly message?: string}
+      | undefined;
+    if (!outcome) return 'Update status unavailable';
+    if (outcome.kind === 'up_to_date') {
+      return `Up to date (v${outcome.current_version ?? ''})`;
+    }
+    if (outcome.kind === 'installing') {
+      return `Installing update v${outcome.target_version ?? ''} in background…`;
+    }
+    return outcome.message || 'Update check complete';
+  }
+
+  override async cloudGetStatus(): Promise<CloudAccountStatus | null> {
+    const resp = await this.runtime
+      .sendMessage<{readonly status?: CloudAccountStatus | null}>({
+        type: 'cloud_get_status',
+      })
+      .catch(() => null);
+    return resp?.status ?? null;
+  }
+
+  override async cloudSignInGoogle(): Promise<CloudAccountStatus> {
+    const resp = await this.runtime.sendMessage<{
+      readonly ok?: boolean;
+      readonly status?: CloudAccountStatus;
+      readonly error?: string;
+    }>({type: 'cloud_sign_in_google'});
+    if (!resp?.ok || !resp.status) {
+      throw new Error(resp?.error || 'Google Sign-In failed');
+    }
+    return resp.status;
+  }
+
+  override async cloudSignOut(): Promise<CloudAccountStatus | null> {
+    const resp = await this.runtime
+      .sendMessage<{readonly status?: CloudAccountStatus | null}>({
+        type: 'cloud_sign_out',
+      })
+      .catch(() => null);
+    return resp?.status ?? null;
+  }
+
+  override async cloudUpdatePrefs(patch: {
+    readonly apiUrl?: string;
+    readonly telemetryEnabled?: boolean;
+    readonly capturePageTitles?: boolean;
+    readonly excludedDomains?: readonly string[];
+  }): Promise<CloudAccountStatus | null> {
+    const resp = await this.runtime
+      .sendMessage<{readonly status?: CloudAccountStatus | null}>({
+        type: 'cloud_update_prefs',
+        patch,
+      })
+      .catch(() => null);
+    return resp?.status ?? null;
+  }
+
+  override async cloudSyncNow(): Promise<CloudAccountStatus | null> {
+    const resp = await this.runtime
+      .sendMessage<{readonly status?: CloudAccountStatus | null}>({
+        type: 'cloud_sync_now',
+      })
+      .catch(() => null);
+    return resp?.status ?? null;
+  }
+
+  override async cloudGetStatsOverview(params: {
+    readonly days: number;
+    readonly platform: 'all' | 'linux' | 'android';
+    readonly state: 'active' | 'all';
+    readonly flush?: boolean;
+  }): Promise<CloudActivityOverview> {
+    const resp = await this.runtime.sendMessage<{
+      readonly ok?: boolean;
+      readonly data?: CloudActivityOverview;
+      readonly error?: string;
+    }>({
+      type: 'cloud_get_stats_overview',
+      params,
+    });
+    if (!resp?.ok || !resp.data) {
+      throw new Error(resp?.error || 'Failed to load activity stats');
+    }
+    return resp.data;
+  }
+
+  override async cloudAcceptTerms(
+    version: string,
+  ): Promise<CloudAccountStatus | null> {
+    const resp = await this.runtime
+      .sendMessage<{readonly status?: CloudAccountStatus | null}>({
+        type: 'cloud_accept_terms',
+        version,
+      })
+      .catch(() => null);
+    return resp?.status ?? null;
+  }
+
+  override async cloudEnableDesktopFocus(): Promise<CloudAccountStatus | null> {
+    const resp = await this.runtime.sendMessage<{
+      readonly ok?: boolean;
+      readonly status?: CloudAccountStatus | null;
+      readonly error?: string;
+    }>({type: 'cloud_enable_desktop_focus'});
+    if (!resp?.ok) {
+      throw new Error(resp?.error || 'Failed to enable desktop focus tracking');
+    }
+    return resp.status ?? null;
+  }
+
+  override async setDefaultBrowser(): Promise<boolean> {
+    const resp = await this.runtime
+      .sendMessage<{readonly ok?: boolean}>({type: 'set_default_browser'})
+      .catch(() => null);
+    return Boolean(resp?.ok);
+  }
+
+  override async copyText(text: string): Promise<void> {
+    await navigator.clipboard.writeText(text);
+  }
+
+  override async readClipboardText(): Promise<string> {
+    return navigator.clipboard.readText().catch(() => '');
+  }
+
+  override subscribe(handlers: HostEventHandlers): () => void {
+    const listener = (message: unknown): void => {
+      if (!message || typeof message !== 'object') return;
+      const m = message as {readonly type?: string; readonly payload?: unknown};
+      if (m.type === 'snapshot_pushed' && m.payload) {
+        handlers.onSnapshotPushed(m.payload as Snapshot);
+      } else if (m.type === 'cloud_status_changed' && m.payload) {
+        handlers.onCloudStatusChanged?.(m.payload as CloudAccountStatus);
+      }
+    };
+    this.runtime.onMessage?.addListener(listener);
+    return () => {
+      this.runtime.onMessage?.removeListener(listener);
+    };
+  }
+}
+
 /** Resolves the active host bridge singleton for the current runtime. */
 export function createHostBridge(): HostBridge {
   if (window.doraboraBridge) {
@@ -1525,5 +1842,11 @@ export function createHostBridge(): HostBridge {
   if (window.doraboraAndroid) {
     return new AndroidHostBridge(window.doraboraAndroid);
   }
-  throw new Error('No native Dorabora host bridge detected (Electron or Android).');
+  const chromeRuntime = getChromeRuntime();
+  if (chromeRuntime) {
+    return new ChromeExtensionHostBridge(chromeRuntime);
+  }
+  throw new Error(
+    'No native Dorabora host bridge detected (Electron, Android, or Chromium Extension).',
+  );
 }

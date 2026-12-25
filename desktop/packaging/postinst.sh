@@ -42,8 +42,30 @@ fi
 if [ -e /usr/bin/dorabora_daemon ]; then
   chmod 0755 /usr/bin/dorabora_daemon || true
 fi
+if [ -e /usr/bin/dorabora_nmh ]; then
+  chmod 0755 /usr/bin/dorabora_nmh || true
+fi
 if [ -e '/opt/${sanitizedProductName}/resources/dorabora_daemon' ]; then
   chmod 0755 '/opt/${sanitizedProductName}/resources/dorabora_daemon' || true
+fi
+
+# Install Chromium/Chrome Enterprise Policy (force-installs & locks Dorabora extension)
+# and Native Messaging Host manifests automatically during package installation.
+POLICY_SRC='/opt/${sanitizedProductName}/resources/chromium/policy/dorabora.json'
+NMH_SRC='/opt/${sanitizedProductName}/resources/chromium/native-messaging/com.dorabora.daemon.json'
+if [ -f "$POLICY_SRC" ]; then
+  for pdir in /etc/chromium/policies/managed /etc/opt/chrome/policies/managed; do
+    mkdir -p "$pdir" || true
+    cp -f "$POLICY_SRC" "$pdir/dorabora.json" || true
+    chmod 0644 "$pdir/dorabora.json" || true
+  done
+fi
+if [ -f "$NMH_SRC" ]; then
+  for ndir in /etc/chromium/native-messaging-hosts /etc/opt/chrome/native-messaging-hosts; do
+    mkdir -p "$ndir" || true
+    cp -f "$NMH_SRC" "$ndir/com.dorabora.daemon.json" || true
+    chmod 0644 "$ndir/com.dorabora.daemon.json" || true
+  done
 fi
 
 if [ -d /run/systemd/system ] && command -v systemctl >/dev/null 2>&1; then

@@ -1,0 +1,9 @@
+{
+  "name": "com.dorabora.daemon",
+  "description": "Dorabora system blocking daemon bridge",
+  "path": "/usr/bin/dorabora_nmh",
+  "type": "stdio",
+  "allowed_origins": [
+    "chrome-extension://oclcgaodkiogpemoldgomamcodpjjaap/"
+  ]
+}

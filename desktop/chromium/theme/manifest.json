@@ -1,0 +1,21 @@
+{
+  "manifest_version": 3,
+  "name": "Dorabora Terracotta Theme",
+  "version": "0.8.6",
+  "description": "Warm Terracotta Material 3 theme for Dorabora Chromium.",
+  "theme": {
+    "colors": {
+      "frame": [30, 24, 22],
+      "frame_inactive": [24, 19, 17],
+      "toolbar": [43, 35, 32],
+      "tab_text": [241, 223, 217],
+      "tab_background_text": [186, 165, 158],
+      "bookmark_text": [241, 223, 217],
+      "ntp_background": [32, 26, 24],
+      "ntp_text": [241, 223, 217],
+      "ntp_link": [255, 181, 158],
+      "omnibox_background": [33, 26, 24],
+      "omnibox_text": [241, 223, 217]
+    }
+  }
+}

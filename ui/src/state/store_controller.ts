@@ -201,6 +201,7 @@ export class StoreController {
   openBookmarkBarFolder: string | null = null;
   showSystemApps = false;
   openedListId: string | null = null;
+  blockingTab: 'rules' | 'activity' | 'account' = 'rules';
   listRulePickerOpen = false;
   listRulePickerTab: 'websites' | 'apps' | 'blocklists' = 'websites';
   listRulePickerQuery = '';
@@ -208,8 +209,9 @@ export class StoreController {
   pageSearchQuery = '';
   private utilityReturnTabId: string | null = null;
 
-  // Chrome Mobile Tab Grid & HTML5 Fullscreen state
+  // Chrome Mobile Tab Grid, Standalone Blocking Space & HTML5 Fullscreen state
   mobileTabsOpen = false;
+  mobileActiveSpace: 'browser' | 'blocking' = 'browser';
   htmlFullscreen = false;
 
   // Chrome Find-in-page bar
@@ -237,6 +239,7 @@ export class StoreController {
   activityPlatform: 'all' | 'linux' | 'android' = 'all';
   activityState: 'active' | 'all' = 'active';
   activityFilter = '';
+  activityPage = 1;
   hoveredDailyIndex: number | null = null;
   hoveredHourlyIndex: number | null = null;
   private activityLoadSeq = 0;
@@ -267,6 +270,17 @@ export class StoreController {
 
   constructor(bridge: HostBridge) {
     this.bridge = bridge;
+    const isChromeExt = Boolean(
+      (globalThis as unknown as {chrome?: {runtime?: {id?: string}}}).chrome
+        ?.runtime?.id,
+    );
+    if (isChromeExt) {
+      this.hostInfo = {
+        ...this.hostInfo,
+        inlineWebview: false,
+        chromeExtension: true,
+      };
+    }
     this.loadStoredTheme();
     this.applyThemeAttributes();
     this.darkMediaQuery.addEventListener('change', this.onDarkMediaChange);
@@ -316,6 +330,12 @@ export class StoreController {
         : this.colorMode;
     document.documentElement.setAttribute('data-theme-seed', this.themeSeed);
     document.documentElement.setAttribute('data-resolved-scheme', resolved);
+    try {
+      const cr = (globalThis as unknown as {
+        chrome?: {storage?: {local?: {set?: (v: Record<string, unknown>) => Promise<void>}}};
+      }).chrome;
+      void cr?.storage?.local?.set?.({resolvedScheme: resolved})?.catch?.(() => {});
+    } catch {}
     queueMicrotask(() => {
       const surface = window
         .getComputedStyle(document.documentElement)
@@ -450,6 +470,163 @@ export class StoreController {
     this.deviceWidth = this.deviceHeight;
     this.deviceHeight = prevW;
     this.notify();
+  }
+
+  setBlockingTab(tab: 'rules' | 'activity' | 'account'): void {
+    if (this.blockingTab === tab) return;
+    this.blockingTab = tab;
+    if (tab === 'activity' && !this.activityOverview && !this.activityLoading) {
+      void this.loadActivityOverview({flush: false});
+    }
+    this.notify();
+  }
+
+  setActivityPage(page: number): void {
+    const next = Math.max(1, Math.floor(page));
+    if (this.activityPage === next) return;
+    this.activityPage = next;
+    this.notify();
+  }
+
+  switchSpace(space: 'browser' | 'blocking' | 'settings'): void {
+    this.closeTransientMenus();
+    if (this.hostInfo.chromeExtension) {
+      const cr = (globalThis as unknown as {
+        chrome?: {runtime?: {sendMessage?: (msg: unknown) => Promise<unknown>}};
+      }).chrome;
+      if (this.hostInfo.platform === 'android') {
+      if (space === 'browser') {
+        if (this.mobileActiveSpace !== 'browser') {
+          this.mobileActiveSpace = 'browser';
+          this.syncAndroidActiveTab();
+          this.notify();
+        } else {
+          const kind = parseInternalPage(this.activeTab.url);
+          if (kind === 'blocking' || kind === 'activity') {
+            this.leaveInternalPage();
+          }
+        }
+        return;
+      }
+      this.mobileTabsOpen = false;
+      this.openedListId = null;
+      this.listRulePickerOpen = false;
+      this.listDraftMembers.clear();
+      if (space === 'settings') {
+        this.blockingTab = 'account';
+      }
+      this.mobileActiveSpace = 'blocking';
+      void this.refreshInstalledApps();
+      if (
+        this.blockingTab === 'activity' &&
+        this.cloudStatus?.signedIn &&
+        !this.activityOverview &&
+        !this.activityLoading
+      ) {
+        void this.loadActivityOverview({flush: false});
+      }
+      this.syncAndroidActiveTab();
+      this.notify();
+      return;
+    }
+    if (space === 'browser') {
+        void cr?.runtime?.sendMessage?.({type: 'switch_space', space: 'browser'}).catch(() => {});
+        return;
+      }
+      if (window.location.pathname.endsWith('/newtab.html')) {
+        void cr?.runtime?.sendMessage?.({type: 'switch_space', space}).catch(() => {});
+        return;
+      }
+      this.openedListId = null;
+      if (space === 'settings') {
+        this.blockingTab = 'account';
+      }
+      window.location.hash = '#blocking';
+      this.openInternalPage(BLOCKING_URL);
+      return;
+    }
+    if (this.hostInfo.platform === 'android') {
+      if (space === 'browser') {
+        if (this.mobileActiveSpace !== 'browser') {
+          this.mobileActiveSpace = 'browser';
+          this.syncAndroidActiveTab();
+          this.notify();
+        } else {
+          const kind = parseInternalPage(this.activeTab.url);
+          if (kind === 'blocking' || kind === 'activity') {
+            this.leaveInternalPage();
+          }
+        }
+        return;
+      }
+      this.mobileTabsOpen = false;
+      this.openedListId = null;
+      this.listRulePickerOpen = false;
+      this.listDraftMembers.clear();
+      if (space === 'settings') {
+        this.blockingTab = 'account';
+      }
+      this.mobileActiveSpace = 'blocking';
+      void this.refreshInstalledApps();
+      if (
+        this.blockingTab === 'activity' &&
+        this.cloudStatus?.signedIn &&
+        !this.activityOverview &&
+        !this.activityLoading
+      ) {
+        void this.loadActivityOverview({flush: false});
+      }
+      this.syncAndroidActiveTab();
+      this.notify();
+      return;
+    }
+    if (space === 'browser') {
+      const kind = parseInternalPage(this.activeTab.url);
+      if (kind !== null && kind !== 'newtab') {
+        this.leaveInternalPage();
+      }
+      return;
+    }
+    if (space === 'blocking') {
+      this.openedListId = null;
+      this.openInternalPage(BLOCKING_URL);
+      return;
+    }
+    this.openSettingsTab();
+  }
+
+  syncFromChromeHash(): void {
+    if (!this.hostInfo.chromeExtension) return;
+    const rawHash = window.location.hash.replace(/^#/, '');
+    const [route, queryStr] = rawHash.split('?');
+    if (route === 'blocked') {
+      const params = new URLSearchParams(queryStr ?? '');
+      const target = params.get('url') ?? '';
+      this.tabs = this.tabs.map((t) =>
+        t.id === this.activeTabId
+          ? {
+              ...t,
+              url: target || BLOCKING_URL,
+              blockedUrl: target || 'this site',
+            }
+          : t,
+      );
+      this.notify();
+      return;
+    }
+    this.tabs = this.tabs.map((t) =>
+      t.id === this.activeTabId ? {...t, blockedUrl: null} : t,
+    );
+    if (route === 'settings') {
+      this.openedListId = null;
+      this.blockingTab = 'account';
+      this.openInternalPage(BLOCKING_URL);
+    } else if (route === 'blocking') {
+      this.openedListId = null;
+      this.openInternalPage(BLOCKING_URL);
+    } else {
+      this.openInternalPage(NEW_TAB_URL);
+    }
   }
 
   setDeviceZoom(zoom: 'fit' | number): void {
@@ -595,11 +772,30 @@ export class StoreController {
     this.isSecondaryWindow = params.get('freshWindow') === '1';
     const launchUrlParam = params.get('initialUrl');
 
+    const withStartupRetry = async <T>(fn: () => Promise<T>): Promise<T> => {
+      let lastErr: unknown;
+      for (let attempt = 0; attempt < 4; attempt++) {
+        try {
+          return await fn();
+        } catch (err) {
+          lastErr = err;
+          if (attempt < 3) {
+            await new Promise((r) => window.setTimeout(r, 250));
+          }
+        }
+      }
+      throw lastErr;
+    };
+
     const [hostInfo, meta, snapshot, installedApps, sitePerms, cloudStatus] =
       await Promise.all([
         this.bridge.getHostInfo(),
-        this.bridge.getMeta(),
-        this.bridge.getSnapshot(),
+        withStartupRetry(() => this.bridge.getMeta()).catch(
+          (): CoreMeta => this.meta,
+        ),
+        withStartupRetry(() => this.bridge.getSnapshot()).catch(
+          (): Snapshot | null => this.snapshot,
+        ),
         this.bridge.getInstalledApps().catch((): InstalledApp[] => []),
         this.bridge
           .getSitePermissions()
@@ -623,9 +819,20 @@ export class StoreController {
 
     this.unlistenHost = this.bridge.subscribe({
       onTabEvent: (ev) => this.applyNativeTabEvent(ev),
-      onNewTabRequested: (url) => {
+      onNewTabRequested: (url, incog) => {
         if (url) {
-          void this.openTab(url, true, undefined, this.activeTab.incognito);
+          this.mobileActiveSpace = 'browser';
+          void this.openTab(
+            url,
+            true,
+            undefined,
+            incog ?? this.activeTab.incognito,
+          );
+        }
+      },
+      onCloseTabRequested: (tabId) => {
+        if (this.tabs.some((t) => t.id === tabId)) {
+          this.closeTab(tabId);
         }
       },
       onDownloadStarted: (_url, name) => {
@@ -737,9 +944,18 @@ export class StoreController {
       },
     });
 
+    const cleanedSavedTabs =
+      hostInfo.platform === 'android'
+        ? (snapshot?.saved_tabs ?? []).filter((u) => {
+            const k = parseInternalPage(u);
+            return k !== 'blocking' && k !== 'activity';
+          })
+        : (snapshot?.saved_tabs ?? []);
     const baseSavedTabs =
-      this.startupMode === 'restore' && snapshot.saved_tabs.length > 0
-        ? snapshot.saved_tabs
+      !this.hostInfo.chromeExtension &&
+      this.startupMode === 'restore' &&
+      cleanedSavedTabs.length > 0
+        ? cleanedSavedTabs
         : [NEW_TAB_URL];
     const normalizedLaunch = launchUrlParam
       ? normalizeOmniboxInput(launchUrlParam, this.searchEngine)
@@ -755,17 +971,17 @@ export class StoreController {
       return this.makeTabRecord(url, hostInfo.platform === 'desktop', false);
     });
     const clampedIdx =
-      this.isSecondaryWindow || this.startupMode === 'newtab'
+      this.isSecondaryWindow || this.startupMode === 'newtab' || this.hostInfo.chromeExtension
         ? normalizedLaunch
           ? this.tabs.length - 1
           : 0
         : normalizedLaunch
           ? this.tabs.length - 1
-          : Math.max(0, Math.min(snapshot.saved_tab_index, this.tabs.length - 1));
+          : Math.max(0, Math.min(snapshot?.saved_tab_index ?? 0, this.tabs.length - 1));
     this.activeTabId = this.tabs[clampedIdx]?.id ?? this.tabs[0].id;
     this.omniboxDraft = displayOmniboxUrl(this.activeTab.url);
 
-    if (!this.hostInfo.inlineWebview) {
+    if (!this.hostInfo.inlineWebview && !this.hostInfo.chromeExtension) {
       for (const t of this.tabs) {
         if (isNavigableWebUrl(t.url)) {
           this.bridge.nativeTabOpen(t.id, t.url);
@@ -787,7 +1003,10 @@ export class StoreController {
 
     this.initialized = true;
     this.notify();
-    if (parseInternalPage(this.activeTab.url) === 'newtab') {
+    if (
+      !this.hostInfo.chromeExtension &&
+      parseInternalPage(this.activeTab.url) === 'newtab'
+    ) {
       this.focusOmniboxInput();
     }
   }
@@ -1646,6 +1865,11 @@ export class StoreController {
       return;
     }
 
+    if (this.hostInfo.chromeExtension) {
+      window.location.href = url;
+      return;
+    }
+
     // Optimistically reflect target URL & loading state immediately so background SPA events
     // (e.g. music.youtube.com history/media ticks) never stall or revert the Omnibox.
     this.updateTab(targetTabId, {
@@ -1710,6 +1934,32 @@ export class StoreController {
     this.closeTransientMenus();
     this.mobileTabsOpen = false;
     this.pageSearchQuery = '';
+
+    if (
+      this.hostInfo.platform === 'android' &&
+      (targetKind === 'blocking' || targetKind === 'activity')
+    ) {
+      if (targetKind === 'activity') {
+        this.blockingTab = 'activity';
+      }
+      if (options?.listId !== undefined) {
+        this.openedListId = options.listId;
+      } else if (this.mobileActiveSpace !== 'blocking') {
+        this.openedListId = null;
+      }
+      this.listRulePickerOpen = false;
+      this.listRulePickerQuery = '';
+      this.listDraftMembers.clear();
+      this.mobileActiveSpace = 'blocking';
+      void this.refreshInstalledApps();
+      if (this.blockingTab === 'activity' && this.cloudStatus?.signedIn) {
+        void this.loadActivityOverview({flush: true});
+      }
+      this.syncAndroidActiveTab();
+      this.notify();
+      return;
+    }
+    this.mobileActiveSpace = 'browser';
 
     if (options?.section) {
       this.settingsSection = options.section;
@@ -2900,6 +3150,7 @@ export class StoreController {
     }
     const tab = this.activeTab;
     const showNativeWeb =
+      this.mobileActiveSpace === 'browser' &&
       !this.mobileTabsOpen &&
       isNavigableWebUrl(tab.url) &&
       parseInternalPage(tab.url) === null &&
@@ -2916,6 +3167,7 @@ export class StoreController {
     }
     const tab = this.activeTab;
     const needsFullScreenUi =
+      this.mobileActiveSpace === 'blocking' ||
       parseInternalPage(tab.url) !== null ||
       tab.blockedUrl !== null ||
       tab.networkError !== null ||
@@ -2966,6 +3218,21 @@ export class StoreController {
     if (this.mobileTabsOpen) {
       this.mobileTabsOpen = false;
       this.notify();
+      return true;
+    }
+    if (
+      this.hostInfo.platform === 'android' &&
+      this.mobileActiveSpace === 'blocking'
+    ) {
+      if (this.listRulePickerOpen) {
+        this.cancelListRulePicker();
+      } else if (this.openedListId !== null) {
+        this.closeOpenedList();
+      } else {
+        this.mobileActiveSpace = 'browser';
+        this.syncAndroidActiveTab();
+        this.notify();
+      }
       return true;
     }
     const tab = this.activeTab;
