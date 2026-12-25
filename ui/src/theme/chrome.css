@@ -2848,3 +2848,121 @@ html[data-resolved-scheme='light'] .cr-viewport.is-device-emulated {
 .cr-perm-btn:hover {
   opacity: 0.9;
 }
+
+/* ============================================================================
+ * Material 3 Floating Navigation Pill (Android bottom-center & PC bottom-right)
+ * Pure M3 surface elevation, no glassmorphism / backdrop-filter blur.
+ * ========================================================================== */
+
+.cr-blocking-tabs {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  padding: 4px;
+  border-radius: 24px;
+  background: var(--cr-toolbar-bg);
+  border: 1px solid var(--cr-divider);
+  align-self: flex-start;
+}
+
+.cr-blocking-tab {
+  min-block-size: 34px;
+  padding: 0 16px;
+  border-radius: 9999px;
+  border: 0;
+  background: transparent;
+  color: var(--cr-text-secondary);
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 140ms ease, color 140ms ease;
+}
+
+.cr-blocking-tab.is-active {
+  background: var(--cr-primary-tonal);
+  color: var(--cr-on-primary-tonal);
+  font-weight: 600;
+}
+
+.cr-floating-nav {
+  position: fixed;
+  inset-block-end: calc(14px + max(env(safe-area-inset-bottom, 0px), var(--dorabora-bottom-inset, 0px)));
+  z-index: 60;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 6px;
+  border-radius: 9999px;
+  background: var(--cr-card-bg);
+  border: 1px solid var(--cr-border);
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.28), 0 1px 3px rgba(0, 0, 0, 0.18);
+}
+
+.cr-floating-nav.is-bottom-center {
+  inset-inline-start: 50%;
+  transform: translateX(-50%);
+}
+
+.cr-floating-nav.is-bottom-right {
+  inset-inline-end: 18px;
+}
+
+.cr-floating-nav-item {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-block-size: 40px;
+  min-inline-size: 40px;
+  padding: 0 16px;
+  border-radius: 9999px;
+  border: 0;
+  background: transparent;
+  color: var(--cr-text-secondary);
+  font-size: 13px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background 140ms ease, color 140ms ease;
+}
+
+.cr-floating-nav-item svg {
+  width: 18px;
+  height: 18px;
+  fill: currentColor;
+  flex-shrink: 0;
+}
+
+.cr-floating-nav-item:hover {
+  background: var(--cr-icon-hover);
+  color: var(--cr-text-primary);
+}
+
+.cr-floating-nav-item:focus-visible {
+  outline: 2px solid var(--cr-primary);
+  outline-offset: 2px;
+}
+
+.cr-floating-nav-item.is-active,
+.cr-floating-nav-item[aria-current='page'] {
+  background: var(--cr-primary-tonal);
+  color: var(--cr-on-primary-tonal);
+  font-weight: 600;
+}
+
+@media (pointer: coarse) {
+  .cr-floating-nav-item {
+    min-block-size: 44px;
+    min-inline-size: 44px;
+    padding: 0 16px;
+  }
+}
+
+.chrome-shell.is-mobile .cr-internal-page {
+  scroll-padding-bottom: calc(88px + var(--dorabora-bottom-inset));
+}
+
+.chrome-shell.is-mobile .cr-page-content {
+  padding-bottom: calc(96px + var(--dorabora-bottom-inset));
+}

@@ -1,0 +1,55 @@
+{
+  "manifest_version": 3,
+  "name": "Dorabora",
+  "version": "0.8.5",
+  "description": "Block distracting websites, feeds, and apps with an enforced unlock wait time.",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAh/SMXZ+yj/+8BC1PC4PMyzfFKL1thoUm+kTuAEfTxgeDyLj1UU97fu8qXUeRzV/gEvUlUltv77eFnlmaRUSVi9CdkAlMa1xEIZJbRiYZAtaSqCNM+5l6AKRTUGyGslS4K++hdV1CCSxMIpU/VDhjjYtZmtgqsFgYJkCIUx7zJZOS2NkJlceVV20ji1pjbYM8xt7XhyDD4x8ggjDMKtfrxD1kU8vHUsU7JMuyK9agGKJxTVfU1yvaeWCu/HiTXbojf2VzkEw/NNs0tvIvS/53yivZeTtJgmU+NQ7iNFjb9oehmPGO58EijCQY9x5qmWPhhwXPVE/uVuI9d4D7+Du4KQIDAQAB",
+  "icons": {
+    "16": "icons/icon-16.png",
+    "48": "icons/icon-48.png",
+    "128": "icons/icon-128.png"
+  },
+  "action": {
+    "default_icon": {
+      "16": "icons/icon-16.png",
+      "48": "icons/icon-48.png",
+      "128": "icons/icon-128.png"
+    },
+    "default_title": "Open Dorabora Blocking"
+  },
+  "permissions": [
+    "tabs",
+    "storage",
+    "alarms",
+    "declarativeNetRequest",
+    "nativeMessaging",
+    "scripting",
+    "idle",
+    "proxy",
+    "webNavigation",
+    "browsingData"
+  ],
+  "host_permissions": [
+    "<all_urls>"
+  ],
+  "background": {
+    "service_worker": "sw.js",
+    "type": "module"
+  },
+  "chrome_url_overrides": {
+    "newtab": "ui/newtab.html"
+  },
+  "web_accessible_resources": [
+    {
+      "resources": ["ui/fonts/*"],
+      "matches": ["http://*/*", "https://*/*"]
+    }
+  ],
+  "content_scripts": [
+    {
+      "matches": ["http://*/*", "https://*/*"],
+      "js": ["cosmetics_rules.js", "cosmetics_content.js", "floating_nav_content.js"],
+      "run_at": "document_start"
+    }
+  ]
+}

@@ -55,15 +55,14 @@ class ListDelayTest {
         assertNotNull(s.pendingListDelayAt(id))
     }
 
-    @Test fun with_no_general_delay_a_list_delay_change_is_immediate() {
+    @Test fun lowering_list_delay_defers_by_list_own_delay_even_when_general_delay_is_zero() {
         val s = store()
         val id = s.createList("focus")
-        s.requestListDelay(id, 60)              // no general delay -> set now
+        s.requestListDelay(id, 60)              // raise -> immediate
         assertEquals(60L, s.listDelayMinutes(id))
-        s.requestListDelay(id, 5)               // lower, still immediate (general delay 0)
-        assertEquals(5L, s.listDelayMinutes(id))
-        s.requestListDelay(id, null)            // back to inheriting
-        assertNull(s.listDelayMinutes(id))
+        s.requestListDelay(id, 5)               // lower from 60 -> must defer by 60m even if general delay is 0
+        assertEquals(60L, s.listDelayMinutes(id))
+        assertNotNull(s.pendingListDelayAt(id))
     }
 
     @Test fun mature_applies_a_due_list_delay_lowering() {

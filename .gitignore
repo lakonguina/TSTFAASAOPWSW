@@ -21,6 +21,9 @@
 /desktop/app/node_modules/
 /desktop/app/dist/
 /desktop/app/release/
+/desktop/extension/ui/
+/desktop/extension/icons/
+/desktop/extension/cosmetics_rules.js
 
 # Secrets de signature & config Firebase projet: NE JAMAIS committer
 /keystore.properties

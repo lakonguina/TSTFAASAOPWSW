@@ -37,10 +37,15 @@ const NFT_TABLE: &str = "dorabora";
 /// and uninstall is not authorized. Unlocked cleanly before legitimate upgrades or authorized uninstalls.
 pub const PROTECTED_SYSTEM_PATHS: &[&str] = &[
     "/usr/bin/dorabora_daemon",
+    "/usr/bin/dorabora_nmh",
     "/lib/systemd/system/dorabora-daemon.service",
     "/lib/systemd/system/dorabora-watchdog.service",
     "/lib/systemd/system/dorabora-watchdog.timer",
     "/var/lib/dpkg/info/dorabora.prerm",
+    "/etc/chromium/policies/managed/dorabora.json",
+    "/etc/opt/chrome/policies/managed/dorabora.json",
+    "/etc/chromium/native-messaging-hosts/com.dorabora.daemon.json",
+    "/etc/opt/chrome/native-messaging-hosts/com.dorabora.daemon.json",
 ];
 
 fn set_path_immutable(path: &std::path::Path, immutable: bool) {

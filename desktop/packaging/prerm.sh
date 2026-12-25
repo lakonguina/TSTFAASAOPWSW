@@ -12,10 +12,15 @@ unlock_immutable_files() {
   if command -v chattr >/dev/null 2>&1; then
     for f in \
       /usr/bin/dorabora_daemon \
+      /usr/bin/dorabora_nmh \
       /lib/systemd/system/dorabora-daemon.service \
       /lib/systemd/system/dorabora-watchdog.service \
       /lib/systemd/system/dorabora-watchdog.timer \
       /var/lib/dpkg/info/dorabora.prerm \
+      /etc/chromium/policies/managed/dorabora.json \
+      /etc/opt/chrome/policies/managed/dorabora.json \
+      /etc/chromium/native-messaging-hosts/com.dorabora.daemon.json \
+      /etc/opt/chrome/native-messaging-hosts/com.dorabora.daemon.json \
       /etc/hosts; do
       [ -e "$f" ] && chattr -i "$f" 2>/dev/null || true
     done
@@ -72,6 +77,11 @@ except Exception:
   if command -v nft >/dev/null 2>&1; then
     nft delete table inet dorabora || true
   fi
+  rm -f \
+    /etc/chromium/policies/managed/dorabora.json \
+    /etc/opt/chrome/policies/managed/dorabora.json \
+    /etc/chromium/native-messaging-hosts/com.dorabora.daemon.json \
+    /etc/opt/chrome/native-messaging-hosts/com.dorabora.daemon.json || true
 fi
 
 exit 0

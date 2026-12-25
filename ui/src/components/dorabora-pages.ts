@@ -27,6 +27,11 @@ import {
   minutesToHhMm,
 } from '../utils/format.ts';
 import {faviconUrl, hostOf, looksLikeUrl} from '../utils/url.ts';
+import {renderActivityDashboard} from './dorabora-activity-page.ts';
+import {
+  renderAccountCard,
+  renderUnlockWaitTimeCard,
+} from './dorabora-settings-page.ts';
 import {renderCommitmentSwitch} from './dorabora-switch.ts';
 
 /** Renders a 36x36 rounded icon frame for an installed OS app with clean fallback. */
@@ -140,60 +145,103 @@ export function renderBlockingPage(store: StoreController): TemplateResult {
     <div class="cr-internal-page">
       <header class="cr-page-header">
         <div class="cr-page-header-inner">
-          <button
-            type="button"
-            class="cr-icon-btn"
-            aria-label="Back"
-            title="Back"
-            @click=${() => store.leaveInternalPage()}
-          >
-            ${CHROME_ICONS.back}
-          </button>
+          ${store.hostInfo.chromeExtension
+            ? nothing
+            : html`
+                <button
+                  type="button"
+                  class="cr-icon-btn"
+                  aria-label="Back"
+                  title="Back"
+                  @click=${() => store.leaveInternalPage()}
+                >
+                  ${CHROME_ICONS.back}
+                </button>
+              `}
           <h1 class="cr-page-title">Blocking</h1>
-          <button
-            type="button"
-            class="cr-btn cr-btn-primary"
-            @click=${() => store.openDialog({kind: 'new-list'})}
-          >
-            ${CHROME_ICONS.add}
-            <span>New list</span>
-          </button>
-          <button
-            type="button"
-            class="cr-icon-btn"
-            aria-label="Refresh installed apps & rules"
-            title="Refresh installed apps & rules"
-            ?disabled=${store.blockingRefreshing}
-            @click=${() => void store.refreshBlockingPage(true)}
-          >
-            ${CHROME_ICONS.reload}
-          </button>
-          <button
-            type="button"
-            class="cr-icon-btn"
-            aria-label="Settings"
-            title="Settings"
-            @click=${() => store.openSettingsTab()}
-          >
-            ${CHROME_ICONS.settings}
-          </button>
+          ${store.blockingTab === 'rules'
+            ? html`
+                <button
+                  type="button"
+                  class="cr-btn cr-btn-primary"
+                  @click=${() => store.openDialog({kind: 'new-list'})}
+                >
+                  ${CHROME_ICONS.add}
+                  <span>New list</span>
+                </button>
+                <button
+                  type="button"
+                  class="cr-icon-btn"
+                  aria-label="Refresh installed apps & rules"
+                  title="Refresh installed apps & rules"
+                  ?disabled=${store.blockingRefreshing}
+                  @click=${() => void store.refreshBlockingPage(true)}
+                >
+                  ${CHROME_ICONS.reload}
+                </button>
+              `
+            : nothing}
         </div>
       </header>
 
       <main class="cr-page-content">
-        <div class="cr-row-subtitle" style="font-size:13px;padding:0 4px">
-          Open a list to add websites, feed filters, apps, or imported
-          blocklists, and set shared allowed hours, daily limits, or unlock wait
-          times.
+        <div
+          class="cr-blocking-tabs"
+          role="tablist"
+          aria-label="Blocking sections"
+        >
+          <button
+            type="button"
+            role="tab"
+            class="cr-blocking-tab ${store.blockingTab === 'rules'
+              ? 'is-active'
+              : ''}"
+            aria-selected=${store.blockingTab === 'rules' ? 'true' : 'false'}
+            @click=${() => store.setBlockingTab('rules')}
+          >
+            Rules
+          </button>
+          <button
+            type="button"
+            role="tab"
+            class="cr-blocking-tab ${store.blockingTab === 'activity'
+              ? 'is-active'
+              : ''}"
+            aria-selected=${store.blockingTab === 'activity' ? 'true' : 'false'}
+            @click=${() => store.setBlockingTab('activity')}
+          >
+            Activity
+          </button>
+          <button
+            type="button"
+            role="tab"
+            class="cr-blocking-tab ${store.blockingTab === 'account'
+              ? 'is-active'
+              : ''}"
+            aria-selected=${store.blockingTab === 'account' ? 'true' : 'false'}
+            @click=${() => store.setBlockingTab('account')}
+          >
+            Account
+          </button>
         </div>
 
-        <div class="cr-section-bar">
-          <span class="cr-section-label">Your lists</span>
-        </div>
+        ${store.blockingTab === 'activity'
+          ? renderActivityDashboard(store)
+          : store.blockingTab === 'account'
+            ? renderAccountCard(store, snap)
+            : html`
+                ${renderUnlockWaitTimeCard(store, snap)}
 
-        <div class="cr-card">
-          ${userLists.map((list) => renderListSummaryRow(store, snap, list))}
-        </div>
+                <div class="cr-section-bar">
+                  <span class="cr-section-label">Your rule lists</span>
+                </div>
+
+                <div class="cr-card">
+                  ${userLists.map((list) =>
+                    renderListSummaryRow(store, snap, list),
+                  )}
+                </div>
+              `}
       </main>
     </div>
   `;

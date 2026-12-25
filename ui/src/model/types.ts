@@ -55,6 +55,7 @@ export interface HostInfo {
   readonly enforcementActive: boolean;
   readonly enforcementSummary: string;
   readonly webviewPartition: string;
+  readonly chromeExtension?: boolean;
 }
 
 /** Daily allowed-hours window in minutes from local midnight (`0..1440`). */

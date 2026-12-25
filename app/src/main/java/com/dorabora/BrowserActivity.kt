@@ -8,6 +8,10 @@ import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.Typeface
+import android.graphics.drawable.Drawable
+import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -26,7 +30,11 @@ import android.webkit.WebStorage
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.FrameLayout
+import android.widget.ImageView
+import android.widget.LinearLayout
+import android.widget.TextView
 import androidx.activity.ComponentActivity
+import androidx.core.graphics.PathParser
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.SystemBarStyle
 import androidx.activity.enableEdgeToEdge
@@ -58,6 +66,10 @@ class BrowserActivity : ComponentActivity() {
     private lateinit var rootLayout: FrameLayout
     private lateinit var contentContainer: FrameLayout
     private lateinit var uiWebView: WebView
+    private lateinit var floatingNavPill: LinearLayout
+    private val floatingNavItems = LinkedHashMap<String, Triple<LinearLayout, ImageView, TextView>>()
+    private var floatingNavActiveSpace: String = "browser"
+    private var floatingNavAllowedByUi: Boolean = true
 
     private val tabs = LinkedHashMap<String, BrowserTab>()
     internal val allowedInsecureHosts: MutableSet<String> = ConcurrentHashMap.newKeySet()
@@ -194,6 +206,7 @@ class BrowserActivity : ComponentActivity() {
                     uiPageLoaded = true
                     FirebaseCloud.markUiReady()
                     pushWindowInsetsToCss()
+                    updateFloatingNavVisibility()
                     pendingLaunchUrl?.let { target ->
                         pendingLaunchUrl = null
                         emitHostEvent("new-tab", JSONObject().put("url", target))
@@ -208,6 +221,15 @@ class BrowserActivity : ComponentActivity() {
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 Gravity.TOP,
+            ),
+        )
+        floatingNavPill = buildMaterial3FloatingNav()
+        rootLayout.addView(
+            floatingNavPill,
+            FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL,
             ),
         )
         setContentView(rootLayout)
@@ -403,6 +425,168 @@ class BrowserActivity : ComponentActivity() {
             uiLp.bottomMargin = desiredUiBottomMargin
             uiWebView.layoutParams = uiLp
         }
+
+        if (::floatingNavPill.isInitialized) {
+            val navBottomMargin = dp(14) + gestureBottomInsetPx
+            val navLp = floatingNavPill.layoutParams as FrameLayout.LayoutParams
+            if (navLp.bottomMargin != navBottomMargin) {
+                navLp.bottomMargin = navBottomMargin
+                floatingNavPill.layoutParams = navLp
+            }
+            updateFloatingNavVisibility()
+        }
+    }
+
+    private fun dp(value: Int): Int =
+        (value * resources.displayMetrics.density).roundToInt()
+
+    private fun createVectorPathDrawable(svgPathData: String, tintColor: Int): Drawable {
+        val sizePx = dp(18).coerceAtLeast(18)
+        val bmp = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bmp)
+        val scale = sizePx / 24f
+        canvas.scale(scale, scale)
+        val path = PathParser.createPathFromPathData(svgPathData)
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.FILL
+            color = tintColor
+        }
+        if (path != null) {
+            canvas.drawPath(path, paint)
+        }
+        return android.graphics.drawable.BitmapDrawable(resources, bmp)
+    }
+
+    private fun buildMaterial3FloatingNav(): LinearLayout {
+        val pill = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(6), dp(6), dp(6), dp(6))
+            elevation = dp(8).toFloat()
+            visibility = View.GONE
+        }
+
+        val specs = listOf(
+            Triple(
+                "browser",
+                "Browser",
+                "M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm-1 17.93c-3.95-.49-7-3.85-7-7.93 0-.62.08-1.21.21-1.79L9 15v1c0 1.1.9 2 2 2v1.93zm6.9-2.54c-.26-.81-1-1.39-1.9-1.39h-1v-3c0-.55-.45-1-1-1H8v-2h2c.55 0 1-.45 1-1V7h2c1.1 0 2-.9 2-2v-.41c2.93 1.19 5 4.06 5 7.41 0 2.08-.8 3.97-2.1 5.39z",
+            ),
+            Triple(
+                "blocking",
+                "Blocking",
+                "M12 1L3 5v6c0 5.55 3.84 10.74 9 12 5.16-1.26 9-6.45 9-12V5l-9-4zm0 10.99h7c-.53 4.12-3.28 7.79-7 8.94V12H5V6.3l7-3.11v8.8z",
+            ),
+        )
+
+        for ((idx, spec) in specs.withIndex()) {
+            val (spaceId, label, pathData) = spec
+            val iconView = ImageView(this).apply {
+                tag = pathData
+            }
+            val labelView = TextView(this).apply {
+                text = label
+                textSize = 13f
+                includeFontPadding = false
+                setPadding(dp(7), 0, 0, 0)
+            }
+            val itemLayout = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER
+                minimumHeight = dp(44)
+                minimumWidth = dp(44)
+                setPadding(dp(15), 0, dp(15), 0)
+                isClickable = true
+                isFocusable = true
+                contentDescription = label
+                addView(iconView, LinearLayout.LayoutParams(dp(18), dp(18)))
+                addView(
+                    labelView,
+                    LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ),
+                )
+                setOnClickListener {
+                    updateFloatingNavState(spaceId, floatingNavAllowedByUi)
+                    uiWebView.evaluateJavascript(
+                        "window.__doraboraSwitchSpace && window.__doraboraSwitchSpace(${JSONObject.quote(spaceId)});",
+                        null,
+                    )
+                }
+            }
+            val itemLp = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                dp(44),
+            ).apply {
+                if (idx > 0) marginStart = dp(4)
+            }
+            pill.addView(itemLayout, itemLp)
+            floatingNavItems[spaceId] = Triple(itemLayout, iconView, labelView)
+        }
+
+        styleFloatingNavPill()
+        return pill
+    }
+
+    private fun styleFloatingNavPill() {
+        if (!::floatingNavPill.isInitialized) return
+        val containerColor = if (themeIsDark) Color.parseColor("#2C2421") else Color.parseColor("#FFFFFF")
+        val borderColor = if (themeIsDark) Color.parseColor("#473B36") else Color.parseColor("#E0D1CA")
+        val activeBgColor = if (themeIsDark) Color.parseColor("#733421") else Color.parseColor("#FFDBD0")
+        val activeFgColor = if (themeIsDark) Color.parseColor("#FFDBD0") else Color.parseColor("#390C00")
+        val inactiveFgColor = if (themeIsDark) Color.parseColor("#D5C2BC") else Color.parseColor("#57453E")
+
+        floatingNavPill.background = GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = dp(999).toFloat()
+            setColor(containerColor)
+            setStroke(dp(1).coerceAtLeast(1), borderColor)
+        }
+
+        for ((spaceId, views) in floatingNavItems) {
+            val (itemLayout, iconView, labelView) = views
+            val active = spaceId == floatingNavActiveSpace
+            val fg = if (active) activeFgColor else inactiveFgColor
+            itemLayout.background = if (active) {
+                GradientDrawable().apply {
+                    shape = GradientDrawable.RECTANGLE
+                    cornerRadius = dp(999).toFloat()
+                    setColor(activeBgColor)
+                }
+            } else {
+                null
+            }
+            labelView.setTextColor(fg)
+            labelView.typeface = Typeface.create("sans-serif-medium", if (active) Typeface.BOLD else Typeface.NORMAL)
+            val pathData = iconView.tag as? String ?: continue
+            iconView.setImageDrawable(createVectorPathDrawable(pathData, fg))
+        }
+    }
+
+    private fun updateFloatingNavVisibility() {
+        if (!::floatingNavPill.isInitialized) return
+        val shouldShow =
+            uiPageLoaded &&
+                customFullscreenView == null &&
+                imeBottomInsetPx == 0 &&
+                floatingNavAllowedByUi
+        floatingNavPill.visibility = if (shouldShow) View.VISIBLE else View.GONE
+    }
+
+    internal fun updateFloatingNavState(activeSpace: String, visible: Boolean) {
+        val normalized = if (activeSpace == "blocking" || activeSpace == "settings") {
+            "blocking"
+        } else {
+            "browser"
+        }
+        val spaceChanged = floatingNavActiveSpace != normalized
+        floatingNavActiveSpace = normalized
+        floatingNavAllowedByUi = visible
+        if (spaceChanged) {
+            styleFloatingNavPill()
+        }
+        updateFloatingNavVisibility()
     }
 
     private fun pushWindowInsetsToCss() {
@@ -421,6 +605,7 @@ class BrowserActivity : ComponentActivity() {
         runCatching {
             themeSurfaceColor = Color.parseColor(surfaceHex.trim())
         }
+        styleFloatingNavPill()
         syncSystemBarsBackdrop()
     }
 
@@ -535,6 +720,7 @@ class BrowserActivity : ComponentActivity() {
                 WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
             hide(WindowInsetsCompat.Type.systemBars())
         }
+        updateFloatingNavVisibility()
     }
 
     internal fun exitHtmlFullscreen(): Boolean {
@@ -546,6 +732,7 @@ class BrowserActivity : ComponentActivity() {
         runCatching { cb?.onCustomViewHidden() }
         WindowCompat.getInsetsController(window, rootLayout)
             .show(WindowInsetsCompat.Type.systemBars())
+        updateFloatingNavVisibility()
         return true
     }
 
